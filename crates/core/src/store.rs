@@ -1,5 +1,6 @@
 //! Backup, takeover, saving and restoring.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use crate::merge::{self, External, Loaded};
 use crate::umbriel::{Diagnostic, Validator};
 use crate::{Error, IoContext, Result};
 
+/// How the folder of a backup is named, in local time.
+const STAMP: &str = "%Y-%m-%d_%H-%M-%S";
 const PACKAGED: &str = "/usr/share/umbriel/config.toml";
 
 #[derive(Debug, Clone)]
@@ -48,6 +51,34 @@ pub struct Saved {
     pub warnings: Vec<Diagnostic>,
     /// The generated files as they were before, for [`Store::undo`].
     pub previous: Files,
+}
+
+/// A copy of the whole configuration folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backup {
+    pub path: PathBuf,
+    /// Local time.
+    pub created: jiff::civil::DateTime,
+    /// Tells backups made within the same second apart, counted from 0.
+    copy: u32,
+}
+
+impl Backup {
+    /// `None` if this is not a folder named by [`Store::back_up`].
+    fn at(path: PathBuf) -> Option<Self> {
+        let name = path.file_name()?.to_str()?;
+        let (stamp, rest) = name.split_at_checked("0000-00-00_00-00-00".len())?;
+        let created = jiff::civil::DateTime::strptime(STAMP, stamp).ok()?;
+        let copy = match rest {
+            "" => 0,
+            rest => rest.strip_prefix('-')?.parse().ok()?,
+        };
+        path.is_dir().then_some(Self {
+            path,
+            created,
+            copy,
+        })
+    }
 }
 
 impl Store {
@@ -248,9 +279,7 @@ impl Store {
             return Ok(None);
         }
         let backups = self.state_dir.join("backups");
-        let stamp = jiff::ZonedDateTime::now()
-            .strftime("%Y-%m-%d_%H-%M-%S")
-            .to_string();
+        let stamp = jiff::ZonedDateTime::now().strftime(STAMP).to_string();
         let target = (0..)
             .map(|n| match n {
                 0 => backups.join(&stamp),
@@ -265,46 +294,80 @@ impl Store {
         Ok(Some(target))
     }
 
-    /// Backups, newest first.
-    pub fn backups(&self) -> Result<Vec<PathBuf>> {
+    /// Backups, newest first. Anything else in their folder is left out.
+    pub fn backups(&self) -> Result<Vec<Backup>> {
         let dir = self.state_dir.join("backups");
         if !dir.exists() {
             return Ok(Vec::new());
         }
         let mut found = Vec::new();
         for entry in fs::read_dir(&dir).at(&dir)? {
-            let path = entry.at(&dir)?.path();
-            if path.extension().is_none() {
-                found.push(path);
-            }
+            found.extend(Backup::at(entry.at(&dir)?.path()));
         }
-        found.sort();
-        found.reverse();
+        found.sort_by_key(|backup| std::cmp::Reverse((backup.created, backup.copy)));
         Ok(found)
     }
 
     /// Puts a backup back after backing up the current state. The app then no longer manages the
     /// configuration. Returns the backup of the state that was replaced.
+    ///
+    /// On failure, puts the replaced state back.
     pub fn restore(&self, backup: &Path) -> Result<Option<PathBuf>> {
-        if !backup.join(ROOT).is_file() {
+        if !self.backups()?.iter().any(|known| known.path == backup) {
             return Err(Error::NotABackup(backup.to_owned()));
         }
         let replaced = self.back_up()?;
-        let written = self.last_written()?.unwrap_or_default();
+        let result = self.put_back(backup);
+        if let (Err(_), Some(replaced)) = (&result, &replaced) {
+            let _ = copy_dir(replaced, &self.config_dir);
+        }
+        result.map(|()| replaced)
+    }
+
+    fn put_back(&self, backup: &Path) -> Result<()> {
+        let mut obsolete = self.generated()?;
+        // A backup can be from before there was a configuration.
+        obsolete.insert(ROOT.into());
         copy_dir(backup, &self.config_dir)?;
-        for name in written.keys().filter(|name| !backup.join(name).exists()) {
-            let path = self.config_dir.join(name);
-            if path.exists() {
-                fs::remove_file(&path).at(&path)?;
+        for name in obsolete.iter().filter(|name| !backup.join(name).exists()) {
+            remove_if_present(&self.config_dir.join(name))?;
+        }
+        if !backup.join(SECTIONS).exists() {
+            // Only succeeds when the folder is empty, which is the point.
+            let _ = fs::remove_dir(self.config_dir.join(SECTIONS));
+        }
+        remove_if_present(&self.manifest())
+    }
+
+    /// Names of the generated files in the configuration folder. Once a backup of a managed folder
+    /// was restored, they are no longer recorded and only their first line tells.
+    fn generated(&self) -> Result<BTreeSet<String>> {
+        let mut names: BTreeSet<String> = self
+            .last_written()?
+            .unwrap_or_default()
+            .into_keys()
+            .collect();
+        let dir = self.config_dir.join(SECTIONS);
+        if dir.is_dir() {
+            for entry in fs::read_dir(&dir).at(&dir)? {
+                let entry = entry.at(&dir)?;
+                let text = fs::read_to_string(entry.path()).unwrap_or_default();
+                if text.starts_with(layout::HEADER) {
+                    names.insert(format!(
+                        "{SECTIONS}/{}",
+                        entry.file_name().to_string_lossy()
+                    ));
+                }
             }
         }
-        // Only succeeds when the folder is empty, which is the point.
-        let _ = fs::remove_dir(self.config_dir.join(SECTIONS));
-        let manifest = self.manifest();
-        if manifest.exists() {
-            fs::remove_file(&manifest).at(&manifest)?;
-        }
-        Ok(replaced)
+        Ok(names)
+    }
+}
+
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result.at(path),
     }
 }
 

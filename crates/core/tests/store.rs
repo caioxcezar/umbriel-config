@@ -422,3 +422,119 @@ fn safe03_undo_refuses_to_overwrite_outside_edits() {
     assert!(matches!(result, Err(Error::Drifted(_))));
     assert_eq!(fs::read_to_string(&edited).unwrap(), "[layout]\ngap = 7\n");
 }
+
+fn take_over(store: &Store) -> std::path::PathBuf {
+    let plan = store.plan(&sections(), &Accept).unwrap();
+    store.take_over(&plan).unwrap().unwrap()
+}
+
+/// Every file in a folder with its contents.
+fn contents(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_owned();
+                found.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn safe04_backups_are_listed_by_date_newest_first() {
+    let (_temp, store) = setup(&[]);
+    assert!(store.backups().unwrap().is_empty());
+    let backups = store.state_dir.join("backups");
+    let newest_first = [
+        "2026-12-23_10-00-00-10",
+        "2026-12-23_10-00-00-2",
+        "2026-12-23_10-00-00",
+        "2026-12-23_09-59-59",
+        "2025-12-31_23-00-00",
+    ];
+    let others = ["mine", "2027-01-01_00-00-00.partial", "2027-13-01_00-00-00"];
+    for name in newest_first.iter().rev().chain(&others) {
+        fs::create_dir_all(backups.join(name)).unwrap();
+    }
+    fs::write(backups.join("2027-01-01_00-00-00"), "a file").unwrap();
+
+    let found = store.backups().unwrap();
+    let names: Vec<_> = found.iter().map(|b| b.path.file_name().unwrap()).collect();
+    assert_eq!(names, newest_first);
+    assert_eq!(found[3].created.to_string(), "2026-12-23T09:59:59");
+}
+
+#[test]
+fn safe04_restore_backs_up_the_current_state_and_can_be_reversed() {
+    let (_temp, store) = setup(SPLIT);
+    let before = contents(&store.config_dir);
+    let original = take_over(&store);
+    let managed = contents(&store.config_dir);
+
+    let replaced = store.restore(&original).unwrap().unwrap();
+    assert_eq!(contents(&store.config_dir), before);
+    assert_eq!(contents(&replaced), managed);
+
+    // Back to the generated files, and to the original ones again.
+    store.restore(&replaced).unwrap();
+    assert_eq!(store.status().unwrap(), Status::Foreign);
+    for (name, text) in &managed {
+        assert_eq!(&fs::read(store.config_dir.join(name)).unwrap(), text);
+    }
+    store.restore(&original).unwrap();
+    assert_eq!(contents(&store.config_dir), before);
+
+    take_over(&store);
+    assert_eq!(store.status().unwrap(), Status::Managed);
+}
+
+#[test]
+fn safe04_restore_brings_back_a_folder_without_a_configuration() {
+    // Setup then starts from the packaged configuration, which tests cannot rely on.
+    let (_temp, store) = setup(&[("notes.txt", "mine")]);
+    let before = contents(&store.config_dir);
+    let backup = store.state_dir.join("backups/2026-12-23_10-00-00");
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("notes.txt"), "mine").unwrap();
+    fs::write(store.root(), "[layout]\ngap = 3\n").unwrap();
+    take_over(&store);
+
+    store.restore(&backup).unwrap();
+    assert_eq!(contents(&store.config_dir), before);
+    assert_eq!(store.status().unwrap(), Status::Missing);
+}
+
+#[test]
+fn safe04_failed_restore_puts_the_current_state_back() {
+    let (_temp, store) = setup(SPLIT);
+    let backup = take_over(&store);
+    // A folder in the place of a file cannot be replaced by it. `config.toml` is written last.
+    let blocked = store.config_dir.join("look.toml");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(store.config_dir.join("glass.glsl"), "changed").unwrap();
+
+    assert!(matches!(store.restore(&backup), Err(Error::Io(..))));
+    assert_eq!(store.status().unwrap(), Status::Managed);
+    let shader = fs::read_to_string(store.config_dir.join("glass.glsl")).unwrap();
+    assert_eq!(shader, "changed");
+
+    fs::remove_dir(&blocked).unwrap();
+    store.restore(&backup).unwrap();
+    assert_eq!(fs::read_to_string(store.root()).unwrap(), SPLIT[0].1);
+}
+
+#[test]
+fn safe04_restore_refuses_what_is_not_a_backup() {
+    let (temp, store) = setup(SPLIT);
+    let gone = store.state_dir.join("backups/2026-12-23_10-00-00");
+    for folder in [temp.path(), gone.as_path()] {
+        assert!(matches!(store.restore(folder), Err(Error::NotABackup(_))));
+    }
+    assert!(store.backups().unwrap().is_empty());
+}
