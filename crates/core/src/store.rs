@@ -42,6 +42,14 @@ pub struct Plan {
     sources: Files,
 }
 
+/// What a save did.
+#[derive(Debug)]
+pub struct Saved {
+    pub warnings: Vec<Diagnostic>,
+    /// The generated files as they were before, for [`Store::undo`].
+    pub previous: Files,
+}
+
 impl Store {
     pub fn root(&self) -> PathBuf {
         self.config_dir.join(ROOT)
@@ -139,14 +147,8 @@ impl Store {
         external: &[External],
         sections: &[String],
         validator: &dyn Validator,
-    ) -> Result<Vec<Diagnostic>> {
-        match self.status()? {
-            Status::Managed => {}
-            Status::Drifted(files) => return Err(Error::Drifted(files)),
-            Status::Missing | Status::Foreign => {
-                return Err(Error::NotManaged);
-            }
-        }
+    ) -> Result<Saved> {
+        let previous = self.managed_files()?;
         let files = layout::generate(values, external, sections)?;
         let (warnings, _) = self.check(&files, validator)?;
         // Umbriel only warns about a wrong type or range and then ignores the value, so a warning
@@ -161,7 +163,30 @@ impl Store {
             return Err(Error::Rejected(new));
         }
         self.install(&files)?;
-        Ok(warnings)
+        Ok(Saved { warnings, previous })
+    }
+
+    /// Puts back the files a save replaced. Refuses to overwrite edits made outside the app.
+    ///
+    /// Umbriel is not asked to check them again: it was using exactly these files before, and an
+    /// undo must not depend on a program that may be in trouble because of the save.
+    pub fn undo(&self, previous: &Files) -> Result<()> {
+        let current = self.managed_files()?;
+        self.install(previous)?;
+        for name in current.keys().filter(|name| !previous.contains_key(*name)) {
+            let path = self.config_dir.join(name);
+            fs::remove_file(&path).at(&path)?;
+        }
+        Ok(())
+    }
+
+    /// The generated files, if they are all still as the app wrote them.
+    fn managed_files(&self) -> Result<Files> {
+        match self.status()? {
+            Status::Managed => Ok(self.last_written()?.unwrap_or_default()),
+            Status::Drifted(files) => Err(Error::Drifted(files)),
+            Status::Missing | Status::Foreign => Err(Error::NotManaged),
+        }
     }
 
     /// Validates files in a staging folder and returns warnings and the values Umbriel would see.
