@@ -37,6 +37,10 @@ changed after planning, stop. Linked files are replaced; their targets are not t
 atomically. An error, or a warning the current configuration does not have, blocks the save, because
 Umbriel ignores such values. If writing fails, the previous contents are put back.
 
+**Undoing a save.** Used for monitor changes (UI-002). Only when Managed. Puts back exactly the files
+the save replaced. They are not validated again: Umbriel was using them before, and undoing must work
+even if it does not respond.
+
 **Drift.** Saving is refused. Setting up again makes a new backup and reads the edited files.
 
 **Restore.** Back up the current state, put the chosen backup back and remove generated files. The state
@@ -54,6 +58,7 @@ The default location is always used. UNSPECIFIED (OQ-004)
 - [ ] A rejected or cancelled setup changes nothing.
 - [ ] A save with an error or a new warning changes nothing.
 - [ ] A save never overwrites an edit made outside the app.
+- [ ] Undoing a save brings back the files from before it, and never overwrites an outside edit.
 - [ ] Restoring brings back every original file.
 
 ## 7. Dependencies
