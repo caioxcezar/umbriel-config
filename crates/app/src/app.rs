@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
+use umbriel_config_core::action::Action;
 use umbriel_config_core::layout;
 use umbriel_config_core::merge::Loaded;
 use umbriel_config_core::monitors::{Monitor, number, position};
@@ -34,6 +36,8 @@ pub struct App {
     saved: Table,
     preview: bool,
     monitors: Vec<Monitor>,
+    /// What shortcuts and screen corners can do.
+    actions: Rc<Vec<Action>>,
     /// The one whose settings are shown, counted over connected and then absent ones.
     monitor: usize,
     previewed: BTreeSet<Vec<String>>,
@@ -82,6 +86,8 @@ impl App {
             message: String::new(),
             // Without a running compositor, only monitors in the configuration are shown.
             monitors: umbriel.monitors().unwrap_or_default(),
+            // Without the list, actions can still be written as text.
+            actions: Rc::new(umbriel.actions().unwrap_or_default()),
             monitor: 0,
             previewed: BTreeSet::new(),
             plan: None,
@@ -320,7 +326,8 @@ impl App {
         }
     }
 
-    fn discard(&mut self) {
+    fn discard(&mut self, ctx: &egui::Context) {
+        control::action::forget_pending(ctx);
         self.loaded.owned = self.saved.clone();
         self.message.clear();
         self.end_previews();
@@ -481,7 +488,7 @@ impl App {
             // After a failed save the window stays, with the reason in its top bar.
             self.closing = !self.dirty();
         } else if discard {
-            self.discard();
+            self.discard(ctx);
         } else if stay || dialog.should_close() {
             self.closing = false;
         }
@@ -506,7 +513,11 @@ impl App {
         if shown.is_empty() {
             ui.label(self.text.get("nothing-found"));
         }
-        let known = Known::read(&self.loaded.effective, self.monitors.clone());
+        let known = Known::read(
+            &self.loaded.effective,
+            self.monitors.clone(),
+            self.actions.clone(),
+        );
         for opt in shown {
             if opt.path == "output" {
                 self.arrange(ui, &known);
@@ -785,7 +796,7 @@ impl eframe::App for App {
                     .add_enabled(dirty, egui::Button::new(self.text.get("discard")))
                     .clicked()
                 {
-                    self.discard();
+                    self.discard(ui.ctx());
                 }
                 if dirty {
                     ui.label(self.text.get("unsaved"));
@@ -844,6 +855,8 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+mod actions;
 #[cfg(test)]
 mod live;
 
@@ -978,6 +991,19 @@ mod tests {
             ui.run();
             check(&ui);
         }
+        // The list of actions, and the arguments of some.
+        ui.state_mut().search = "hot_corners.top_left.action".into();
+        for action in ["spawn foot", "workspace-set-layout toggle", "nonsense"] {
+            let path = ["hot_corners", "top_left", "action"].map(str::to_owned);
+            value::set(&mut ui.state_mut().loaded.owned, &path, action.into());
+            ui.run();
+            check(&ui);
+        }
+        ui.get_by_role(egui::accesskit::Role::ComboBox).click();
+        ui.run();
+        check(&ui);
+        ui.key_press(egui::Key::Escape);
+        ui.state_mut().search.clear();
         ui.state_mut().loaded.owned.clear();
         ui.state_mut().section = sidebar::BACKUPS.into();
         ui.run();
@@ -1000,7 +1026,7 @@ mod tests {
         check(&ui);
     }
 
-    fn managed(config: &str) -> (tempfile::TempDir, Store, Harness<'static, App>) {
+    pub(super) fn managed(config: &str) -> (tempfile::TempDir, Store, Harness<'static, App>) {
         let (temp, store) = setup();
         fs::write(store.root(), config).unwrap();
         let umbriel = Umbriel::default();
@@ -1048,7 +1074,7 @@ mod tests {
         }
     }
 
-    fn owned(ui: &Harness<'static, App>, path: &[&str]) -> Option<Value> {
+    pub(super) fn owned(ui: &Harness<'static, App>, path: &[&str]) -> Option<Value> {
         let path: Vec<_> = path.iter().map(|key| (*key).to_owned()).collect();
         value::get(&ui.state().loaded.owned, &path).cloned()
     }

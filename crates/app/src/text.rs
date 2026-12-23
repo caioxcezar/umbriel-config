@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
 use umbriel_config_core::Error;
+use umbriel_config_core::action::Action;
 use umbriel_config_core::schema::Schema;
 
 macro_rules! locale {
@@ -16,13 +17,14 @@ macro_rules! locale {
                 include_str!(concat!("../locales/", $name, "/ui.ftl")),
                 include_str!(concat!("../locales/", $name, "/settings.ftl")),
                 include_str!(concat!("../locales/", $name, "/choices.ftl")),
+                include_str!(concat!("../locales/", $name, "/actions.ftl")),
             ],
         )
     };
 }
 
 /// English comes first: it is complete, and fills the gaps of the others.
-const LOCALES: &[(&str, [&str; 3])] = &[locale!("en-US")];
+const LOCALES: &[(&str, [&str; 4])] = &[locale!("en-US")];
 
 pub struct Text {
     /// The user's language, then English.
@@ -110,6 +112,39 @@ impl Text {
         self.find(&setting_id(path), Some(value), &[])
             .or_else(|| self.find(&format!("choice-{value}"), None, &[]))
             .unwrap_or_else(|| humanize(value))
+    }
+
+    /// A short text whose id has this beginning, or else a name made from the rest of the id.
+    pub fn named(&self, beginning: &str, id: &str) -> String {
+        self.find(&format!("{beginning}-{id}"), None, &[])
+            .unwrap_or_else(|| humanize(&id.replace('-', " ")))
+    }
+
+    /// A heading in the list of actions. `group` is Umbriel's, such as "Move & size".
+    pub fn action_group(&self, group: &str) -> String {
+        let words: Vec<_> = group
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let id = format!("action-group-{}", words.join("-").to_lowercase());
+        self.find(&id, None, &[])
+            .unwrap_or_else(|| group.to_owned())
+    }
+
+    /// A text that not every id has.
+    pub fn optional(&self, id: &str) -> Option<String> {
+        self.find(id, None, &[])
+    }
+
+    /// Name and description. Actions newer than this app get a name made from Umbriel's, and its
+    /// English description.
+    pub fn action(&self, action: &Action) -> (String, String) {
+        let id = format!("action-{}", action.name);
+        (
+            self.named("action", &action.name),
+            self.find(&id, Some("description"), &[])
+                .unwrap_or_else(|| action.description.clone()),
+        )
     }
 
     pub fn error(&self, error: &Error) -> String {
@@ -395,6 +430,7 @@ pub mod tests {
             include_str!("app/backups.rs"),
             include_str!("arrange.rs"),
             include_str!("control.rs"),
+            include_str!("control/action.rs"),
             include_str!("main.rs"),
             include_str!("sidebar.rs"),
             include_str!("text.rs"),
@@ -412,6 +448,57 @@ pub mod tests {
                 let id = rest.split('"').next().unwrap();
                 assert!(known.contains(id), "{id} has no text");
             }
+        }
+    }
+
+    #[test]
+    fn key01_newer_actions_get_a_readable_name() {
+        let action = Action {
+            name: "window-do-magic".into(),
+            group: "Magic & more".into(),
+            description: "Does magic".into(),
+            forms: vec![Vec::new()],
+        };
+        let text = Text::new("en-US");
+        let named = |name: &str, description: &str| (name.to_owned(), description.to_owned());
+        assert_eq!(text.action(&action), named("Window do magic", "Does magic"));
+        assert_eq!(text.action_group(&action.group), "Magic & more");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key01_every_action_and_argument_has_text() {
+        let actions = umbriel_config_core::umbriel::Umbriel::default()
+            .actions()
+            .unwrap();
+        assert!(!actions.is_empty());
+        let text = Text::new("en-US");
+        let mut used = BTreeSet::new();
+        let mut names = HashSet::new();
+        for action in &actions {
+            let id = format!("action-{}", action.name);
+            for attribute in [None, Some("description")] {
+                let found = text.find(&id, attribute, &[]);
+                assert!(found.is_some(), "{id} {attribute:?}");
+            }
+            assert!(names.insert(text.action(action).0), "{id} shares its name");
+            let group = text.action_group(&action.group);
+            assert!(
+                ids(LOCALES[0].1[3]).any(|id| text.get(id) == group),
+                "{group}"
+            );
+            used.insert(id);
+            used.extend(crate::control::action::text_ids(action));
+        }
+        for id in &used {
+            assert!(text.optional(id).is_some(), "{id} has no text");
+        }
+        // No text for an action or argument that does not exist.
+        for id in ids(LOCALES[0].1[3]) {
+            let checked = id.starts_with("action-") && !id.starts_with("action-group-")
+                || id.starts_with("form-") && id != "form-current"
+                || id.starts_with("argument-") && !id.ends_with("-help") && id != "argument-form";
+            assert!(!checked || used.contains(id), "{id} is never used");
         }
     }
 

@@ -1,13 +1,18 @@
 //! Picks and draws the control that fits an option's type.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use eframe::egui::{self, Color32};
+use umbriel_config_core::action::Action;
 use umbriel_config_core::monitors::{self, Mode, Monitor};
 use umbriel_config_core::schema::Opt;
 use umbriel_config_core::{Table, Value};
 
 use crate::text::Text;
+
+pub mod action;
 
 /// The curves worth offering out of Umbriel's fifty. Any other can be typed.
 const CURVES: &[&str] = &[
@@ -40,10 +45,17 @@ pub struct Known {
     curves: Vec<String>,
     /// Kind and name of each effect preset and pool.
     effects: Vec<(String, String)>,
+    /// Those of them that are pools.
+    pools: Vec<(String, String)>,
+    workspaces: Vec<String>,
+    scratchpads: Vec<String>,
+    /// Sets of shortcuts that are only active at times.
+    submaps: BTreeSet<String>,
+    actions: Rc<Vec<Action>>,
 }
 
 impl Known {
-    pub fn read(config: &Table, monitors: Vec<Monitor>) -> Self {
+    pub fn read(config: &Table, monitors: Vec<Monitor>, actions: Rc<Vec<Action>>) -> Self {
         let table = |section: &str, key: &str| {
             let table = config.get(section).and_then(|s| s.get(key));
             table.and_then(Value::as_table).cloned().unwrap_or_default()
@@ -52,21 +64,43 @@ impl Known {
         let effect = |(name, preset): (String, Value)| {
             Some((preset.get("kind")?.as_str()?.to_owned(), name))
         };
+        let list = |section: &str| {
+            let items = config.get(section).and_then(Value::as_array);
+            let name = |item: &Value| Some(item.get("name")?.as_str()?.to_owned());
+            items.into_iter().flatten().filter_map(name).collect()
+        };
+        let binds = config.get("keybinds").and_then(Value::as_table);
+        let submap = |(_, bind): (_, &Value)| Some(bind.get("submap")?.as_str()?.to_owned());
+        let pools: Vec<_> = table("effects", "pool")
+            .into_iter()
+            .filter_map(effect)
+            .collect();
         Self {
+            actions,
+            workspaces: list("workspace"),
+            scratchpads: list("scratchpad"),
+            submaps: binds
+                .into_iter()
+                .flatten()
+                .filter_map(submap)
+                .filter(|name| !name.is_empty())
+                .collect(),
             monitors,
             curves: names(table("animation", "beziers"))
                 .chain(names(table("animation", "springs")))
                 .collect(),
             effects: table("effects", "preset")
                 .into_iter()
-                .chain(table("effects", "pool"))
                 .filter_map(effect)
+                .chain(pools.iter().cloned())
                 .collect(),
+            pools,
         }
     }
 }
 
 /// One setting on screen.
+#[derive(Clone, Copy)]
 pub struct Field<'a> {
     pub opt: &'a Opt,
     /// The setting's place in the configuration. Unlike `opt.path`, it names the monitor.
@@ -97,6 +131,8 @@ pub enum Kind {
     /// A menu of known values that also takes others.
     Suggest,
     Text,
+    /// What a shortcut or a screen corner does.
+    Action,
     /// Several of a fixed set, in the user's order.
     Choices,
     /// Any number of texts.
@@ -132,6 +168,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
             Kind::Suggest
         }
         ("string", _) if names_monitor(opt) => Kind::Suggest,
+        ("string", Some("action")) => Kind::Action,
         ("string", _) => Kind::Text,
         ("string_array" | "enum_or_array", _) if !opt.values.is_empty() => Kind::Choices,
         ("string_array", _) => Kind::Texts,
@@ -230,6 +267,7 @@ impl Field<'_> {
             }
             Kind::Color => self.color(ui, current.as_str()?).map(Value::String),
             Kind::Suggest => self.suggest(ui, current.as_str()?).map(Value::String),
+            Kind::Action => self.action(ui, current.as_str()?).map(Value::String),
             Kind::Text => self.line(ui, "", current.as_str()?).map(Value::String),
             Kind::Choices => self.choices(ui, current),
             Kind::Texts => self.texts(ui, current.as_array()?).map(Value::Array),
@@ -430,22 +468,19 @@ impl Field<'_> {
                     )
                     .collect()
             }
-            _ if names_monitor(self.opt) => [none()]
-                .into_iter()
-                .chain(
-                    self.known
-                        .monitors
-                        .iter()
-                        .map(|m| (m.name.clone(), monitor_name(m))),
-                )
-                .collect(),
+            _ if names_monitor(self.opt) => [none()].into_iter().chain(self.monitors()).collect(),
             _ => self.opt.values.iter().map(|v| worded(v)).collect(),
         }
     }
 
+    fn monitors(&self) -> Vec<(String, String)> {
+        let monitors = self.known.monitors.iter();
+        monitors
+            .map(|m| (m.name.clone(), monitor_name(m)))
+            .collect()
+    }
+
     fn suggest(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
-        // Not a value Umbriel could accept, so it cannot collide with a real one.
-        const CUSTOM: &str = "\n";
         let mut values = self.suggestions();
         let known = values.iter().any(|(value, _)| value == current);
         if !known {
@@ -454,6 +489,21 @@ impl Field<'_> {
                 .flatten();
             let name = mode.map_or_else(|| current.to_owned(), |m| mode_name(self.text, &m));
             values.push((current.to_owned(), name));
+        }
+        self.suggest_from(ui, current, values)
+    }
+
+    /// A menu of these values that also takes others.
+    fn suggest_from(
+        &self,
+        ui: &mut egui::Ui,
+        current: &str,
+        mut values: Vec<(String, String)>,
+    ) -> Option<String> {
+        // Not a value Umbriel could accept, so it cannot collide with a real one.
+        const CUSTOM: &str = "\n";
+        if !values.iter().any(|(value, _)| value == current) {
+            values.push((current.to_owned(), current.to_owned()));
         }
         values.push((CUSTOM.into(), self.text.get("custom")));
 
@@ -491,10 +541,21 @@ impl Field<'_> {
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect(),
         };
-        let mut new = chosen.clone();
         let ordered = self.opt.kind == "string_array";
+        let new = self.pick_several(ui, &chosen, &self.opt.values, ordered);
+        (new != chosen).then(|| new.into())
+    }
+
+    fn pick_several(
+        &self,
+        ui: &mut egui::Ui,
+        chosen: &[String],
+        values: &[String],
+        ordered: bool,
+    ) -> Vec<String> {
+        let mut new = chosen.to_vec();
         ui.vertical(|ui| {
-            let rest = self.opt.values.iter().filter(|v| !chosen.contains(v));
+            let rest = values.iter().filter(|v| !chosen.contains(v));
             for value in chosen.iter().chain(rest) {
                 ui.horizontal(|ui| {
                     let place = chosen.iter().position(|v| v == value);
@@ -514,7 +575,7 @@ impl Field<'_> {
                 });
             }
         });
-        (new != chosen).then(|| new.into())
+        new
     }
 
     fn texts(&self, ui: &mut egui::Ui, current: &[Value]) -> Option<Vec<Value>> {
