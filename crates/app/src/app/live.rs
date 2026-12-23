@@ -460,6 +460,46 @@ fn safe01_reset_of_both_directions_ends_each_preview() {
     session.assert_no_override("input.mouse.scroll_factor");
 }
 
+/// Umbriel itself returns to the old scale, also for a monitor that had no settings before.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe03_without_an_answer_umbriel_uses_the_previous_monitor_settings() {
+    let session = Session::start();
+    let run = |args: &[&str]| {
+        let output = session.place.umbriel.command().args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    // Read here, because `Monitor` needs a make, which a monitor without a screen does not have.
+    let wait_for_scale = |expected: f64| {
+        let start = Instant::now();
+        loop {
+            let monitors: serde_json::Value =
+                serde_json::from_slice(&run(&["outputs", "--json"])).unwrap();
+            if monitors[0]["scale"].as_f64() == Some(expected) {
+                return;
+            }
+            assert!(start.elapsed() < PATIENCE, "not {expected}: {monitors}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for_scale(1.0);
+
+    let mut ui = session.open();
+    ui.state_mut().patience = Duration::from_secs(4);
+    let path = ["output", "HEADLESS-1", "scale"].map(str::to_owned);
+    value::set(&mut ui.state_mut().loaded.owned, &path, 2.0.into());
+    ui.run();
+    ui.get_by_label("Save").click();
+    ui.run();
+    ui.get_by_label("Keep these changes?");
+    wait_for_scale(2.0);
+    // No frame is drawn while waiting.
+    wait_for_scale(1.0);
+    ui.run();
+    ui.get_by_label("Undone. Your previous settings are back.");
+}
+
 #[test]
 #[ignore = "needs the umbriel binary"]
 fn safe01_test_cannot_reach_another_session() {
