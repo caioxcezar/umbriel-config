@@ -138,6 +138,10 @@ impl Session {
         self.place.config(&["get", key]).unwrap()
     }
 
+    fn scroll_factor(&self) -> serde_json::Value {
+        serde_json::from_str(&self.get("input.mouse.scroll_factor")).unwrap()
+    }
+
     /// Umbriel notices changed files a moment after they were written.
     fn wait_for(&self, key: &str, expected: &str) {
         let start = Instant::now();
@@ -297,21 +301,116 @@ fn safe01_reset_of_one_direction_keeps_the_other() {
     find(&mut ui, "input.mouse.scroll_factor.vertical");
     ui.get_by_label("Set").click();
     ui.run();
-    let factor = || -> serde_json::Value {
-        serde_json::from_str(&session.get("input.mouse.scroll_factor")).unwrap()
-    };
     assert_eq!(
-        factor(),
+        session.scroll_factor(),
         serde_json::json!({ "horizontal": 2.0, "vertical": 1.0 })
     );
     ui.get_by_label("Reset").click();
     ui.run();
     assert_eq!(
-        factor(),
+        session.scroll_factor(),
         serde_json::json!({ "horizontal": 2.0, "vertical": null })
     );
     ui.get_by_label("Discard").click();
     ui.run();
+    session.assert_no_override("input.mouse.scroll_factor");
+}
+
+/// Sets one scroll direction, which previews the table with both, then adjusts it, which previews
+/// that direction by itself.
+fn adjust_one_direction(session: &Session) -> Harness<'static, App> {
+    let mut ui = session.open();
+    find(&mut ui, "input.mouse.scroll_factor.vertical");
+    ui.get_by_label("Set").click();
+    ui.run();
+    ui.get_by_role(Role::SpinButton).click();
+    ui.run();
+    type_over(&mut ui, "3");
+    assert_eq!(ui.state().message, "");
+    assert_eq!(
+        session.scroll_factor(),
+        serde_json::json!({ "horizontal": 2.0, "vertical": 3.0 })
+    );
+    ui
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_reset_of_an_adjusted_direction_reports_no_failure() {
+    let session = Session::start();
+    let mut ui = adjust_one_direction(&session);
+    ui.get_by_label("Reset").click();
+    ui.run();
+    assert_eq!(ui.state().message, "");
+    assert_eq!(
+        session.scroll_factor(),
+        serde_json::json!({ "horizontal": 2.0, "vertical": null })
+    );
+    // The rest of the table is still previewed, and ends with everything else.
+    ui.get_by_label("Discard").click();
+    ui.run();
+    assert_eq!(ui.state().message, "");
+    session.assert_no_override("input.mouse.scroll_factor");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_discard_of_an_adjusted_direction_reports_no_failure() {
+    let session = Session::start();
+    let mut ui = adjust_one_direction(&session);
+    ui.get_by_label("Discard").click();
+    ui.run();
+    assert_eq!(ui.state().message, "");
+    assert_eq!(session.get("input.mouse.scroll_factor"), "2.0");
+    session.assert_no_override("input.mouse.scroll_factor");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_save_of_an_adjusted_direction_reports_no_failure() {
+    let session = Session::start();
+    let mut ui = adjust_one_direction(&session);
+    ui.get_by_label("Save").click();
+    ui.run();
+    assert_eq!(ui.state().message, "Saved.");
+    session.assert_no_override("input.mouse.scroll_factor");
+    // The value now comes from the file.
+    let start = Instant::now();
+    let expected = serde_json::json!({ "horizontal": 2.0, "vertical": 3.0 });
+    while session.scroll_factor() != expected {
+        assert!(start.elapsed() < PATIENCE, "{}", session.scroll_factor());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// With no number to keep for the other direction, each is previewed by itself.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_reset_of_both_directions_ends_each_preview() {
+    let session = Session::start();
+    let mut ui = session.open();
+    // The first of the three rows is the setting for both directions.
+    find(&mut ui, "input.mouse.scroll_factor");
+    ui.get_by_label("Reset").click();
+    ui.run();
+    for direction in ["horizontal", "vertical"] {
+        find(&mut ui, &format!("input.mouse.scroll_factor.{direction}"));
+        ui.get_by_label("Set").click();
+        ui.run();
+    }
+    assert_eq!(ui.state().previewed.len(), 2);
+    assert_eq!(
+        session.scroll_factor(),
+        serde_json::json!({ "horizontal": 1.0, "vertical": 1.0 })
+    );
+    find(&mut ui, "input.mouse.scroll_factor");
+    ui.get_all_by_label("Reset").next().unwrap().click();
+    ui.run();
+    assert_eq!(ui.state().message, "");
+    let owned = &ui.state().loaded.owned;
+    let path = ["input", "mouse", "scroll_factor"].map(str::to_owned);
+    assert_eq!(value::get(owned, &path), None);
+    assert!(ui.state().previewed.is_empty());
     session.assert_no_override("input.mouse.scroll_factor");
 }
 

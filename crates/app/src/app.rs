@@ -113,7 +113,7 @@ impl App {
                 );
                 return;
             }
-            self.previewed.insert(path.clone());
+            self.track_preview(path.clone());
         }
         self.message.clear();
         match new {
@@ -127,6 +127,16 @@ impl App {
         }
     }
 
+    /// Ending the preview of a table also ends those of its parts, and Umbriel refuses to end one
+    /// twice. So only the outermost of overlapping previews is remembered.
+    fn track_preview(&mut self, path: Vec<String>) {
+        if self.previewed.iter().any(|p| path.starts_with(p)) {
+            return;
+        }
+        self.previewed.retain(|p| !p.starts_with(&path));
+        self.previewed.insert(path);
+    }
+
     /// After a reset without a known default there is nothing to preview instead. Ends the previews
     /// of the setting and its parts, and repeats that of a table it was one part of.
     fn withdraw_preview(&mut self, path: &[String]) {
@@ -137,17 +147,15 @@ impl App {
             .cloned()
             .collect();
         for path in affected {
-            let result = match value::get(&self.loaded.owned, &path) {
+            let result = self.umbriel.end_preview(&path).and_then(|()| {
+                self.previewed.remove(&path);
                 // Umbriel merges tables, so the removed part would survive in the old preview.
-                Some(rest) => self
-                    .umbriel
-                    .end_preview(&path)
-                    .and_then(|()| self.umbriel.preview(&path, rest)),
-                None => {
-                    self.previewed.remove(&path);
-                    self.umbriel.end_preview(&path)
+                if let Some(rest) = value::get(&self.loaded.owned, &path) {
+                    self.umbriel.preview(&path, rest)?;
+                    self.previewed.insert(path);
                 }
-            };
+                Ok(())
+            });
             if let Err(error) = result {
                 self.message = self.text.with(
                     "preview-end-failed",
