@@ -36,12 +36,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(store: Store, preview: bool, text: Text) -> Result<Self, String> {
-        Self::open(store, preview, text).map_err(|(text, error)| text.error(&error))
+    pub fn new(umbriel: Umbriel, store: Store, preview: bool, text: Text) -> Result<Self, String> {
+        Self::open(umbriel, store, preview, text).map_err(|(text, error)| text.error(&error))
     }
 
-    fn open(store: Store, preview: bool, text: Text) -> Result<Self, (Text, Error)> {
-        let umbriel = Umbriel::default();
+    fn open(
+        umbriel: Umbriel,
+        store: Store,
+        preview: bool,
+        text: Text,
+    ) -> Result<Self, (Text, Error)> {
         let read = || Ok((umbriel.schema()?, store.load()?, store.status()?));
         let (mut schema, loaded, status) = match read() {
             Ok(read) => read,
@@ -109,13 +113,56 @@ impl App {
                 );
                 return;
             }
-            self.previewed.insert(path.clone());
-        }
-        match new {
-            Some(new) => value::set(&mut self.loaded.owned, &path, new),
-            None => value::unset(&mut self.loaded.owned, &path),
+            self.track_preview(path.clone());
         }
         self.message.clear();
+        match new {
+            Some(new) => value::set(&mut self.loaded.owned, &path, new),
+            None => {
+                value::unset(&mut self.loaded.owned, &path);
+                if control::default(opt).is_none() {
+                    self.withdraw_preview(&path);
+                }
+            }
+        }
+    }
+
+    /// Ending the preview of a table also ends those of its parts, and Umbriel refuses to end one
+    /// twice. So only the outermost of overlapping previews is remembered.
+    fn track_preview(&mut self, path: Vec<String>) {
+        if self.previewed.iter().any(|p| path.starts_with(p)) {
+            return;
+        }
+        self.previewed.retain(|p| !p.starts_with(&path));
+        self.previewed.insert(path);
+    }
+
+    /// After a reset without a known default there is nothing to preview instead. Ends the previews
+    /// of the setting and its parts, and repeats that of a table it was one part of.
+    fn withdraw_preview(&mut self, path: &[String]) {
+        let affected: Vec<_> = self
+            .previewed
+            .iter()
+            .filter(|p| p.starts_with(path) || path.starts_with(p))
+            .cloned()
+            .collect();
+        for path in affected {
+            let result = self.umbriel.end_preview(&path).and_then(|()| {
+                self.previewed.remove(&path);
+                // Umbriel merges tables, so the removed part would survive in the old preview.
+                if let Some(rest) = value::get(&self.loaded.owned, &path) {
+                    self.umbriel.preview(&path, rest)?;
+                    self.previewed.insert(path);
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.message = self.text.with(
+                    "preview-end-failed",
+                    &[("reason", &self.text.error(&error))],
+                );
+            }
+        }
     }
 
     /// Scroll speed is one number or a table with one per direction. Setting one direction must
@@ -598,6 +645,9 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+mod live;
+
 /// Need Umbriel installed: `cargo test -- --ignored`. They never touch the user's folder, and
 /// preview stays off so they never touch the running compositor.
 #[cfg(test)]
@@ -619,7 +669,7 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(store, false, Text::new("en-US")).unwrap()
+                App::new(Umbriel::default(), store, false, Text::new("en-US")).unwrap()
             })
     }
 
@@ -693,7 +743,7 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(opened, false, marked()).unwrap()
+                App::new(Umbriel::default(), opened, false, marked()).unwrap()
             });
         let check = |ui: &Harness<'static, App>| {
             let schema = &ui.state().schema;

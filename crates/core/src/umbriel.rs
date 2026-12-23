@@ -1,5 +1,6 @@
 //! Calls to the installed `umbriel` binary.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -32,23 +33,43 @@ pub trait Validator {
 #[derive(Debug, Clone)]
 pub struct Umbriel {
     binary: PathBuf,
+    /// Replaces the inherited environment, which decides the session that calls reach.
+    environment: Option<Vec<(OsString, OsString)>>,
 }
 
 impl Default for Umbriel {
     fn default() -> Self {
         Self {
             binary: "umbriel".into(),
+            environment: None,
         }
     }
 }
 
 impl Umbriel {
+    /// Calls `binary` with only these variables, so it cannot find the session this process runs in.
+    pub fn isolated(binary: PathBuf, environment: Vec<(OsString, OsString)>) -> Self {
+        Self {
+            binary,
+            environment: Some(environment),
+        }
+    }
+
+    /// Every call starts here, so that none escapes the chosen environment.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.binary);
+        if let Some(environment) = &self.environment {
+            command.env_clear().envs(environment.iter().cloned());
+        }
+        command
+    }
+
     fn run(&self, command: &mut Command) -> Result<Output> {
         command.output().map_err(Error::CannotRunUmbriel)
     }
 
     fn config(&self, args: &[&str]) -> Result<Output> {
-        self.run(Command::new(&self.binary).arg("config").args(args))
+        self.run(self.command().arg("config").args(args))
     }
 
     pub fn schema(&self) -> Result<Schema> {
@@ -59,7 +80,7 @@ impl Umbriel {
 
     /// Connected monitors.
     pub fn monitors(&self) -> Result<Vec<Monitor>> {
-        let output = self.run(Command::new(&self.binary).args(["outputs", "--json"]))?;
+        let output = self.run(self.command().args(["outputs", "--json"]))?;
         if !output.status.success() {
             return succeed(output).map(|()| Vec::new());
         }
@@ -84,7 +105,7 @@ impl Validator for Umbriel {
             diagnostics: Vec<Diagnostic>,
         }
         let output = self.run(
-            Command::new(&self.binary)
+            self.command()
                 .args(["config", "validate", "--json", "-c"])
                 .arg(root),
         )?;
