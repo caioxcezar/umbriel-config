@@ -90,7 +90,25 @@ impl App {
             .and_then(Value::as_table)
             .map(|table| table.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
-        let all_chords: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+        let owned_empty = entries.is_empty();
+        // External files may define shortcuts that the app does not own. Removed owned shortcuts
+        // are still in `effective`, so exclude keys that were in `saved`.
+        let saved_table = self.saved.get("keybinds").and_then(Value::as_table);
+        let external_chords: Vec<String> = self
+            .loaded
+            .effective
+            .get("keybinds")
+            .and_then(Value::as_table)
+            .map(|table| {
+                table
+                    .keys()
+                    .filter(|k| saved_table.is_none_or(|s| !s.contains_key(*k)))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut all_chords: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+        all_chords.extend(external_chords);
         let existing_conflicts = keybinds::all_conflicts(&all_chords);
 
         if editable && self.keybinds.adding.is_some() {
@@ -117,7 +135,7 @@ impl App {
             .collect();
 
         if visible.is_empty() {
-            if all_chords.is_empty() {
+            if owned_empty {
                 ui.weak(self.text.get("shortcuts-empty"));
             } else {
                 ui.weak(self.text.get("nothing-found"));
@@ -538,6 +556,7 @@ impl App {
                             }
                         }
                     });
+                    ui.weak(self.text.get("shortcut-in-submap-description"));
 
                     // Switch to set (`submap` field).
                     ui.horizontal(|ui| {
@@ -559,19 +578,21 @@ impl App {
                             bind.submap = chosen;
                         }
                     });
+                    ui.weak(self.text.get("shortcut-switch-submap-description"));
 
                     // Checkboxes: repeat, allow_when_locked, allow_when_inhibited.
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut bind.repeat, self.text.get("shortcut-repeat"));
-                        ui.checkbox(
-                            &mut bind.allow_when_locked,
-                            self.text.get("shortcut-allow-locked"),
-                        );
-                        ui.checkbox(
-                            &mut bind.allow_when_inhibited,
-                            self.text.get("shortcut-allow-inhibited"),
-                        );
-                    });
+                    ui.checkbox(&mut bind.repeat, self.text.get("shortcut-repeat"));
+                    ui.weak(self.text.get("shortcut-repeat-description"));
+                    ui.checkbox(
+                        &mut bind.allow_when_locked,
+                        self.text.get("shortcut-allow-locked"),
+                    );
+                    ui.weak(self.text.get("shortcut-allow-locked-description"));
+                    ui.checkbox(
+                        &mut bind.allow_when_inhibited,
+                        self.text.get("shortcut-allow-inhibited"),
+                    );
+                    ui.weak(self.text.get("shortcut-allow-inhibited-description"));
 
                     // Cooldown in ms (range from schema).
                     ui.horizontal(|ui| {
@@ -608,6 +629,7 @@ impl App {
                             bind.cooldown_ms = ms;
                         }
                     });
+                    ui.weak(self.text.get("shortcut-cooldown-description"));
 
                     // On release action (UI-004).
                     ui.horizontal_wrapped(|ui| {
@@ -639,6 +661,7 @@ impl App {
                             }
                         }
                     });
+                    ui.weak(self.text.get("shortcut-release-description"));
                 });
             }
         });
@@ -765,6 +788,7 @@ impl App {
                 let super_held = ui.input(|i| {
                     i.key_down(egui::Key::SuperLeft) || i.key_down(egui::Key::SuperRight)
                 });
+                let current_modifiers = ui.input(|i| i.modifiers);
                 let pointer_in_capture = ui.input(|i| {
                     i.pointer
                         .hover_pos()
@@ -775,6 +799,7 @@ impl App {
                     match event {
                         egui::Event::Key {
                             key,
+                            physical_key,
                             pressed: true,
                             modifiers,
                             ..
@@ -787,10 +812,29 @@ impl App {
                                 cancelled = true;
                                 break;
                             }
-                            if let Some(name) = key_name(key) {
+                            let shift_active = modifiers.shift || mods.contains(&Modifier::Shift);
+                            if let Some(name) = recorded_key_name(key, physical_key, shift_active) {
                                 captured = Some(keybinds::format_chord(&mods, name));
                                 break;
                             }
+                        }
+                        egui::Event::Copy
+                        | egui::Event::Cut
+                        | egui::Event::Paste(_)
+                        | egui::Event::PasteImage(_) => {
+                            let key = match event {
+                                egui::Event::Copy => "C",
+                                egui::Event::Cut => "X",
+                                egui::Event::Paste(_) | egui::Event::PasteImage(_) => "V",
+                                _ => unreachable!(),
+                            };
+                            let mut mods =
+                                collect_modifiers(&rec.modifiers, current_modifiers, super_held);
+                            if !mods.contains(&Modifier::Ctrl) {
+                                mods.push(Modifier::Ctrl);
+                            }
+                            captured = Some(keybinds::format_chord(&mods, key));
+                            break;
                         }
                         egui::Event::PointerButton {
                             pos,
@@ -905,6 +949,34 @@ fn wheel_name(delta: egui::Vec2) -> &'static str {
     } else {
         "WheelRight"
     }
+}
+
+/// Resolves the XKB keysym name to record for a key press. When Shift is active and egui-winit
+/// reports a shifted symbol variant (such as `Key::Exclamationmark` for Shift+1), prefer the
+/// unshifted physical key (or US-layout base key) so recorded chords match Umbriel's conventions.
+fn recorded_key_name(
+    key: egui::Key,
+    physical_key: Option<egui::Key>,
+    shift_active: bool,
+) -> Option<&'static str> {
+    if shift_active && let Some(fallback) = unshifted_symbol_name(key) {
+        return physical_key.and_then(key_name).or(Some(fallback));
+    }
+    key_name(key)
+}
+
+fn unshifted_symbol_name(key: egui::Key) -> Option<&'static str> {
+    use egui::Key;
+    Some(match key {
+        Key::Exclamationmark => "1",
+        Key::Questionmark => "Slash",
+        Key::Colon => "Semicolon",
+        Key::Pipe => "Backslash",
+        Key::OpenCurlyBracket => "BracketLeft",
+        Key::CloseCurlyBracket => "BracketRight",
+        Key::Plus => "Equal",
+        _ => return None,
+    })
 }
 
 /// Maps an `egui::Key` to the XKB keysym name accepted by Umbriel.
@@ -1363,5 +1435,152 @@ mod tests {
                 assert!(named, "control without accessible name: {node:?}");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key02_shifted_keys_win_alias_and_external_conflicts_are_pointed_out() {
+        // 1. Shifted keys: with Mod+Shift+1 present, recording Shift+1 (reported as
+        // Key::Exclamationmark on US layout) on another row points out the conflict.
+        let (_temp, _store, mut ui) = open_keybinds(
+            "[keybinds]\n\"Mod+Shift+1\" = \"workspace-move-window 1\"\n\"Mod+F\" = \"window-toggle-fullscreen\"\n\"Super+A\" = \"overview-open\"\n",
+        );
+
+        ui.get_by_label("Record shortcut for Mod+F").click();
+        ui.run();
+        ui.get_by_label("Mod").click();
+        ui.run();
+        ui.event(egui::Event::Key {
+            key: egui::Key::Exclamationmark,
+            physical_key: Some(egui::Key::Num1),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        ui.run();
+        ui.get_by_label("Already used by Mod+Shift+1.");
+        assert!(binds(&ui).get("Mod+Shift+Exclam").is_none());
+        assert_eq!(
+            binds(&ui).get("Mod+F"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+
+        // Recording an unused shifted symbol records its unshifted base key.
+        ui.get_by_label("Record shortcut for Mod+F").click();
+        ui.run();
+        ui.get_by_label("Mod").click();
+        ui.run();
+        ui.event(egui::Event::Key {
+            key: egui::Key::Questionmark,
+            physical_key: Some(egui::Key::Slash),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        ui.run();
+        assert_eq!(
+            binds(&ui).get("Mod+Shift+Slash"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+
+        // 2. Win modifier alias: typing Win+A when Super+A exists points out the conflict.
+        ui.get_by_label("Add shortcut").click();
+        ui.run();
+        let inputs: Vec<_> = ui
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("Shortcut"))
+            .collect();
+        inputs[0].click();
+        drop(inputs);
+        ui.run();
+        ui.event(egui::Event::Text("Win+A".into()));
+        ui.run();
+        ui.get_by_label("Already used by Super+A.");
+        ui.get_by_label("Cancel").click();
+        ui.run();
+
+        // 3. External include: recording a chord defined in an external file points out the conflict.
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("external.toml");
+        fs::write(&ext_file, "[keybinds]\n\"Mod+Q\" = \"window-close\"\n").unwrap();
+        let config = format!(
+            "[include.optional]\nfiles = [\"{}\"]\n\n[keybinds]\n\"Mod+F\" = \"window-toggle-fullscreen\"\n",
+            ext_file.display()
+        );
+        let (_temp2, _store2, mut ui2) = open_keybinds(&config);
+        assert!(binds(&ui2).get("Mod+Q").is_none());
+        assert!(
+            ui2.state()
+                .loaded
+                .effective
+                .get("keybinds")
+                .and_then(Value::as_table)
+                .and_then(|t| t.get("Mod+Q"))
+                .is_some()
+        );
+
+        ui2.get_by_label("Record shortcut for Mod+F").click();
+        ui2.run();
+        ui2.get_by_label("Mod").click();
+        ui2.run();
+        ui2.key_press(egui::Key::Q);
+        ui2.run();
+        ui2.get_by_label("Already used by Mod+Q.");
+        assert_eq!(
+            binds(&ui2).get("Mod+F"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key02_clipboard_shortcuts_ctrl_c_x_v_can_be_recorded() {
+        let (_temp, _store, mut ui) = open_keybinds(
+            "[keybinds]\n\"Mod+A\" = \"window-close\"\n\"Mod+B\" = \"window-focus-left\"\n\"Mod+D\" = \"window-focus-right\"\n",
+        );
+
+        // Ctrl+C arrives as Event::Copy from egui-winit.
+        ui.get_by_label("Record shortcut for Mod+A").click();
+        ui.run();
+        ui.event(egui::Event::Copy);
+        ui.run();
+        assert_eq!(binds(&ui).get("Ctrl+C"), Some(&Value::from("window-close")));
+
+        // Ctrl+X arrives as Event::Cut.
+        ui.get_by_label("Record shortcut for Mod+B").click();
+        ui.run();
+        ui.event(egui::Event::Cut);
+        ui.run();
+        assert_eq!(
+            binds(&ui).get("Ctrl+X"),
+            Some(&Value::from("window-focus-left"))
+        );
+
+        // Ctrl+V arrives as Event::Paste.
+        ui.get_by_label("Record shortcut for Mod+D").click();
+        ui.run();
+        ui.event(egui::Event::Paste("clipboard".into()));
+        ui.run();
+        assert_eq!(
+            binds(&ui).get("Ctrl+V"),
+            Some(&Value::from("window-focus-right"))
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key02_options_show_plain_descriptions() {
+        let (_temp, _store, mut ui) = open_keybinds("[keybinds]\n\"Mod+Q\" = \"window-close\"\n");
+        ui.get_by_label("More options").click();
+        ui.run();
+        ui.get_by_label("Only use this shortcut while the chosen shortcut set is active.");
+        ui.get_by_label("Switch to another shortcut set after this shortcut runs.");
+        ui.get_by_label("Run the action again while you keep holding the key.");
+        ui.get_by_label("Still run this shortcut when the screen is locked.");
+        ui.get_by_label(
+            "Still run this shortcut when an app asks to capture all keyboard shortcuts.",
+        );
+        ui.get_by_label("Wait this long before the shortcut can run again. 0 turns it off.");
+        ui.get_by_label("Action to run when you let go of the key.");
     }
 }

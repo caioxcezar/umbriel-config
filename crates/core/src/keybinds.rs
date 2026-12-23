@@ -22,7 +22,7 @@ impl Modifier {
     pub fn parse(token: &str) -> Option<Self> {
         match token.to_ascii_lowercase().as_str() {
             "mod" => Some(Self::Mod),
-            "super" | "logo" => Some(Self::Super),
+            "super" | "logo" | "win" => Some(Self::Super),
             "ctrl" | "control" => Some(Self::Ctrl),
             "alt" => Some(Self::Alt),
             "shift" => Some(Self::Shift),
@@ -331,11 +331,48 @@ pub fn canonical(chord: &str) -> Option<Canonical> {
     }
     let key = Modifier::parse(last)
         .map(|m| m.canonical_key().to_owned())
-        .unwrap_or_else(|| last.to_ascii_lowercase());
+        .unwrap_or_else(|| {
+            let lower = last.to_ascii_lowercase();
+            if modifiers.contains(&Modifier::Shift) {
+                unshifted_keysym(&lower).unwrap_or(&lower).to_owned()
+            } else {
+                lower
+            }
+        });
     Some(Canonical {
         submap: submap.map(str::to_owned),
         modifiers,
         key,
+    })
+}
+
+/// Maps US-layout shifted XKB keysym names to their unshifted base keysym, matching Umbriel's
+/// `matchesShortcutKeysym` which matches a shifted press against both the produced symbol and the
+/// unshifted key.
+fn unshifted_keysym(lower: &str) -> Option<&'static str> {
+    Some(match lower {
+        "exclam" => "1",
+        "at" => "2",
+        "numbersign" => "3",
+        "dollar" => "4",
+        "percent" => "5",
+        "asciicircum" => "6",
+        "ampersand" => "7",
+        "asterisk" => "8",
+        "parenleft" => "9",
+        "parenright" => "0",
+        "underscore" => "minus",
+        "plus" => "equal",
+        "braceleft" => "bracketleft",
+        "braceright" => "bracketright",
+        "bar" => "backslash",
+        "colon" => "semicolon",
+        "quotedbl" => "apostrophe",
+        "less" => "comma",
+        "greater" => "period",
+        "question" => "slash",
+        "asciitilde" => "grave",
+        _ => return None,
     })
 }
 
@@ -435,9 +472,36 @@ mod tests {
         assert_eq!(canonical("Mod+a"), canonical("Mod+A"));
         assert_eq!(canonical("Ctrl+B"), canonical("Control+b"));
         assert_eq!(canonical("Super+A"), canonical("Logo+a"));
+        assert_eq!(canonical("Super+A"), canonical("Win+a"));
         assert_eq!(canonical("Mod+MouseLeft"), canonical("Mod+mouseleft"));
         assert_eq!(canonical("Mod+WheelUp"), canonical("Mod+wheelup"));
         assert_eq!(canonical("Super"), canonical("Logo"));
+        assert_eq!(canonical("Super"), canonical("Win"));
+    }
+
+    #[test]
+    fn key02_canonical_matches_shifted_symbols_with_unshifted_keys() {
+        assert_eq!(canonical("Mod+Shift+1"), canonical("Mod+Shift+Exclam"));
+        assert_eq!(
+            canonical("Mod+Shift+Slash"),
+            canonical("Mod+Shift+Question")
+        );
+        assert_eq!(
+            canonical("Mod+Shift+Semicolon"),
+            canonical("Mod+Shift+Colon")
+        );
+        assert_eq!(canonical("Mod+Shift+Equal"), canonical("Mod+Shift+Plus"));
+        assert_eq!(canonical("Mod+Shift+Backslash"), canonical("Mod+Shift+Bar"));
+        assert_eq!(
+            canonical("Mod+Shift+BracketLeft"),
+            canonical("Mod+Shift+BraceLeft")
+        );
+        assert_eq!(
+            canonical("Mod+Shift+BracketRight"),
+            canonical("Mod+Shift+BraceRight")
+        );
+        // Without Shift, symbols stay distinct from unshifted base keys.
+        assert_ne!(canonical("Mod+Equal"), canonical("Mod+Plus"));
     }
 
     #[test]

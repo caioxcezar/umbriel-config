@@ -44,8 +44,10 @@ must, milestone M1.
 - **Typing.** Any chord (including bare modifiers such as `Mod` or media keys such as
   `XF86AudioRaiseVolume`) can be typed in the chord field.
 - **Conflicts.** Two shortcuts conflict when they are in the same submap (case-sensitive) and have
-  the same canonical modifiers (`Ctrl` = `Control`, `Super` = `Logo`, order-independent) and
-  case-insensitive key, mouse button or wheel name.
+  the same canonical modifiers (`Ctrl` = `Control`, `Super` = `Logo` = `Win`, order-independent)
+  and case-insensitive key, mouse button or wheel name (including shifted symbols such as
+  `Shift+Exclam` matching `Shift+1`). Shortcuts from external included files are included in
+  conflict checks.
   - Existing conflicts in the configuration are pointed out on both rows before saving.
   - Typing or recording a chord that conflicts with another shortcut points out the conflict without
     overwriting the other shortcut.
