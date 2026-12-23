@@ -377,3 +377,48 @@ fn real_umbriel_accepts_its_packaged_config_after_takeover() {
     store.take_over(&plan).unwrap();
     assert!(umbriel.validate(&store.root()).unwrap().is_empty());
 }
+
+#[test]
+fn safe03_undo_restores_the_files_from_before_a_save() {
+    let (_temp, store) = setup(SPLIT);
+    store
+        .take_over(&store.plan(&sections(), &Accept).unwrap())
+        .unwrap();
+    let mut loaded = store.load().unwrap();
+    let before = loaded.owned.clone();
+    let layout = store.config_dir.join("sections/layout.toml");
+    let text = fs::read_to_string(&layout).unwrap();
+    value::set(&mut loaded.owned, &path("layout.gap"), Value::Integer(20));
+    // A newer Umbriel may have sections that the previous files did not cover.
+    let mut newer = sections();
+    newer.push("new_section".into());
+    let saved = store
+        .save(&loaded.owned, &loaded.external, &newer, &Accept)
+        .unwrap();
+    let added = store.config_dir.join("sections/new_section.toml");
+    assert!(added.exists());
+    assert_ne!(fs::read_to_string(&layout).unwrap(), text);
+
+    store.undo(&saved.previous).unwrap();
+    assert_eq!(store.status().unwrap(), Status::Managed);
+    assert_eq!(store.load().unwrap().owned, before);
+    assert_eq!(fs::read_to_string(&layout).unwrap(), text);
+    assert!(!added.exists());
+}
+
+#[test]
+fn safe03_undo_refuses_to_overwrite_outside_edits() {
+    let (_temp, store) = setup(SPLIT);
+    store
+        .take_over(&store.plan(&sections(), &Accept).unwrap())
+        .unwrap();
+    let loaded = store.load().unwrap();
+    let saved = store
+        .save(&loaded.owned, &loaded.external, &sections(), &Accept)
+        .unwrap();
+    let edited = store.config_dir.join("sections/layout.toml");
+    fs::write(&edited, "[layout]\ngap = 7\n").unwrap();
+    let result = store.undo(&saved.previous);
+    assert!(matches!(result, Err(Error::Drifted(_))));
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "[layout]\ngap = 7\n");
+}

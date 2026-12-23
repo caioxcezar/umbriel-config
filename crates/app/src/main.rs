@@ -3,6 +3,7 @@ mod arrange;
 mod control;
 mod sidebar;
 mod text;
+mod trial;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

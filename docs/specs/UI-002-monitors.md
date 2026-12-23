@@ -22,8 +22,14 @@ must, first milestone.
 - Changes apply on Save, never as a preview.
 - The only monitor that is on cannot be turned off.
 - Saving a change to monitors opens a dialog, "Keep these changes?", with a 15-second countdown.
-  Keeping them closes it. Undoing them, or not answering in time, restores the previous files. Other
-  changes do not ask. Built by issue #3.
+  Keeping them closes it. Undoing them, or not answering in time, restores the previous files, with
+  everything else that was part of the same save. Other changes do not ask.
+- Escape and clicks beside that dialog are no answer. The countdown does not depend on the window being
+  drawn, because a monitor without a picture may stop that.
+- Closing the app while the dialog is open restores the previous files. After "Save and close", keeping
+  the changes closes the app; undoing them leaves it open and says so.
+- If the files cannot be restored, for example because one was changed outside the app, the window stays
+  open and says why.
 - Without a running compositor, only configured monitors are listed, without the drag space.
 
 ## 5. Data and external calls

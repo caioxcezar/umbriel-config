@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::layout;
@@ -14,6 +15,10 @@ use crate::arrange;
 use crate::control::{self, Field, Known};
 use crate::sidebar;
 use crate::text::Text;
+use crate::trial::{Answer, Trial};
+
+/// How long saved monitor changes wait to be kept.
+const PATIENCE: Duration = Duration::from_secs(15);
 
 pub struct App {
     umbriel: Umbriel,
@@ -40,6 +45,9 @@ pub struct App {
     finish: bool,
     /// Whether a control holds an edit that is not in `loaded` yet.
     unfinished: Cell<bool>,
+    /// Saved monitor changes the user has not decided to keep yet.
+    trial: Option<Trial>,
+    patience: Duration,
 }
 
 impl App {
@@ -76,6 +84,8 @@ impl App {
             closing: false,
             finish: false,
             unfinished: Cell::new(false),
+            trial: None,
+            patience: PATIENCE,
             umbriel,
             store,
             schema,
@@ -194,7 +204,8 @@ impl App {
         (path.to_vec(), new)
     }
 
-    fn save(&mut self) {
+    fn save(&mut self, ctx: &egui::Context) {
+        let monitors_changed = self.loaded.owned.get("output") != self.saved.get("output");
         let result = self
             .store
             .save(
@@ -203,7 +214,19 @@ impl App {
                 &self.sections,
                 &self.umbriel,
             )
-            .and_then(|warnings| self.reload().map(|()| warnings));
+            .and_then(|saved| {
+                // First of all, because the picture may be gone from now on.
+                if monitors_changed {
+                    let ctx = ctx.clone();
+                    self.trial = Some(Trial::start(
+                        self.store.clone(),
+                        saved.previous,
+                        self.patience,
+                        move || ctx.request_repaint(),
+                    ));
+                }
+                self.reload().map(|()| saved.warnings)
+            });
         match result {
             Ok(warnings) => {
                 self.message = self.text.get("saved");
@@ -220,6 +243,74 @@ impl App {
                 if let Ok(status) = self.store.status() {
                     self.status = status;
                 }
+            }
+        }
+    }
+
+    /// Asks whether to keep saved monitor changes. Escape and clicks beside the dialog are no
+    /// answer, because without a picture they may be accidents.
+    fn ask_to_keep(&mut self, ctx: &egui::Context) {
+        let Some(trial) = &self.trial else {
+            return;
+        };
+        let left = trial.left();
+        let seconds = left.as_millis().div_ceil(1000).to_string();
+        let answer = egui::Modal::new(egui::Id::unique("keeping"))
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading(self.text.get("keep-title"));
+                ui.label(self.text.with("keep-countdown", &[("count", &seconds)]));
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let keep = ui.button(self.text.get("keep-confirm")).clicked();
+                    let undo = ui.button(self.text.get("keep-undo")).clicked();
+                    // Undoing is the safe one, should both ever be pressed at once.
+                    undo.then_some(Answer::Undo)
+                        .or(keep.then_some(Answer::Keep))
+                })
+                .inner
+            })
+            .inner;
+        if let Some(answer) = answer {
+            self.finish_trial(answer);
+        } else if !left.is_zero() {
+            // When the next second starts. At the end, the trial itself wakes the window.
+            let next = left.subsec_nanos().max(1_000_000);
+            ctx.request_repaint_after(Duration::from_nanos(next.into()));
+        }
+    }
+
+    /// Returns whether the changes were kept or undone, rather than stuck.
+    fn finish_trial(&mut self, answer: Answer) -> bool {
+        match self.trial.take() {
+            Some(trial) => self.show_outcome(trial.finish(answer)),
+            None => true,
+        }
+    }
+
+    fn show_outcome(&mut self, outcome: Result<Answer, Error>) -> bool {
+        let undone = match outcome {
+            Ok(Answer::Keep) => return true,
+            Ok(Answer::Undo) => self.reload(),
+            Err(error) => Err(error),
+        };
+        // The window stays, so that the user sees what became of the changes.
+        self.closing = false;
+        match undone {
+            Ok(()) => {
+                self.message = self.text.get("keep-undone");
+                // An edit that ended after the save is gone too.
+                self.end_previews();
+                true
+            }
+            Err(error) => {
+                self.message = self
+                    .text
+                    .with("keep-undo-failed", &[("reason", &self.text.error(&error))]);
+                if let Ok(status) = self.store.status() {
+                    self.status = status;
+                }
+                false
             }
         }
     }
@@ -351,12 +442,15 @@ impl App {
     }
 
     /// Closes the window if nothing would be lost, otherwise asks. Runs after the settings, which
-    /// finish open edits while `closing` is set.
+    /// finish open edits while `closing` is set. Saved monitor changes must be kept first.
     fn close(&mut self, ctx: &egui::Context) {
+        if self.trial.is_some() {
+            return;
+        }
         if self.closing && self.dirty() {
             self.ask_before_closing(ctx);
         }
-        if self.closing && !self.dirty() {
+        if self.closing && !self.dirty() && self.trial.is_none() {
             self.closing = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -378,7 +472,7 @@ impl App {
         });
         let (save, discard, stay) = dialog.inner;
         if save {
-            self.save();
+            self.save(ctx);
             // After a failed save the window stays, with the reason in its top bar.
             self.closing = !self.dirty();
         } else if discard {
@@ -651,10 +745,19 @@ impl eframe::App for App {
     /// Unlike `ui`, this also runs while the window is hidden. The question then waits until the
     /// window is shown again.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested()) && (self.dirty() || self.unfinished.get())
-        {
+        let close = ctx.input(|i| i.viewport().close_requested());
+        let mut settled = true;
+        if let Some(outcome) = self.trial.as_ref().and_then(Trial::expired) {
+            self.trial = None;
+            settled = self.show_outcome(outcome);
+        } else if close {
+            // Closing the window is not a decision to keep the changes.
+            settled = self.finish_trial(Answer::Undo);
+        }
+        if close && (!settled || self.dirty() || self.unfinished.get()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing = true;
+            // If undoing failed, stay so that the reason can be read.
+            self.closing = settled;
         }
     }
 
@@ -671,7 +774,7 @@ impl eframe::App for App {
                     .add_enabled(dirty, egui::Button::new(self.text.get("save")))
                     .clicked()
                 {
-                    self.save();
+                    self.save(ui.ctx());
                 }
                 if ui
                     .add_enabled(dirty, egui::Button::new(self.text.get("discard")))
@@ -716,10 +819,12 @@ impl eframe::App for App {
             self.search.clear();
         }
         self.confirm(&ui.ctx().clone());
+        self.ask_to_keep(&ui.ctx().clone());
         self.close(&ui.ctx().clone());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish_trial(Answer::Undo);
         self.end_previews();
     }
 }
@@ -861,6 +966,13 @@ mod tests {
         ui.state_mut().loaded.owned.clear();
         assert!(!close_window(&mut ui));
         ui.get_by_label(&format!("{MARK}{QUESTION}"));
+        check(&ui);
+        ui.get_by_label(&format!("{MARK}Stay")).click();
+        ui.run();
+        set_scale(&mut ui);
+        ui.get_by_label(&format!("{MARK}Save")).click();
+        ui.run();
+        ui.get_by_label(&format!("{MARK}{KEEP}"));
         check(&ui);
     }
 
@@ -1149,6 +1261,8 @@ mod tests {
         assert_eq!(owned(&ui, &path), Some(dropped.clone()));
 
         ui.get_by_label("Save and close").click();
+        assert!(!closes(&mut ui));
+        ui.get_by_label("Keep changes").click();
         assert!(closes(&mut ui));
         let saved = store.load().unwrap().owned;
         assert_eq!(saved["output"]["DP-2"]["position"], dropped);
@@ -1212,6 +1326,190 @@ mod tests {
         ui.get_by_label(QUESTION);
     }
 
+    const KEEP: &str = "Keep these changes?";
+    const UNDONE: &str = "Undone. Your previous settings are back.";
+
+    fn set_scale(ui: &mut Harness<'static, App>) {
+        let path = ["output", "DP-1", "scale"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &path, 2.0.into());
+        ui.run();
+    }
+
+    fn saved_scale(store: &Store) -> Option<f64> {
+        let path = ["output", "DP-1", "scale"].map(str::to_owned);
+        value::get(&store.load().unwrap().owned, &path).and_then(number)
+    }
+
+    /// A managed configuration with the scale of a monitor changed from 1 to 2 and saved.
+    fn saved_monitor_change(
+        patience: Duration,
+    ) -> (tempfile::TempDir, Store, Harness<'static, App>) {
+        let (temp, store, mut ui) = managed("[output.DP-1]\nscale = 1.0\n");
+        ui.state_mut().patience = patience;
+        set_scale(&mut ui);
+        ui.get_by_label("Save").click();
+        ui.run();
+        assert_eq!(saved_scale(&store), Some(2.0));
+        (temp, store, ui)
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe03_saving_a_monitor_change_asks_and_counts_down() {
+        let (_temp, store, mut ui) = saved_monitor_change(PATIENCE);
+        ui.get_by_label(KEEP);
+        ui.get_by_label("Undo");
+        let seconds = |ui: &Harness<'static, App>| {
+            let shown = |count: &u64| {
+                let text = ui
+                    .state()
+                    .text
+                    .with("keep-countdown", &[("count", &count.to_string())]);
+                ui.query_by_label(&text).is_some()
+            };
+            (1..=15).find(shown).expect("a countdown")
+        };
+        let first = seconds(&ui);
+        assert!((13..=15).contains(&first), "{first}");
+        std::thread::sleep(Duration::from_millis(1100));
+        ui.run();
+        assert!(seconds(&ui) < first);
+
+        // Neither Escape nor a click beside the dialog is an answer.
+        ui.key_press(egui::Key::Escape);
+        ui.run();
+        let corner = egui::pos2(990.0, 1390.0);
+        ui.event(egui::Event::PointerMoved(corner));
+        ui.event(button(corner, true));
+        ui.event(button(corner, false));
+        ui.run();
+        ui.get_by_label(KEEP);
+
+        ui.get_by_label("Keep changes").click();
+        ui.run();
+        assert!(ui.query_by_label(KEEP).is_none());
+        assert_eq!(saved_scale(&store), Some(2.0));
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        assert!(close_window(&mut ui));
+        eframe::App::on_exit(ui.state_mut(), None);
+        assert_eq!(saved_scale(&store), Some(2.0));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe03_undo_restores_everything_that_was_saved() {
+        let (_temp, store, mut ui) = managed("[layout]\ngap = 3\n[output.DP-1]\nscale = 1.0\n");
+        let gap = ["layout", "gap"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &gap, 9.into());
+        set_scale(&mut ui);
+        ui.get_by_label("Save").click();
+        ui.run();
+        assert_eq!(saved_gap(&store), 9.into());
+        ui.get_by_label("Undo").click();
+        ui.run();
+        ui.get_by_label(UNDONE);
+        assert!(ui.query_by_label(KEEP).is_none());
+        assert_eq!(saved_gap(&store), 3.into());
+        assert_eq!(saved_scale(&store), Some(1.0));
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        // The controls show the restored values, with nothing left to save.
+        assert!(!ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(3.into()));
+    }
+
+    /// Waits for the files, as nothing else shows that the time ran out while no frame is drawn.
+    fn wait_for_scale(store: &Store, expected: Option<f64>) {
+        let start = std::time::Instant::now();
+        // Between two files being written, the folder counts as changed.
+        while store.status().unwrap() != Status::Managed || saved_scale(store) != expected {
+            assert!(start.elapsed() < Duration::from_secs(10), "not undone");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe03_no_answer_restores_the_files_without_drawing_a_frame() {
+        let (_temp, store, mut ui) = saved_monitor_change(Duration::from_millis(1500));
+        ui.get_by_label(KEEP);
+        wait_for_scale(&store, Some(1.0));
+        // The dialog is still on the screen. An answer now is too late.
+        ui.get_by_label("Keep changes").click();
+        ui.run();
+        ui.get_by_label(UNDONE);
+        assert!(ui.query_by_label(KEEP).is_none());
+        assert_eq!(saved_scale(&store), Some(1.0));
+        assert!(!ui.state().dirty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe03_closing_the_app_restores_the_files() {
+        let (_temp, store, mut ui) = saved_monitor_change(PATIENCE);
+        assert!(close_window(&mut ui));
+        assert_eq!(saved_scale(&store), Some(1.0));
+
+        // The app can also end without the window being asked to close.
+        let (_temp, store, mut ui) = saved_monitor_change(PATIENCE);
+        eframe::App::on_exit(ui.state_mut(), None);
+        assert_eq!(saved_scale(&store), Some(1.0));
+
+        let (_temp, store, ui) = saved_monitor_change(PATIENCE);
+        drop(ui);
+        assert_eq!(saved_scale(&store), Some(1.0));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe03_save_and_close_waits_for_the_answer() {
+        for (answer, scale) in [("Keep changes", 2.0), ("Undo", 1.0)] {
+            let (_temp, store, mut ui) = managed("[output.DP-1]\nscale = 1.0\n");
+            set_scale(&mut ui);
+            assert!(!close_window(&mut ui));
+            ui.get_by_label("Save and close").click();
+            assert!(!closes(&mut ui));
+            assert!(ui.query_by_label(QUESTION).is_none());
+            ui.get_by_label(answer).click();
+            // After an undo the window stays and says so.
+            assert_eq!(closes(&mut ui), answer == "Keep changes");
+            assert_eq!(saved_scale(&store), Some(scale));
+            if answer == "Undo" {
+                ui.get_by_label(UNDONE);
+                assert!(close_window(&mut ui));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe03_a_failed_undo_keeps_the_window_open_with_the_reason() {
+        let (_temp, store, mut ui) = saved_monitor_change(PATIENCE);
+        let edited = store.config_dir.join("sections/layout.toml");
+        fs::write(&edited, "[layout]\ngap = 5\n").unwrap();
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(
+            "Could not undo the saved changes. Changed outside the app: sections/layout.toml",
+        );
+        assert_eq!(saved_gap(&store), 5.into());
+        assert!(close_window(&mut ui));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe03_other_changes_do_not_ask() {
+        // Not even when a monitor is configured, but was not changed.
+        let (_temp, store, mut ui) = managed("[layout]\ngap = 3\n[output.DP-1]\nscale = 1.0\n");
+        let gap = ["layout", "gap"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &gap, 9.into());
+        ui.run();
+        ui.get_by_label("Save").click();
+        ui.run();
+        ui.get_by_label("Saved.");
+        assert!(ui.query_by_label(KEEP).is_none());
+        assert!(close_window(&mut ui));
+        assert_eq!(saved_gap(&store), 9.into());
+    }
+
     #[test]
     #[ignore = "needs the umbriel binary"]
     fn dragging_a_monitor_moves_it_and_saves() {
@@ -1236,6 +1534,8 @@ mod tests {
         ui.get_by_label("Save").click();
         ui.run();
         ui.get_by_label("Saved.");
+        ui.get_by_label("Keep changes").click();
+        ui.run();
         let saved = store.load().unwrap().owned;
         assert_eq!(
             saved["output"]["DP-2"]["position"],

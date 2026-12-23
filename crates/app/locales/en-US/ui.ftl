@@ -59,6 +59,17 @@ closing-save = Save and close
 closing-discard = Discard and close
 closing-stay = Stay
 
+keep-title = Keep these changes?
+# $count is the number of seconds left.
+keep-countdown = { $count ->
+    [one] Without an answer, everything you just saved is undone in { $count } second.
+   *[other] Without an answer, everything you just saved is undone in { $count } seconds.
+}
+keep-confirm = Keep changes
+keep-undo = Undo
+keep-undone = Undone. Your previous settings are back.
+keep-undo-failed = Could not undo the saved changes. { $reason }
+
 saved = Saved.
 not-saved = Not saved. { $reason }
 setup-done = Done.
