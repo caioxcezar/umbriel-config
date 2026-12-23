@@ -289,7 +289,7 @@ impl Store {
             .expect("some name is free");
         // Copied under another name first, so an interrupted copy never looks like a backup.
         let partial = target.with_extension("partial");
-        copy_dir(&self.config_dir, &partial)?;
+        copy_dir(&self.config_dir, &partial, &mut Changes::new(&partial))?;
         fs::rename(&partial, &target).at(&target)?;
         Ok(Some(target))
     }
@@ -317,24 +317,41 @@ impl Store {
             return Err(Error::NotABackup(backup.to_owned()));
         }
         let replaced = self.back_up()?;
-        let result = self.put_back(backup);
-        if let (Err(_), Some(replaced)) = (&result, &replaced) {
-            let _ = copy_dir(replaced, &self.config_dir);
+        let mut changes = Changes::new(&self.config_dir);
+        match self.put_back(backup, &mut changes) {
+            Ok(()) => changes.keep(),
+            Err(error) => {
+                changes.undo();
+                if replaced.is_none() {
+                    // There was no folder before. Only succeeds when it is empty.
+                    let _ = fs::remove_dir(&self.config_dir);
+                }
+                return Err(error);
+            }
         }
-        result.map(|()| replaced)
+        Ok(replaced)
     }
 
-    fn put_back(&self, backup: &Path) -> Result<()> {
+    fn put_back(&self, backup: &Path, changes: &mut Changes) -> Result<()> {
         let mut obsolete = self.generated()?;
         // A backup can be from before there was a configuration.
         obsolete.insert(ROOT.into());
-        copy_dir(backup, &self.config_dir)?;
-        for name in obsolete.iter().filter(|name| !backup.join(name).exists()) {
-            remove_if_present(&self.config_dir.join(name))?;
+        copy_dir(backup, &self.config_dir, changes)?;
+        let sections = self.config_dir.join(SECTIONS);
+        // What a linked folder leads to is not in any backup, so nothing in there is deleted.
+        let linked = is_link(&sections);
+        let in_sections = |name: &String| Path::new(name).starts_with(SECTIONS);
+        for name in &obsolete {
+            if !is_present(&backup.join(name)) && !(linked && in_sections(name)) {
+                changes.remove_file(&self.config_dir.join(name))?;
+            }
         }
-        if !backup.join(SECTIONS).exists() {
-            // Only succeeds when the folder is empty, which is the point.
-            let _ = fs::remove_dir(self.config_dir.join(SECTIONS));
+        if !is_present(&backup.join(SECTIONS)) {
+            if linked && obsolete.iter().any(in_sections) {
+                changes.remove_file(&sections)?;
+            } else if !linked && is_empty_dir(&sections) {
+                changes.set_aside(&sections)?;
+            }
         }
         remove_if_present(&self.manifest())
     }
@@ -399,36 +416,173 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     result.at(path)
 }
 
+fn is_present(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_symlink())
+}
+
+/// Whether this is a folder itself, not a link to one.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
+}
+
+fn is_empty_dir(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Records what is changed in a folder, so that exactly that can be undone.
+struct Changes {
+    /// Holds what was replaced until the end. Inside the folder, so that moving there and back is a
+    /// rename. Only created when it is needed.
+    aside: PathBuf,
+    /// Each changed path, with where its previous file, link or folder is held.
+    done: Vec<(PathBuf, Option<PathBuf>)>,
+}
+
+impl Changes {
+    fn new(dir: &Path) -> Self {
+        let aside = (0..)
+            .map(|n| dir.join(format!(".umbriel-config-replaced-{n}")))
+            .find(|path| !is_present(path))
+            .expect("some name is free");
+        Self {
+            aside,
+            done: Vec::new(),
+        }
+    }
+
+    fn next_held(&self) -> Result<PathBuf> {
+        fs::create_dir_all(&self.aside).at(&self.aside)?;
+        Ok(self.aside.join(self.done.len().to_string()))
+    }
+
+    /// Call before creating or replacing a file or link. What is there stays until it is replaced.
+    fn before_writing(&mut self, path: &Path) -> Result<()> {
+        let held = if is_link(path) {
+            let held = self.next_held()?;
+            let link = fs::read_link(path).at(path)?;
+            std::os::unix::fs::symlink(link, &held).at(&held)?;
+            Some(held)
+        } else if is_present(path) {
+            let held = self.next_held()?;
+            if let Err(error) = fs::copy(path, &held) {
+                // Half a copy must not look like something that could not be put back.
+                let _ = fs::remove_file(&held);
+                return Err(Error::Io(path.to_owned(), error));
+            }
+            Some(held)
+        } else {
+            None
+        };
+        self.done.push((path.to_owned(), held));
+        Ok(())
+    }
+
+    /// Moves whatever is there out of the way.
+    fn set_aside(&mut self, path: &Path) -> Result<()> {
+        let held = self.next_held()?;
+        fs::rename(path, &held).at(path)?;
+        self.done.push((path.to_owned(), Some(held)));
+        Ok(())
+    }
+
+    /// Removes a file or link. Leaves a folder alone.
+    fn remove_file(&mut self, path: &Path) -> Result<()> {
+        if is_present(path) && !is_real_dir(path) {
+            self.set_aside(path)?;
+        }
+        Ok(())
+    }
+
+    /// Makes sure there is a real folder. A link in its place is replaced.
+    fn create_dir(&mut self, path: &Path) -> Result<()> {
+        if is_real_dir(path) {
+            return Ok(());
+        }
+        if is_link(path) {
+            self.set_aside(path)?;
+        }
+        fs::create_dir(path).at(path)?;
+        self.done.push((path.to_owned(), None));
+        Ok(())
+    }
+
+    /// Everything went well, so what was replaced is no longer needed.
+    fn keep(self) {
+        let _ = fs::remove_dir_all(&self.aside);
+    }
+
+    /// Undoes as much as possible. Something that cannot be moved back stays where it is held.
+    fn undo(self) {
+        for (path, held) in self.done.into_iter().rev() {
+            let _ = match held {
+                Some(held) => fs::rename(held, &path),
+                None if is_real_dir(&path) => fs::remove_dir(&path),
+                None => fs::remove_file(&path),
+            };
+        }
+        // Only succeeds when the folder is empty, which is the point.
+        let _ = fs::remove_dir(&self.aside);
+    }
+}
+
 /// Copies a folder, with its `config.toml` last. Linked files are copied by content, so a backup
 /// stays complete if the link's target changes. Linked folders stay links.
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+///
+/// Never writes through a link in `to`: a linked folder there is replaced by a real one, and the
+/// other way round.
+fn copy_dir(from: &Path, to: &Path, changes: &mut Changes) -> Result<()> {
     fs::create_dir_all(to).at(to)?;
     let mut entries: Vec<PathBuf> = fs::read_dir(from)
         .at(from)?
         .map(|entry| entry.map(|e| e.path()).at(from))
         .collect::<Result<_>>()?;
+    entries.sort();
     entries.sort_by_key(|path| path.file_name() == Some(ROOT.as_ref()));
     for source in entries {
         let target = to.join(source.file_name().unwrap_or_default());
-        let linked = fs::symlink_metadata(&source).at(&source)?.is_symlink();
         if source.is_file() {
             // Replace rather than write through, in case the target is a link.
-            let temporary = target.with_added_extension("umbriel-config-tmp");
-            fs::copy(&source, &temporary).at(&source)?;
-            fs::rename(&temporary, &target).at(&target)?;
-        } else if linked {
-            if fs::symlink_metadata(&target).is_err() {
-                let link = fs::read_link(&source).at(&source)?;
-                let link = if link.is_relative() {
-                    from.join(link)
-                } else {
-                    link
-                };
-                std::os::unix::fs::symlink(link, &target).at(&target)?;
+            replace(&target, changes, |new| {
+                fs::copy(&source, new).map(|_| ()).at(&source)
+            })?;
+        } else if is_link(&source) {
+            let link = from.join(fs::read_link(&source).at(&source)?);
+            if is_real_dir(&target) {
+                changes.set_aside(&target)?;
             }
+            replace(&target, changes, |new| {
+                std::os::unix::fs::symlink(&link, new).at(new)
+            })?;
         } else if source.is_dir() {
-            copy_dir(&source, &target)?;
+            changes.create_dir(&target)?;
+            copy_dir(&source, &target, changes)?;
         }
     }
     Ok(())
+}
+
+/// Puts a new file or link in place in one step.
+fn replace(
+    target: &Path,
+    changes: &mut Changes,
+    create: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    if is_real_dir(target) {
+        let error = std::io::ErrorKind::IsADirectory.into();
+        return Err(Error::Io(target.to_owned(), error));
+    }
+    let temporary = target.with_added_extension("umbriel-config-tmp");
+    let result = (|| {
+        create(&temporary)?;
+        changes.before_writing(target)?;
+        fs::rename(&temporary, target).at(target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
