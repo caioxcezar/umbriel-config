@@ -40,7 +40,8 @@ Umbriel ignores such values. If writing fails, the previous contents are put bac
 **Drift.** Saving is refused. Setting up again makes a new backup and reads the edited files.
 
 **Restore.** Back up the current state, put the chosen backup back and remove generated files. The state
-becomes Foreign. All backups are kept. UNSPECIFIED (OQ-001)
+becomes Foreign. All backups are kept, unless the user
+chose a number to keep (UI-016).
 
 The default location is always used. UNSPECIFIED (OQ-004)
 

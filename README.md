@@ -37,3 +37,6 @@ cargo run -p umbriel-config -- --config-dir /tmp/umbriel-copy --state-dir /tmp/u
 
 ## Contribute
 Start with [AGENTS.md](AGENTS.md), the [specs](docs/README.md) and the [agent loop](docs/agent-loop.md).
+
+## License
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for work this app builds on.

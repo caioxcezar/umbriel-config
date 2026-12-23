@@ -22,7 +22,7 @@ macro_rules! locale {
 }
 
 /// English comes first: it is complete, and fills the gaps of the others.
-const LOCALES: &[(&str, [&str; 3])] = &[locale!("en")];
+const LOCALES: &[(&str, [&str; 3])] = &[locale!("en-US")];
 
 pub struct Text {
     /// The user's language, then English.
@@ -262,7 +262,7 @@ pub mod tests {
 
     /// A test language that marks everything that went through translation.
     pub fn marked() -> Text {
-        let mut text = Text::new("en");
+        let mut text = Text::new("en-US");
         for bundle in &mut text.bundles {
             bundle.set_transform(Some(|text| format!("{MARK}{text}").into()));
         }
@@ -303,7 +303,7 @@ pub mod tests {
 
     #[test]
     fn missing_translations_fall_back_to_english() {
-        let mut text = Text::new("en");
+        let mut text = Text::new("en-US");
         text.bundles
             .insert(0, bundle("pt-BR", &["save = Salvar\n"]));
         assert_eq!(text.get("save"), "Salvar");
@@ -312,7 +312,7 @@ pub mod tests {
 
     #[test]
     fn messages_choose_a_plural_form() {
-        let text = Text::new("en");
+        let text = Text::new("en-US");
         let drifted = |count| text.with("banner-drifted", &[("count", count), ("files", "x")]);
         assert!(drifted("1").starts_with("A file was"));
         assert!(drifted("2").starts_with("Files were"));
@@ -320,7 +320,7 @@ pub mod tests {
 
     #[test]
     fn choices_can_be_worded_for_one_setting() {
-        let text = Text::new("en");
+        let text = Text::new("en-US");
         assert_eq!(text.choice("appearance.title_bar.mode", "off"), "Never");
         assert_eq!(text.choice("input.focus.follows_mouse", "off"), "Off");
         assert_eq!(text.choice("some.new_setting", "very_new"), "Very new");
@@ -328,7 +328,7 @@ pub mod tests {
 
     #[test]
     fn unknown_settings_get_a_readable_name() {
-        let (name, description) = Text::new("en").setting("layout.new_thing.max_size");
+        let (name, description) = Text::new("en-US").setting("layout.new_thing.max_size");
         assert_eq!(name, "New thing max size");
         assert!(description.is_empty());
     }
@@ -420,7 +420,7 @@ pub mod tests {
         let schema = umbriel_config_core::umbriel::Umbriel::default()
             .schema()
             .unwrap();
-        let text = Text::new("en");
+        let text = Text::new("en-US");
         for section in schema.sections() {
             for attribute in [None, Some("description")] {
                 let found = text.find(&format!("section-{section}"), attribute, &[]);

@@ -21,7 +21,9 @@ must, first milestone.
   as in Umbriel. Without one, the connector is used.
 - Changes apply on Save, never as a preview.
 - The only monitor that is on cannot be turned off.
-- Saved changes are not undone by themselves. UNSPECIFIED (OQ-007)
+- Saving a change to monitors opens a dialog, "Keep these changes?", with a 15-second countdown.
+  Keeping them closes it. Undoing them, or not answering in time, restores the previous files. Other
+  changes do not ask. Built by issue #3.
 - Without a running compositor, only configured monitors are listed, without the drag space.
 
 ## 5. Data and external calls
@@ -31,6 +33,7 @@ must, first milestone.
 - [ ] Dragging a monitor and saving writes the new positions.
 - [ ] Monitors never overlap and always touch after a drop.
 - [ ] No monitor change reaches the compositor before Save.
+- [ ] Without an answer within 15 seconds, the previous monitor settings are back.
 - [ ] X and Y can be set without a mouse.
 
 ## 7. Dependencies

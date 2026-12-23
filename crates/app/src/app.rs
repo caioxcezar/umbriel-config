@@ -619,7 +619,7 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(store, false, Text::new("en")).unwrap()
+                App::new(store, false, Text::new("en-US")).unwrap()
             })
     }
 

@@ -14,7 +14,7 @@ must, first milestone.
   newer Umbriel gets a neutral icon.
 - Right: one row per setting. Name in bold, short description below it, then the config path in small
   weak type. The control sits beside them, with "Reset" when the app sets a value.
-- Names, descriptions and order come from `crates/app/locales/en/settings.ftl` (I18N-001). The config path is never the main
+- Names, descriptions and order come from `crates/app/locales/en-US/settings.ftl` (I18N-001). The config path is never the main
   way to identify a setting, in rows or messages.
 - A setting without text there, from a newer Umbriel, gets a name made from its path and comes last.
 - Menu choices are shown as words: `on_overflow` is "On overflow".
@@ -46,7 +46,7 @@ must, first milestone.
   end. If Umbriel refuses it, the change is undone and the reason shown.
 - A dragged or typed value is saved with at most three decimals.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
-- Preview is off for monitors (UI-002) and when `--config-dir` is given.
+- Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
 - **Save** writes the files, then ends previews, which would otherwise hide later file changes.
 - **Discard** and closing the app end previews. A crash leaves them active. UNSPECIFIED (OQ-003)
 - "Reset" removes the value, so the default applies.
