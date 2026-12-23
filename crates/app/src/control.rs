@@ -1,5 +1,7 @@
 //! Picks and draws the control that fits an option's type.
 
+use std::cell::Cell;
+
 use eframe::egui::{self, Color32};
 use umbriel_config_core::monitors::{self, Mode, Monitor};
 use umbriel_config_core::schema::Opt;
@@ -74,6 +76,10 @@ pub struct Field<'a> {
     pub text: &'a Text,
     pub known: &'a Known,
     pub monitor: Option<&'a Monitor>,
+    /// Take edits as they are now, even if the user has not let go of the control.
+    pub finish: bool,
+    /// Set when an edit is still waiting to be finished.
+    pub unfinished: &'a Cell<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -616,7 +622,10 @@ impl Field<'_> {
         let response = add(ui, &mut value).labelled_by(self.label);
         // The color picker is a popup, so its drags do not show in the response.
         let held = ui.input(|i| i.pointer.any_down()) && value != current;
-        if response.has_focus() || response.dragged() || held {
+        if !self.finish && (response.has_focus() || response.dragged() || held) {
+            if value != current {
+                self.unfinished.set(true);
+            }
             ui.data_mut(|d| d.insert_temp(id, value));
             return None;
         }

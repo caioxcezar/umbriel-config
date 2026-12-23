@@ -44,11 +44,16 @@ must, first milestone.
 - A value from an external file is marked "Set by another file".
 - **Preview.** A finished change is applied with `umbriel config set`. Dragging and typing apply at the
   end. If Umbriel refuses it, the change is undone and the reason shown.
+- Choosing another section or monitor finishes an edit that is still open.
 - A dragged or typed value is saved with at most three decimals.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
 - **Save** writes the files, then ends previews, which would otherwise hide later file changes.
 - **Discard** and closing the app end previews. A crash leaves them active. UNSPECIFIED (OQ-003)
+- **Closing** with unsaved changes asks: "Save and close", "Discard and close" or "Stay". Escape or a
+  click outside the question means "Stay". An edit still being typed or dragged is finished first and
+  counts as a change. If the save fails, or Umbriel refuses that last edit, the window stays open and
+  shows the reason. Closing without changes does not ask.
 - "Reset" removes the value, so the default applies. The default is previewed where it is known;
   otherwise the setting's preview ends.
 
@@ -61,6 +66,8 @@ must, first milestone.
 - [ ] Every setting of the supported Umbriel version has a unique name and a description.
 - [ ] Every section has its own icon, a name and a description.
 - [ ] Every control has an accessible name.
+- [ ] Closing with unsaved changes asks whether to save, discard or stay; without changes it does not.
+- [ ] A failed save on closing keeps the window open and shows the reason.
 - [ ] After Save or Discard, no preview started by the app remains active.
 
 ## 7. Dependencies
