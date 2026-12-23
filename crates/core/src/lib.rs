@@ -1,5 +1,6 @@
 //! Everything the settings app knows about Umbriel's configuration, without any GUI code.
 
+pub mod action;
 pub mod layout;
 pub mod merge;
 pub mod monitors;

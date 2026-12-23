@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 use serde::Deserialize;
 use toml::Value;
 
+use crate::action::{self, Action};
 use crate::monitors::Monitor;
 use crate::schema::Schema;
 use crate::{Error, Result, value};
@@ -76,6 +77,12 @@ impl Umbriel {
         let output = self.config(&["schema", "--json"])?;
         Schema::parse(&String::from_utf8_lossy(&output.stdout))
             .map_err(|e| Error::UnexpectedReply(e.to_string()))
+    }
+
+    /// What shortcuts and screen corners can do. Needs no running compositor.
+    pub fn actions(&self) -> Result<Vec<Action>> {
+        let output = self.run(self.command().args(["msg", "--help"]))?;
+        Ok(action::parse_help(&String::from_utf8_lossy(&output.stdout)))
     }
 
     /// Connected monitors.

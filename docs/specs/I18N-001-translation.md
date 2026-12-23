@@ -13,6 +13,7 @@ must, first milestone. Translations themselves come after the interface is finis
 | `ui.ftl` | Buttons, messages, errors |
 | `settings.ftl` | Name and description of each section and setting |
 | `choices.ftl` | Menu choices |
+| `actions.ftl` | Names and descriptions of actions, and their arguments |
 
 The files use [Fluent](https://projectfluent.org/fluent/guide/). The order of the English
 `settings.ftl` is the order on screen.

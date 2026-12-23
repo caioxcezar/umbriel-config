@@ -529,3 +529,32 @@ fn safe01_test_cannot_reach_another_session() {
     assert_eq!(other.get("layout.gap"), "3");
     other.assert_no_override("layout.gap");
 }
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn key01_a_picked_action_is_previewed_and_a_refused_one_undone() {
+    const KEY: &str = "hot_corners.top_left.action";
+    let session = Session::start();
+    let mut ui = session.open();
+    find(&mut ui, KEY);
+    ui.get_by_label("Set").click();
+    ui.run();
+    assert!(session.get(KEY).contains("overview-open"));
+    for (typed, accepted) in [("workspace-next", true), ("no-such-action", false)] {
+        ui.get_by_role(Role::ComboBox).click();
+        ui.run();
+        ui.get_by_label("Write it as text…").click();
+        ui.run();
+        ui.get_all_by_role(Role::TextInput).last().unwrap().click();
+        ui.run();
+        type_over(&mut ui, typed);
+        let message = ui.state().message.clone();
+        assert_eq!(message.is_empty(), accepted, "{message}");
+        assert!(session.get(KEY).contains("workspace-next"));
+        let shown = ui.get_by_role(Role::ComboBox).value();
+        assert_eq!(shown.as_deref(), Some("Next workspace"));
+    }
+    ui.get_by_label("Discard").click();
+    ui.run();
+    session.assert_no_override(KEY);
+}

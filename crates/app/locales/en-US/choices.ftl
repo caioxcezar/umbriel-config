@@ -102,3 +102,7 @@ choice-overshoot = Goes a little too far
 choice-bouncy = Springy
 choice-bounce = Bounces at the end
 choice-elastic = Elastic
+choice-top_left = Top left
+choice-top_right = Top right
+choice-bottom_left = Bottom left
+choice-bottom_right = Bottom right

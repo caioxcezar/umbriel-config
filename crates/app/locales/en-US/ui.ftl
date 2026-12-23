@@ -23,6 +23,17 @@ remove = Remove
 move-earlier = Move up
 no-editor = Needs its own editor, not built yet
 
+action-search = Search actions
+action-choose = Choose…
+action-write = Write it as text…
+# Shown instead of the name of an action.
+action-custom = Written as text
+action-text = Action text
+action-incomplete = Not used yet, because something is missing.
+effect-off = No effect
+# About sets of shortcuts.
+submap-reset = Back to the previous set
+
 monitors-help = Drag the monitors to match how they stand on your desk. Changes to monitors apply when you save.
 monitor-off = { $monitor }, off
 monitor-absent = { $monitor }, not connected

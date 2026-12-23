@@ -10,6 +10,7 @@ knows the folder's state and structure.
 | I18N-001 | [Translation](specs/I18N-001-translation.md) |
 | UI-001 | [Generic settings editor](specs/UI-001-settings-editor.md) |
 | UI-002 | [Monitors](specs/UI-002-monitors.md) |
+| UI-004 | [Action picker](specs/UI-004-action-picker.md) |
 | UI-015 | [Backups and restoring](specs/UI-015-backups.md) |
 | UI-016 | [App settings](specs/UI-016-app-settings.md) |
 | UI-017 | [About](specs/UI-017-about.md) |
@@ -20,7 +21,6 @@ Reserved for specs that are not written yet. The issue that builds one writes it
 | ID | Spec |
 | --- | --- |
 | UI-003 | Keyboard shortcuts |
-| UI-004 | Action picker |
 | UI-005 | Window rules |
 | UI-006 | Panel rules |
 | UI-007 | Settings per input device |
