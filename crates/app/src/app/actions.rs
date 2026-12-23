@@ -323,6 +323,18 @@ fn key01_a_corner_without_an_action_starts_with_one() {
     ui.get_by_label("Not set");
 }
 
+/// At the size the window opens with.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn key01_long_help_leaves_room_for_reset() {
+    let (_temp, _store, mut ui) = corner("window-close");
+    ui.set_size(egui::vec2(960.0, 680.0));
+    ui.run();
+    ui.get_by_label_contains("Leave empty for the window in use.");
+    let reset = ui.get_by_label("Reset").rect();
+    assert!(reset.right() <= 960.0, "{reset:?}");
+}
+
 /// Without names, screen readers would only say what kind of control it is.
 #[test]
 #[ignore = "needs the umbriel binary"]

@@ -21,3 +21,4 @@
 | 2026-12-23 | The app has its own settings page, with a menu for its language | Owner's decision |
 | 2026-12-23 | The app settings also have live preview and the number of backups to keep | Owner's decision |
 | 2026-12-23 | An About page shows the app, its developer and the license, which opens in a dialog | Owner's decision |
+| 2026-12-23 | Read the list of actions from `umbriel msg --help` | The schema only says that a value is an action. This way new actions appear without a code change |

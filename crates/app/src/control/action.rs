@@ -6,6 +6,8 @@ use umbriel_config_core::action::{Action, Call, Part, Slot};
 
 use super::Field;
 
+const WIDTH: f32 = 280.0;
+
 /// A choice that is not in the configuration, because something is missing or being written.
 #[derive(Clone)]
 pub struct Pending {
@@ -33,6 +35,8 @@ impl Field<'_> {
         );
         let (mut changed, mut cancelled, mut result) = (false, false, None);
         ui.vertical(|ui| {
+            // Help wraps here, so that the Reset button beside it stays in the window.
+            ui.set_max_width(WIDTH);
             if let Some(picked) = self.pick(ui, call.as_ref()) {
                 changed = true;
                 call = match picked {
@@ -89,7 +93,7 @@ impl Field<'_> {
         let id = egui::Id::unique(("action search", self.key));
         let menu = egui::ComboBox::from_id_salt((self.key, "action"))
             .selected_text(shown)
-            .width(280.0)
+            .width(WIDTH)
             // Room for the list, the search field and the last choice, so that only the list scrolls.
             .height(400.0)
             .truncate()

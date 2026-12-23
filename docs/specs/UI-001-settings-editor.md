@@ -32,6 +32,7 @@ must, first milestone.
 | Several of a fixed set | Checkboxes, with "Move up" when the order matters |
 | Curve, effect, monitor, acceleration, resolution, color profile | Menu of what exists, and "Custom…" for typing |
 | List of texts or numbers | One row each, with "Add" and "Remove" |
+| Action of a screen corner | Action picker (UI-004) |
 | Monitor position | Draggable rectangles (UI-002) |
 | Other text | Text field |
 
