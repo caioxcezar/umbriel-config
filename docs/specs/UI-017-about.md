@@ -1,0 +1,49 @@
+# UI-017: About
+
+## 1. Purpose
+Say what the app is, who makes it and under which license.
+
+## 2. Priority
+should, milestone M4.
+
+## 3. Layout and controls
+"About" is the last entry of the menu, below "App settings" (UI-016), with an icon, a name and a short
+description. The page shows, from top to bottom:
+
+| Part | Content |
+| --- | --- |
+| Name | The app's icon and "Umbriel settings" |
+| Version | The app's version, and the version of the installed Umbriel |
+| Description | One or two sentences about what the app does |
+| Developer | "Caio Rezende", with a link to the GitHub profile |
+| Source code | Link to the repository |
+| License | "Apache License 2.0", as a link that opens the license dialog |
+
+The license dialog has the title "License", the full text of `LICENSE` followed by `NOTICE` in a
+scrolling area, and a "Close" button.
+
+## 4. Behavior
+- The license opens inside the app and works without a network.
+- Escape and "Close" close the dialog.
+- The other links open in the browser.
+- Labels and the description are translated. Names, the license and the notice are not: only the
+  original license text is binding.
+- No email address is shown.
+- The page works before the app manages the configuration.
+- Until the app has an icon (issue #25), the page leaves it out.
+
+## 5. Data and external calls
+`LICENSE` and `NOTICE` are built into the program, so the dialog cannot differ from the repository. The
+version comes from `Cargo.toml`, and Umbriel's from its schema.
+
+## 6. Acceptance criteria
+- [ ] The page shows the name, version, description, developer, source code and license.
+- [ ] Clicking the license opens a dialog with the full `LICENSE` and `NOTICE`.
+- [ ] The dialog can be read to the end and closed with the keyboard.
+- [ ] Links have accessible names and open the right address.
+
+## 7. Dependencies
+UI-016, I18N-001.
+
+## 8. Sources
+Owner's decision of 2026-12-23.

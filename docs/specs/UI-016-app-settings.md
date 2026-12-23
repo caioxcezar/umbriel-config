@@ -7,7 +7,7 @@ Options of this app itself, apart from Umbriel's configuration.
 should, milestone M4. Comes before the first translation.
 
 ## 3. Layout and controls
-- "App settings" is the last entry of the menu, set apart from Umbriel's sections by a line. It has an
+- "App settings" comes after Umbriel's sections in the menu, set apart from them by a line. It has an
   icon, a name and a short description like the others.
 - Options are rows as in UI-001, without a config path, because they are not Umbriel settings.
 
@@ -20,12 +20,15 @@ should, milestone M4. Comes before the first translation.
 - The language menu reads "System default / English / Português (Brasil)" once `pt-BR` exists (issue #27).
   Each language is written in its own language, so that people can find theirs. Only "System default" is
   translated.
-- Options besides the language are a proposal. UNSPECIFIED (OQ-008)
 
 ## 4. Behavior
 - Changes apply and are stored at once. They are not part of Save, Discard or "Unsaved changes".
 - Choosing a language changes all text at once, without a restart and without losing unsaved changes.
 - "System default" follows the session as described in I18N-001.
+- With live preview off, changes reach Umbriel only on Save. Turning it off ends active previews.
+- With a number of backups to keep, at least 1, the oldest ones are deleted after a new backup was made,
+  never before. The very first backup, with the user's original files, is always kept and not counted.
+  Lowering the number deletes nothing until then.
 - The page works before the app manages the configuration, unlike Umbriel's settings.
 - A missing or unreadable file means defaults. A stored language the app does not have means System
   default.
@@ -40,10 +43,12 @@ CFG-001. Only options that differ from the default are written.
 - [ ] Choosing a language changes the window at once and is remembered after a restart.
 - [ ] Unsaved changes survive a change of language.
 - [ ] The page can be used before the configuration is set up.
+- [ ] With live preview off, no change reaches Umbriel before Save.
+- [ ] Old backups are deleted down to the chosen number, and the first one never is.
 - [ ] No file in Umbriel's folder changes.
 
 ## 7. Dependencies
-UI-001, I18N-001.
+CFG-001, UI-001, I18N-001.
 
 ## 8. Sources
 Owner's decision of 2026-12-23.

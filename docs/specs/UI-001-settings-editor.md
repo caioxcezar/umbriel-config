@@ -46,7 +46,7 @@ must, first milestone.
   end. If Umbriel refuses it, the change is undone and the reason shown.
 - A dragged or typed value is saved with at most three decimals.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
-- Preview is off for monitors (UI-002) and when `--config-dir` is given.
+- Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
 - **Save** writes the files, then ends previews, which would otherwise hide later file changes.
 - **Discard** and closing the app end previews. A crash leaves them active. UNSPECIFIED (OQ-003)
 - "Reset" removes the value, so the default applies.
