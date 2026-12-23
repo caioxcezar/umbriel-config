@@ -1,0 +1,21 @@
+[package]
+name = "umbriel-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit", "clipboard", "system_fonts"] }
+egui-phosphor = "0.15.0"
+fluent-bundle = "0.16.0"
+serde_json = "1.0.157"
+umbriel-config-core = { path = "../core" }
+unic-langid = "0.9.6"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", default-features = false, features = ["eframe"] }
+tempfile = "3.27.0"

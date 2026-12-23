@@ -1,0 +1,108 @@
+//! Calls to the installed `umbriel` binary.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde::Deserialize;
+use toml::Value;
+
+use crate::monitors::Monitor;
+use crate::schema::Schema;
+use crate::{Error, Result, value};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Diagnostic {
+    pub severity: String,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+impl Diagnostic {
+    pub fn is_error(&self) -> bool {
+        self.severity == "error"
+    }
+}
+
+/// Checks a staged `config.toml`. A trait so tests can simulate a rejection.
+pub trait Validator {
+    fn validate(&self, root: &Path) -> Result<Vec<Diagnostic>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct Umbriel {
+    binary: PathBuf,
+}
+
+impl Default for Umbriel {
+    fn default() -> Self {
+        Self {
+            binary: "umbriel".into(),
+        }
+    }
+}
+
+impl Umbriel {
+    fn run(&self, command: &mut Command) -> Result<Output> {
+        command.output().map_err(Error::CannotRunUmbriel)
+    }
+
+    fn config(&self, args: &[&str]) -> Result<Output> {
+        self.run(Command::new(&self.binary).arg("config").args(args))
+    }
+
+    pub fn schema(&self) -> Result<Schema> {
+        let output = self.config(&["schema", "--json"])?;
+        Schema::parse(&String::from_utf8_lossy(&output.stdout))
+            .map_err(|e| Error::UnexpectedReply(e.to_string()))
+    }
+
+    /// Connected monitors.
+    pub fn monitors(&self) -> Result<Vec<Monitor>> {
+        let output = self.run(Command::new(&self.binary).args(["outputs", "--json"]))?;
+        if !output.status.success() {
+            return succeed(output).map(|()| Vec::new());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| Error::UnexpectedReply(e.to_string()))
+    }
+
+    /// Tries a value in the running compositor without saving it.
+    pub fn preview(&self, path: &[String], new: &Value) -> Result<()> {
+        succeed(self.config(&["set", &value::dotted(path), &new.to_string()])?)
+    }
+
+    pub fn end_preview(&self, path: &[String]) -> Result<()> {
+        succeed(self.config(&["unset", &value::dotted(path)])?)
+    }
+}
+
+impl Validator for Umbriel {
+    fn validate(&self, root: &Path) -> Result<Vec<Diagnostic>> {
+        #[derive(Deserialize)]
+        struct Report {
+            valid: bool,
+            diagnostics: Vec<Diagnostic>,
+        }
+        let output = self.run(
+            Command::new(&self.binary)
+                .args(["config", "validate", "--json", "-c"])
+                .arg(root),
+        )?;
+        let report: Report = serde_json::from_slice(&output.stdout)
+            .map_err(|e| Error::UnexpectedReply(e.to_string()))?;
+        if !report.valid && report.diagnostics.is_empty() {
+            return Err(Error::UnexpectedReply("invalid, without a reason".into()));
+        }
+        Ok(report.diagnostics)
+    }
+}
+
+fn succeed(output: Output) -> Result<()> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let text = [output.stdout, output.stderr].concat();
+    Err(Error::Refused(
+        String::from_utf8_lossy(&text).trim().to_owned(),
+    ))
+}

@@ -1,0 +1,63 @@
+# CFG-001: Configuration ownership
+
+## 1. Purpose
+The app replaces the user's TOML files with a fixed set it generates, after a full backup.
+
+## 2. Priority
+must, first milestone.
+
+## 3. Layout and controls
+| File | Contents |
+| --- | --- |
+| `config.toml` | The include list, plus `[drm]` when used, as Umbriel recommends |
+| `sections/external.toml` | Includes that belong to other programs. Loaded first |
+| `sections/<key>.toml` | One per top-level schema key. Always present, even when empty |
+| `sections/unrecognized.toml` | Keys the installed Umbriel does not list, so nothing is lost |
+
+App data lives in `$XDG_STATE_HOME/umbriel-config`: `backups/<date>_<time>/` and `last-written.json`,
+a copy of every generated file.
+
+## 4. Behavior
+**States.** Missing: no `config.toml`; setup starts from the packaged one. Foreign: not written by the
+app. Managed: every generated file matches `last-written.json`. Drifted: at least one does not.
+
+**Import.** Includes are merged as Umbriel does: files in order, then optional files, then the including
+file. Tables merge, arrays of tables accumulate, other values are replaced. Relative shader and
+colour-profile paths become absolute.
+
+**External files.** Optional includes and files outside the configuration folder are not absorbed. The
+app's values win over theirs. If that changes a value, the plan names the affected top-level keys.
+UNSPECIFIED (OQ-002)
+
+**Setup.** Plan and validate without changing anything, ask, copy the whole folder to a backup, write
+`sections/`, write `config.toml`, then delete the absorbed TOML files. Other files stay. If a source
+changed after planning, stop. Linked files are replaced; their targets are not touched.
+
+**Save.** Only when Managed. Generate, validate in a staging folder, then write changed files
+atomically. An error, or a warning the current configuration does not have, blocks the save, because
+Umbriel ignores such values. If writing fails, the previous contents are put back.
+
+**Drift.** Saving is refused. Setting up again makes a new backup and reads the edited files.
+
+**Restore.** Back up the current state, put the chosen backup back and remove generated files. The state
+becomes Foreign. All backups are kept. UNSPECIFIED (OQ-001)
+
+The default location is always used. UNSPECIFIED (OQ-004)
+
+## 5. Data and external calls
+`umbriel config schema --json` and `umbriel config validate --json -c <staged file>`.
+
+## 6. Acceptance criteria
+- [ ] After setup, effective values equal those before, and the backup matches the original folder.
+- [ ] After setup, the folder has only `config.toml`, `sections/` and files that were not absorbed.
+- [ ] A rejected or cancelled setup changes nothing.
+- [ ] A save with an error or a new warning changes nothing.
+- [ ] A save never overwrites an edit made outside the app.
+- [ ] Restoring brings back every original file.
+
+## 7. Dependencies
+None.
+
+## 8. Sources
+[Configuration docs](https://docs.noctalia.dev/umbriel/configuration/) and
+`src/config/config_merge.cpp` in [Umbriel v1.1.0](https://github.com/noctalia-dev/umbriel/tree/v1.1.0).

@@ -1,0 +1,40 @@
+# UI-002: Monitors
+
+## 1. Purpose
+Arrange monitors by dragging them, and change the settings of each one.
+
+## 2. Priority
+must, first milestone.
+
+## 3. Layout and controls
+- A space with one rectangle per monitor that is on, in proportion to its logical size, with its make,
+  model, connector and resolution.
+- Below it, one button per monitor, including those that are off or configured but not connected.
+- Below that, the settings of the selected monitor, as rows from UI-001. "Position" has X and Y boxes.
+
+## 4. Behavior
+- Dragging snaps to the edges and centers of the other monitors. A dropped monitor moves to the nearest
+  place where it touches another and covers none, so the pointer can always cross.
+- Dropping writes the position of every monitor that is on, so Umbriel places none by itself.
+- Resolution, scale and rotation change the size of the rectangle at once.
+- Settings go to the section that already configures the monitor. The identity wins over the connector,
+  as in Umbriel. Without one, the connector is used.
+- Changes apply on Save, never as a preview.
+- The only monitor that is on cannot be turned off.
+- Saved changes are not undone by themselves. UNSPECIFIED (OQ-007)
+- Without a running compositor, only configured monitors are listed, without the drag space.
+
+## 5. Data and external calls
+`umbriel outputs --json`, read once at start.
+
+## 6. Acceptance criteria
+- [ ] Dragging a monitor and saving writes the new positions.
+- [ ] Monitors never overlap and always touch after a drop.
+- [ ] No monitor change reaches the compositor before Save.
+- [ ] X and Y can be set without a mouse.
+
+## 7. Dependencies
+CFG-001, UI-001, I18N-001.
+
+## 8. Sources
+[Outputs](https://docs.noctalia.dev/umbriel/outputs/).

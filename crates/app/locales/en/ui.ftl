@@ -1,0 +1,84 @@
+# Window text and messages. Text in { } is filled in by the app and must stay.
+
+app-title = Umbriel settings
+# Placed between the items of a list.
+list-separator = { ", " }
+
+search = Search all settings
+save = Save
+discard = Discard
+unsaved = Unsaved changes
+nothing-found = Nothing to show.
+
+set = Set
+reset = Reset
+not-set = Not set
+set-elsewhere = Set by another file
+set-separately = Set for each direction below
+automatic = Automatic
+custom = Custom…
+none = None
+add = Add
+remove = Remove
+move-earlier = Move up
+no-editor = Needs its own editor, not built yet
+
+monitors-help = Drag the monitors to match how they stand on your desk. Changes to monitors apply when you save.
+monitor-off = { $monitor }, off
+monitor-absent = { $monitor }, not connected
+# A resolution, with and without a refresh rate.
+mode-size = { $width } × { $height }
+mode-rate = { $width } × { $height }, { $rate } Hz
+# Shown before the number in a small box.
+position-x = { "X " }
+position-y = { "Y " }
+
+banner-missing = You have no Umbriel configuration yet. Create one to change settings.
+banner-missing-button = Create…
+banner-foreign = To change settings, the app backs up your files and writes its own.
+banner-foreign-button = Back up and set up…
+# $files is a list of file names, $count how many there are.
+banner-drifted = { $count ->
+    [one] A file was changed outside the app: { $files }. Unsaved changes here will be lost.
+   *[other] Files were changed outside the app: { $files }. Unsaved changes here will be lost.
+}
+banner-drifted-button = Back up and read again…
+
+setup-title = Set up the configuration folder
+setup-backup = The whole folder { $folder } is copied to { $backups } first.
+setup-replaced = These files are then replaced by { $root } and a folder named { $sections }. Comments stay only in the backup:
+setup-external = These stay as they are, because other programs may write them:
+setup-missing = Included but missing: { $file }
+setup-changes = Values will change in: { $sections }
+setup-confirm = Back up and continue
+cancel = Cancel
+
+saved = Saved.
+not-saved = Not saved. { $reason }
+setup-done = Done.
+setup-done-backup = Done. Your files are backed up in { $folder }
+setup-failed = Could not finish. { $reason }
+preview-refused = Umbriel refused “{ $setting }”: { $reason }
+preview-end-failed = Could not end the preview. { $reason }
+# $message comes from Umbriel and is always in English.
+warning = Warning: { $message }
+
+error-io = Problem with { $file }: { $reason }
+error-parse = { $file } is not valid: { $reason }
+error-include-list = { $file } has a list of included files that is not valid.
+error-include-depth = { $file } is included through too many other files.
+error-rejected = Umbriel did not accept the configuration:
+error-drifted = Changed outside the app: { $files }
+error-changed = The configuration changed since it was read. Review it again.
+error-not-managed = The app has not set up this configuration yet.
+error-not-backup = { $folder } is not a backup of a configuration.
+error-no-umbriel = Could not run Umbriel. Is it installed? { $reason }
+error-umbriel-reply = Umbriel gave an unexpected answer. { $reason }
+error-internal = Something went wrong in the app. { $reason }
+error-no-home = Could not find your home folder.
+
+usage =
+    Usage: umbriel-config [--config-dir <folder>] [--state-dir <folder>]
+
+    --config-dir: work on another folder instead of ~/.config/umbriel, without live preview
+    --state-dir: keep backups somewhere else; required with --config-dir

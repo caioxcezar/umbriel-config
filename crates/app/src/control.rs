@@ -1,0 +1,646 @@
+//! Picks and draws the control that fits an option's type.
+
+use eframe::egui::{self, Color32};
+use umbriel_config_core::monitors::{self, Mode, Monitor};
+use umbriel_config_core::schema::Opt;
+use umbriel_config_core::{Table, Value};
+
+use crate::text::Text;
+
+/// The curves worth offering out of Umbriel's fifty. Any other can be typed.
+const CURVES: &[&str] = &[
+    "linear",
+    "ease",
+    "easein",
+    "easeout",
+    "easeinout",
+    "smooth",
+    "snappy",
+    "stiff",
+    "overshoot",
+    "bouncy",
+    "bounce",
+    "elastic",
+];
+
+/// Sizes whose documentation starts at 1, although the schema's lower limit is only -1.
+const NEVER_ZERO: &[&str] = &[
+    "appearance.title_bar.button_size",
+    "appearance.title_bar.button_glyph_size",
+    "appearance.title_bar.button_glyph_stroke",
+];
+
+/// Values that exist on this system or in this configuration, offered in menus.
+#[derive(Default)]
+pub struct Known {
+    pub monitors: Vec<Monitor>,
+    /// Named curves and springs the user defined.
+    curves: Vec<String>,
+    /// Kind and name of each effect preset and pool.
+    effects: Vec<(String, String)>,
+}
+
+impl Known {
+    pub fn read(config: &Table, monitors: Vec<Monitor>) -> Self {
+        let table = |section: &str, key: &str| {
+            let table = config.get(section).and_then(|s| s.get(key));
+            table.and_then(Value::as_table).cloned().unwrap_or_default()
+        };
+        let names = |table: Table| table.into_iter().map(|(name, _)| name);
+        let effect = |(name, preset): (String, Value)| {
+            Some((preset.get("kind")?.as_str()?.to_owned(), name))
+        };
+        Self {
+            monitors,
+            curves: names(table("animation", "beziers"))
+                .chain(names(table("animation", "springs")))
+                .collect(),
+            effects: table("effects", "preset")
+                .into_iter()
+                .chain(table("effects", "pool"))
+                .filter_map(effect)
+                .collect(),
+        }
+    }
+}
+
+/// One setting on screen.
+pub struct Field<'a> {
+    pub opt: &'a Opt,
+    /// The setting's place in the configuration. Unlike `opt.path`, it names the monitor.
+    pub key: &'a str,
+    /// The widget holding the setting's name, for screen readers.
+    pub label: egui::Id,
+    pub text: &'a Text,
+    pub known: &'a Known,
+    pub monitor: Option<&'a Monitor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Checkbox,
+    /// A number with limits. `auto` means -1 lets Umbriel decide.
+    Slider {
+        auto: bool,
+        logarithmic: bool,
+    },
+    Number,
+    Menu,
+    BitDepth,
+    Color,
+    /// A menu of known values that also takes others.
+    Suggest,
+    Text,
+    /// Several of a fixed set, in the user's order.
+    Choices,
+    /// Any number of texts.
+    Texts,
+    /// Any number of numbers with limits.
+    Sliders,
+    /// A fixed number of plain numbers.
+    Numbers,
+    Workspaces,
+}
+
+/// `None` for collections that need an editor of their own.
+pub fn kind(opt: &Opt) -> Option<Kind> {
+    Some(match (opt.kind.as_str(), opt.format.as_deref()) {
+        ("bool", _) => Kind::Checkbox,
+        ("int", _) if opt.path.ends_with(".bit_depth") => Kind::BitDepth,
+        ("int" | "float" | "float_or_table", _) => match (opt.min, opt.max) {
+            (Some(min), Some(max)) => {
+                let auto =
+                    min == -1.0 && opt.default.as_ref().and_then(|d| d.as_f64()) == Some(-1.0);
+                let logarithmic = max - min >= 999.0;
+                if logarithmic && min < 0.0 {
+                    Kind::Number
+                } else {
+                    Kind::Slider { auto, logarithmic }
+                }
+            }
+            _ => Kind::Number,
+        },
+        ("enum", _) => Kind::Menu,
+        ("color", _) => Kind::Color,
+        ("string", Some("curve" | "effect" | "accel_profile" | "output_mode" | "path")) => {
+            Kind::Suggest
+        }
+        ("string", _) if names_monitor(opt) => Kind::Suggest,
+        ("string", _) => Kind::Text,
+        ("string_array" | "enum_or_array", _) if !opt.values.is_empty() => Kind::Choices,
+        ("string_array", _) => Kind::Texts,
+        ("float_array", _) if opt.min.is_some() => Kind::Sliders,
+        ("float_array", _) if opt.path.ends_with(".calibration_matrix") => Kind::Numbers,
+        ("int_or_string_array", _) if opt.path.ends_with(".workspaces") => Kind::Workspaces,
+        _ => return None,
+    })
+}
+
+fn names_monitor(opt: &Opt) -> bool {
+    opt.path.ends_with(".map_to_output") || opt.path.ends_with(".xwayland_primary_output")
+}
+
+/// A sensible value to start from when a setting has none.
+pub fn initial(opt: &Opt) -> Value {
+    if let Some(value) = default(opt) {
+        return value;
+    }
+    let near = |n: f64| n.clamp(opt.min.unwrap_or(f64::MIN), opt.max.unwrap_or(f64::MAX));
+    match opt.kind.as_str() {
+        "bool" => Value::Boolean(false),
+        // The only whole numbers without a default are durations, which fall back to 250.
+        "int" => Value::Integer(near(250.0) as i64),
+        // The others are factors and parts of the screen, where 1 changes nothing.
+        "float" | "float_or_table" => Value::Float(near(1.0)),
+        "enum" => Value::String(opt.values.first().cloned().unwrap_or_default()),
+        "color" => Value::String("#FFFFFFFF".into()),
+        "float_array" => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .map(Value::Float)
+            .to_vec()
+            .into(),
+        "string_array" | "enum_or_array" => Value::Array(Vec::new()),
+        _ => Value::String(match opt.format.as_deref() {
+            Some("curve") => "easeout".into(),
+            Some("action") => "overview-open".into(),
+            _ => opt.values.first().cloned().unwrap_or_default(),
+        }),
+    }
+}
+
+pub fn default(opt: &Opt) -> Option<Value> {
+    fn convert(value: &serde_json::Value, float: bool) -> Option<Value> {
+        Some(match value {
+            serde_json::Value::Bool(on) => Value::Boolean(*on),
+            serde_json::Value::Number(n) if float => Value::Float(n.as_f64()?),
+            serde_json::Value::Number(n) => Value::Integer(n.as_i64()?),
+            serde_json::Value::String(s) => Value::String(s.clone()),
+            serde_json::Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|v| convert(v, float))
+                    .collect::<Option<_>>()?,
+            ),
+            _ => return None,
+        })
+    }
+    convert(opt.default.as_ref()?, opt.kind.starts_with("float"))
+}
+
+impl Field<'_> {
+    /// Shows the control. Returns the new value once the user finishes changing it, so that
+    /// dragging or typing does not send every intermediate value.
+    pub fn show(&self, ui: &mut egui::Ui, current: &Value) -> Option<Value> {
+        let opt = self.opt;
+        match kind(opt)? {
+            Kind::Checkbox => {
+                let mut on = current.as_bool()?;
+                let response = ui.checkbox(&mut on, "").labelled_by(self.label);
+                response.changed().then_some(Value::Boolean(on))
+            }
+            Kind::Slider { auto, logarithmic } => {
+                let Some(number) = monitors::number(current) else {
+                    ui.weak(self.text.get("set-separately"));
+                    return None;
+                };
+                self.slider(ui, number, auto, logarithmic)
+            }
+            Kind::Number => {
+                let number = monitors::number(current)?;
+                self.draft(ui, "", number, |ui, n| self.number_box(ui, n))
+                    .map(|n| self.number(n))
+            }
+            Kind::Menu => {
+                let values: Vec<_> = opt
+                    .values
+                    .iter()
+                    .map(|v| (v.clone(), self.choice(v)))
+                    .collect();
+                self.menu(ui, current.as_str()?, &values).map(Value::String)
+            }
+            Kind::BitDepth => {
+                let values = ["8", "10"].map(|bits| (bits.to_owned(), bits.to_owned()));
+                let chosen = self.menu(ui, &current.as_integer()?.to_string(), &values)?;
+                chosen.parse().ok().map(Value::Integer)
+            }
+            Kind::Color => self.color(ui, current.as_str()?).map(Value::String),
+            Kind::Suggest => self.suggest(ui, current.as_str()?).map(Value::String),
+            Kind::Text => self.line(ui, "", current.as_str()?).map(Value::String),
+            Kind::Choices => self.choices(ui, current),
+            Kind::Texts => self.texts(ui, current.as_array()?).map(Value::Array),
+            Kind::Sliders => self.sliders(ui, current.as_array()?).map(Value::Array),
+            Kind::Numbers => {
+                let mut items = current.as_array()?.clone();
+                let mut changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    for (i, item) in items.iter_mut().enumerate() {
+                        let number = monitors::number(item).unwrap_or_default();
+                        let edit = self.draft(ui, &i.to_string(), number, |ui, n| {
+                            ui.add(egui::DragValue::new(n).speed(0.01).max_decimals(4))
+                        });
+                        if let Some(new) = edit {
+                            *item = Value::Float(new);
+                            changed = true;
+                        }
+                    }
+                });
+                changed.then_some(Value::Array(items))
+            }
+            Kind::Workspaces => self.workspaces(ui, current),
+        }
+    }
+
+    fn choice(&self, value: &str) -> String {
+        self.text.choice(&self.opt.path, value)
+    }
+
+    fn whole(&self) -> bool {
+        self.opt.kind.starts_with("int")
+    }
+
+    fn number(&self, n: f64) -> Value {
+        if self.whole() {
+            Value::Integer(n.round() as i64)
+        } else {
+            // Sliders land on long fractions that nobody chose.
+            Value::Float((n * 1000.0).round() / 1000.0)
+        }
+    }
+
+    fn number_box(&self, ui: &mut egui::Ui, n: &mut f64) -> egui::Response {
+        let range = self.opt.min.unwrap_or(f64::MIN)..=self.opt.max.unwrap_or(f64::MAX);
+        let (speed, decimals) = if self.whole() { (1.0, 0) } else { (0.01, 3) };
+        ui.add(
+            egui::DragValue::new(n)
+                .range(range)
+                .speed(speed)
+                .max_decimals(decimals),
+        )
+    }
+
+    fn slider(
+        &self,
+        ui: &mut egui::Ui,
+        current: f64,
+        auto: bool,
+        logarithmic: bool,
+    ) -> Option<Value> {
+        let max = self.opt.max?;
+        let min = match (auto, NEVER_ZERO.contains(&self.opt.path.as_str())) {
+            (true, true) => 1.0,
+            (true, false) => 0.0,
+            _ => self.opt.min?,
+        };
+        if auto {
+            let mut on = current < 0.0;
+            if ui.checkbox(&mut on, self.text.get("automatic")).changed() {
+                return Some(self.number(if on { -1.0 } else { 8.0_f64.clamp(min, max) }));
+            }
+            if on {
+                return None;
+            }
+        }
+        self.bar(ui, "", current, min, max, logarithmic)
+            .map(|n| self.number(n))
+    }
+
+    /// A slider with a box for typing an exact number.
+    fn bar(
+        &self,
+        ui: &mut egui::Ui,
+        part: &str,
+        current: f64,
+        min: f64,
+        max: f64,
+        logarithmic: bool,
+    ) -> Option<f64> {
+        let whole = self.whole();
+        let add = |ui: &mut egui::Ui, n: &mut f64| {
+            let mut slider = egui::Slider::new(n, min..=max)
+                .logarithmic(logarithmic)
+                .show_value(false)
+                .trailing_fill(true);
+            if whole {
+                slider = slider.step_by(1.0);
+            }
+            ui.add(slider)
+        };
+        let dragged = self.draft(ui, &format!("{part} bar"), current, add);
+        let typed = self.draft(ui, &format!("{part} box"), current, |ui, n| {
+            self.number_box(ui, n)
+        });
+        dragged.or(typed)
+    }
+
+    fn menu(
+        &self,
+        ui: &mut egui::Ui,
+        current: &str,
+        values: &[(String, String)],
+    ) -> Option<String> {
+        let shown = values.iter().find(|(value, _)| value == current);
+        let shown = shown.map_or_else(|| current.to_owned(), |(_, name)| name.clone());
+        let mut chosen = current.to_owned();
+        egui::ComboBox::from_id_salt(self.key)
+            .selected_text(shown)
+            .width(190.0)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (value, name) in values {
+                    ui.selectable_value(&mut chosen, value.clone(), name);
+                }
+            })
+            .response
+            .labelled_by(self.label);
+        (chosen != current).then_some(chosen)
+    }
+
+    fn color(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
+        let mut picked = None;
+        if let Ok(color) = Color32::from_hex(current) {
+            picked = self.draft(ui, "picker", color.to_srgba_unmultiplied(), |ui, rgba| {
+                ui.color_edit_button_srgba_unmultiplied(rgba)
+            });
+        }
+        let typed = self.draft(ui, "hex", current.to_owned(), |ui, hex| {
+            ui.add(
+                egui::TextEdit::singleline(hex)
+                    .desired_width(90.0)
+                    .font(egui::TextStyle::Monospace),
+            )
+        });
+        let picked = picked.map(|[r, g, b, a]| format!("#{r:02X}{g:02X}{b:02X}{a:02X}"));
+        picked.or(typed.filter(|hex| Color32::from_hex(hex).is_ok()))
+    }
+
+    fn line(&self, ui: &mut egui::Ui, part: &str, current: &str) -> Option<String> {
+        self.draft(ui, part, current.to_owned(), |ui, line| {
+            ui.add(egui::TextEdit::singleline(line).desired_width(210.0))
+        })
+    }
+
+    fn suggestions(&self) -> Vec<(String, String)> {
+        let worded = |v: &str| (v.to_owned(), self.choice(v));
+        let raw = |v: &String| (v.clone(), v.clone());
+        let none = || (String::new(), self.text.get("none"));
+        match self.opt.format.as_deref() {
+            Some("curve") => CURVES
+                .iter()
+                .map(|v| worded(v))
+                .chain(self.known.curves.iter().map(raw))
+                .collect(),
+            Some("effect") => {
+                let wanted = match self.opt.path.rsplit('.').next() {
+                    _ if self.opt.path.starts_with("animation.") => "animation",
+                    Some("screen" | "screen_cast" | "screen_effect" | "screen_cast_effect") => {
+                        "screen"
+                    }
+                    Some(kind) => kind,
+                    None => "",
+                };
+                let effects = self.known.effects.iter().filter(|(kind, _)| kind == wanted);
+                let first = if self.monitor.is_some() {
+                    worded("off")
+                } else {
+                    none()
+                };
+                [first]
+                    .into_iter()
+                    .chain(effects.map(|(_, name)| raw(name)))
+                    .collect()
+            }
+            Some("output_mode") => {
+                let mut modes = self.monitor.map_or_else(Vec::new, |m| m.modes.clone());
+                modes.sort_by_key(|m| {
+                    std::cmp::Reverse((m.width * m.height, m.width, m.refresh_mhz))
+                });
+                modes.dedup_by_key(|m| (m.width, m.height, m.refresh_mhz));
+                ["highest_resolution", "highest_refresh"]
+                    .into_iter()
+                    .map(worded)
+                    .chain(
+                        modes
+                            .iter()
+                            .map(|m| (m.to_string(), mode_name(self.text, m))),
+                    )
+                    .collect()
+            }
+            _ if names_monitor(self.opt) => [none()]
+                .into_iter()
+                .chain(
+                    self.known
+                        .monitors
+                        .iter()
+                        .map(|m| (m.name.clone(), monitor_name(m))),
+                )
+                .collect(),
+            _ => self.opt.values.iter().map(|v| worded(v)).collect(),
+        }
+    }
+
+    fn suggest(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
+        // Not a value Umbriel could accept, so it cannot collide with a real one.
+        const CUSTOM: &str = "\n";
+        let mut values = self.suggestions();
+        let known = values.iter().any(|(value, _)| value == current);
+        if !known {
+            let mode = (self.opt.format.as_deref() == Some("output_mode"))
+                .then(|| Mode::parse(current))
+                .flatten();
+            let name = mode.map_or_else(|| current.to_owned(), |m| mode_name(self.text, &m));
+            values.push((current.to_owned(), name));
+        }
+        values.push((CUSTOM.into(), self.text.get("custom")));
+
+        let id = egui::Id::unique(("custom", self.key));
+        let mut typing = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+        let mut result = None;
+        let mut add = |ui: &mut egui::Ui| {
+            let shown = if typing { CUSTOM } else { current };
+            if let Some(chosen) = self.menu(ui, shown, &values) {
+                typing = chosen == CUSTOM;
+                result = (!typing).then_some(chosen);
+            }
+            if typing && let Some(typed) = self.line(ui, "custom", current) {
+                typing = false;
+                result = Some(typed);
+            }
+        };
+        if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default() {
+            ui.vertical(add);
+        } else {
+            // Without a second line, stay level with the Reset button.
+            add(ui);
+        }
+        ui.data_mut(|d| d.insert_temp(id, typing));
+        result
+    }
+
+    fn choices(&self, ui: &mut egui::Ui, current: &Value) -> Option<Value> {
+        // One value may be written without a list.
+        let chosen: Vec<String> = match current {
+            Value::String(one) => vec![one.clone()],
+            other => other
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+        };
+        let mut new = chosen.clone();
+        let ordered = self.opt.kind == "string_array";
+        ui.vertical(|ui| {
+            let rest = self.opt.values.iter().filter(|v| !chosen.contains(v));
+            for value in chosen.iter().chain(rest) {
+                ui.horizontal(|ui| {
+                    let place = chosen.iter().position(|v| v == value);
+                    let mut on = place.is_some();
+                    if ui.checkbox(&mut on, self.choice(value)).changed() {
+                        if on {
+                            new.push(value.clone());
+                        } else {
+                            new.retain(|v| v != value);
+                        }
+                    }
+                    if let Some(place) = place.filter(|place| ordered && *place > 0)
+                        && ui.small_button(self.text.get("move-earlier")).clicked()
+                    {
+                        new.swap(place, place - 1);
+                    }
+                });
+            }
+        });
+        (new != chosen).then(|| new.into())
+    }
+
+    fn texts(&self, ui: &mut egui::Ui, current: &[Value]) -> Option<Vec<Value>> {
+        let mut new = current.to_vec();
+        // An empty text is not worth saving, so a new row lives here until it is filled in.
+        let id = egui::Id::unique(("adding", self.key));
+        let mut adding = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+        ui.vertical(|ui| {
+            for (i, item) in current.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if let Some(text) =
+                        self.line(ui, &i.to_string(), item.as_str().unwrap_or_default())
+                    {
+                        new[i] = text.into();
+                    }
+                    if ui.small_button(self.text.get("remove")).clicked() {
+                        new.remove(i);
+                    }
+                });
+            }
+            if adding {
+                if let Some(text) = self.line(ui, "new", "") {
+                    new.push(text.into());
+                    adding = false;
+                }
+            } else if ui.small_button(self.text.get("add")).clicked() {
+                adding = true;
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, adding));
+        new.retain(|item| item.as_str() != Some(""));
+        (new != current).then_some(new)
+    }
+
+    fn sliders(&self, ui: &mut egui::Ui, current: &[Value]) -> Option<Vec<Value>> {
+        let (min, max) = (self.opt.min?, self.opt.max?);
+        let mut new = current.to_vec();
+        ui.vertical(|ui| {
+            for (i, item) in current.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let number = monitors::number(item).unwrap_or(min);
+                    if let Some(number) = self.bar(ui, &i.to_string(), number, min, max, false) {
+                        new[i] = self.number(number);
+                    }
+                    // The last one stays, because an empty list means nothing here.
+                    if current.len() > 1 && ui.small_button(self.text.get("remove")).clicked() {
+                        new.remove(i);
+                    }
+                });
+            }
+            if ui.small_button(self.text.get("add")).clicked() {
+                new.push(self.number(1.0_f64.clamp(min, max)));
+            }
+        });
+        (new != current).then_some(new)
+    }
+
+    /// Automatic, only named ones, a fixed number, or a list of names.
+    fn workspaces(&self, ui: &mut egui::Ui, current: &Value) -> Option<Value> {
+        let now = match current {
+            Value::Integer(_) => "fixed",
+            Value::Array(_) => "named",
+            other => other.as_str()?,
+        };
+        let values: Vec<_> = ["dynamic", "global", "fixed", "named"]
+            .map(|v| (v.to_owned(), self.choice(v)))
+            .to_vec();
+        let mut result = None;
+        ui.vertical(|ui| {
+            result = self
+                .menu(ui, now, &values)
+                .map(|chosen| match chosen.as_str() {
+                    "fixed" => Value::Integer(4),
+                    "named" => Value::Array(vec!["1".into()]),
+                    other => other.into(),
+                });
+            let inner = match current {
+                Value::Integer(n) => {
+                    let (min, max) = (self.opt.min.unwrap_or(1.0), self.opt.max.unwrap_or(64.0));
+                    ui.horizontal(|ui| self.bar(ui, "", *n as f64, min, max, false))
+                        .inner
+                        .map(|n| self.number(n))
+                }
+                Value::Array(names) => self.texts(ui, names).map(Value::Array),
+                _ => None,
+            };
+            result = result.take().or(inner);
+        });
+        result
+    }
+
+    /// Keeps an unfinished edit in egui's memory until the user lets go of the control. `part`
+    /// tells the controls of one setting apart.
+    pub fn draft<T: Clone + PartialEq + Send + Sync + 'static>(
+        &self,
+        ui: &mut egui::Ui,
+        part: &str,
+        current: T,
+        add: impl FnOnce(&mut egui::Ui, &mut T) -> egui::Response,
+    ) -> Option<T> {
+        let id = egui::Id::unique(("draft", self.key, part));
+        let mut value = ui
+            .data(|d| d.get_temp::<T>(id))
+            .unwrap_or_else(|| current.clone());
+        let response = add(ui, &mut value).labelled_by(self.label);
+        // The color picker is a popup, so its drags do not show in the response.
+        let held = ui.input(|i| i.pointer.any_down()) && value != current;
+        if response.has_focus() || response.dragged() || held {
+            ui.data_mut(|d| d.insert_temp(id, value));
+            return None;
+        }
+        ui.data_mut(|d| d.remove::<T>(id));
+        (value != current).then_some(value)
+    }
+}
+
+pub fn mode_name(text: &Text, mode: &Mode) -> String {
+    let (width, height) = (mode.width.to_string(), mode.height.to_string());
+    if mode.refresh_mhz == 0 {
+        return text.with("mode-size", &[("width", &width), ("height", &height)]);
+    }
+    let rate = ((mode.refresh() * 100.0).round() / 100.0).to_string();
+    text.with(
+        "mode-rate",
+        &[("width", &width), ("height", &height), ("rate", &rate)],
+    )
+}
+
+pub fn monitor_name(monitor: &Monitor) -> String {
+    let product = format!("{} {}", monitor.make, monitor.model);
+    match product.trim() {
+        "" => monitor.name.clone(),
+        product => format!("{product} ({})", monitor.name),
+    }
+}

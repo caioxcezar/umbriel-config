@@ -1,0 +1,49 @@
+# I18N-001: Translation
+
+## 1. Purpose
+Every text people see can be translated without changing code. Only English exists until the interface
+is finished.
+
+## 2. Priority
+must, first milestone. Translations themselves come after the interface is finished.
+
+## 3. Layout and controls
+| File in `crates/app/locales/<language>/` | Contents |
+| --- | --- |
+| `ui.ftl` | Buttons, messages, errors |
+| `settings.ftl` | Name and description of each section and setting |
+| `choices.ftl` | Menu choices |
+
+The files use [Fluent](https://projectfluent.org/fluent/guide/). The order of the English
+`settings.ftl` is the order on screen.
+
+**Adding a language:** copy `en` to a folder such as `pt-BR`, translate it, and add
+`locale!("pt-BR")` to `LOCALES` in `crates/app/src/text.rs`.
+
+## 4. Behavior
+- The language comes from `LC_ALL`, `LC_MESSAGES` or `LANG`, with `LANGUAGE` as a list of preferences.
+  An exact match wins, then the same language from another region, then English.
+  UNSPECIFIED (OQ-006)
+- A text missing from a translation is shown in English.
+- A setting may word a shared menu choice in its own way, for grammar or clarity.
+- Counts use the plural forms of the language.
+- Characters missing from egui's fonts come from the system's fonts.
+- Not translated: config paths, file names, values the user typed, generated files, logs, and messages
+  from Umbriel, which are only in English.
+- egui's color picker keeps its English tooltips. UNSPECIFIED (OQ-005)
+- egui does not lay out right-to-left text correctly, so Arabic and Hebrew are not supported.
+
+## 5. Data and external calls
+None. Language files are built into the program.
+
+## 6. Acceptance criteria
+- [ ] No text in the window is written in code. A marked test language proves it.
+- [ ] Every setting, section and choice of the supported Umbriel version has text.
+- [ ] Every translation uses only ids and variables that exist in English.
+- [ ] The language follows the session, and gaps fall back to English.
+
+## 7. Dependencies
+None.
+
+## 8. Sources
+[Fluent syntax guide](https://projectfluent.org/fluent/guide/).

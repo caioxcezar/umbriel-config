@@ -1,0 +1,17 @@
+# Decisions
+
+| Date | Decision | Reason |
+| --- | --- | --- |
+| 2026-12-23 | Back up the user's files and generate our own, instead of editing theirs in place | Owner's decision. The app always knows the state and structure of the folder |
+| 2026-12-23 | egui through `eframe` | Owner's decision |
+| 2026-12-23 | Build controls from `umbriel config schema --json` | New Umbriel options appear without a code change |
+| 2026-12-23 | Do not use `--overrides` or `config-overrides` | On the docs site, but not in the 1.1.0 documentation |
+| 2026-12-23 | Live preview plus an explicit Save | Proposed to the owner; `umbriel config set` supports it |
+| 2026-12-23 | The glow renderer instead of wgpu | Fewer dependencies for a simple interface |
+| 2026-12-23 | Identify settings by a plain name and short description, with the config path in small type | Owner's decision. The app exists to make configuration simpler |
+| 2026-12-23 | Build for translation from the start; add languages once the interface is finished | Owner's decision |
+| 2026-12-23 | Fluent files, one folder per language | Handles plurals and word order per language, and translation tools support it |
+| 2026-12-23 | Every kind of value gets a control made for it | Owner's decision |
+| 2026-12-23 | Monitor changes have no live preview | A wrong mode could leave the user without a picture before saving |
+| 2026-12-23 | The menu shows an icon, a name and a short description per section | Owner's decision |
+| 2026-12-23 | Phosphor icons through `egui-phosphor` | Works with egui 0.38, one consistent style, free license |

@@ -1,0 +1,922 @@
+use std::collections::BTreeSet;
+
+use eframe::egui::{self, RichText};
+use umbriel_config_core::layout;
+use umbriel_config_core::merge::Loaded;
+use umbriel_config_core::monitors::{Monitor, number, position};
+use umbriel_config_core::schema::{Opt, Schema};
+use umbriel_config_core::store::{Plan, Status, Store};
+use umbriel_config_core::umbriel::Umbriel;
+use umbriel_config_core::{Error, Table, Value, value};
+
+use crate::arrange;
+use crate::control::{self, Field, Known};
+use crate::sidebar;
+use crate::text::Text;
+
+pub struct App {
+    umbriel: Umbriel,
+    store: Store,
+    schema: Schema,
+    text: Text,
+    sections: Vec<String>,
+    status: Status,
+    loaded: Loaded,
+    /// The owned values as they are on disk.
+    saved: Table,
+    preview: bool,
+    monitors: Vec<Monitor>,
+    /// The one whose settings are shown, counted over connected and then absent ones.
+    monitor: usize,
+    previewed: BTreeSet<Vec<String>>,
+    section: String,
+    search: String,
+    message: String,
+    plan: Option<Plan>,
+}
+
+impl App {
+    pub fn new(store: Store, preview: bool, text: Text) -> Result<Self, String> {
+        Self::open(store, preview, text).map_err(|(text, error)| text.error(&error))
+    }
+
+    fn open(store: Store, preview: bool, text: Text) -> Result<Self, (Text, Error)> {
+        let umbriel = Umbriel::default();
+        let read = || Ok((umbriel.schema()?, store.load()?, store.status()?));
+        let (mut schema, loaded, status) = match read() {
+            Ok(read) => read,
+            Err(error) => return Err((text, error)),
+        };
+        let mut sections = schema.sections();
+        Text::sort(&mut schema, &mut sections);
+        Ok(Self {
+            sections,
+            text,
+            status,
+            saved: loaded.owned.clone(),
+            section: "appearance".into(),
+            search: String::new(),
+            message: String::new(),
+            // Without a running compositor, only monitors in the configuration are shown.
+            monitors: umbriel.monitors().unwrap_or_default(),
+            monitor: 0,
+            previewed: BTreeSet::new(),
+            plan: None,
+            umbriel,
+            store,
+            schema,
+            loaded,
+            preview,
+        })
+    }
+
+    fn dirty(&self) -> bool {
+        self.loaded.owned != self.saved
+    }
+
+    fn reload(&mut self) -> Result<(), Error> {
+        self.status = self.store.status()?;
+        self.loaded = self.store.load()?;
+        self.saved = self.loaded.owned.clone();
+        Ok(())
+    }
+
+    fn end_previews(&mut self) {
+        for path in std::mem::take(&mut self.previewed) {
+            if let Err(error) = self.umbriel.end_preview(&path) {
+                self.message = self.text.with(
+                    "preview-end-failed",
+                    &[("reason", &self.text.error(&error))],
+                );
+            }
+        }
+    }
+
+    fn apply(&mut self, opt: &Opt, path: &[String], new: Option<Value>) {
+        let (path, new) = self.keep_sibling(path, new);
+        // A wrong resolution or a monitor turned off could leave the user without a picture.
+        if self.preview
+            && path[0] != "output"
+            && let Some(shown) = new.clone().or_else(|| control::default(opt))
+        {
+            if let Err(error) = self.umbriel.preview(&path, &shown) {
+                self.message = self.text.with(
+                    "preview-refused",
+                    &[
+                        ("setting", &self.text.setting(&opt.path).0),
+                        ("reason", &self.text.error(&error)),
+                    ],
+                );
+                return;
+            }
+            self.previewed.insert(path.clone());
+        }
+        match new {
+            Some(new) => value::set(&mut self.loaded.owned, &path, new),
+            None => value::unset(&mut self.loaded.owned, &path),
+        }
+        self.message.clear();
+    }
+
+    /// Scroll speed is one number or a table with one per direction. Setting one direction must
+    /// not lose the number the other one was using.
+    fn keep_sibling(&self, path: &[String], new: Option<Value>) -> (Vec<String>, Option<Value>) {
+        if let [parent @ .., direction] = path
+            && let Some(both) = value::get(&self.loaded.owned, parent).and_then(number)
+            && let Some(new) = &new
+        {
+            let mut table = Table::new();
+            for key in ["horizontal", "vertical"] {
+                table.insert(key.into(), both.into());
+            }
+            table.insert(direction.clone(), new.clone());
+            return (parent.to_vec(), Some(table.into()));
+        }
+        (path.to_vec(), new)
+    }
+
+    fn save(&mut self) {
+        let result = self
+            .store
+            .save(
+                &self.loaded.owned,
+                &self.loaded.external,
+                &self.sections,
+                &self.umbriel,
+            )
+            .and_then(|warnings| self.reload().map(|()| warnings));
+        match result {
+            Ok(warnings) => {
+                self.message = self.text.get("saved");
+                for warning in warnings {
+                    self.message.push('\n');
+                    self.message += &self.text.with("warning", &[("message", &warning.message)]);
+                }
+                self.end_previews();
+            }
+            Err(error) => {
+                self.message = self
+                    .text
+                    .with("not-saved", &[("reason", &self.text.error(&error))]);
+                if let Ok(status) = self.store.status() {
+                    self.status = status;
+                }
+            }
+        }
+    }
+
+    fn discard(&mut self) {
+        self.loaded.owned = self.saved.clone();
+        self.message.clear();
+        self.end_previews();
+    }
+
+    fn take_over(&mut self, plan: &Plan) {
+        self.end_previews();
+        let result = self
+            .store
+            .take_over(plan)
+            .and_then(|backup| self.reload().map(|()| backup));
+        self.message = match result {
+            Ok(Some(backup)) => self.text.with(
+                "setup-done-backup",
+                &[("folder", &backup.to_string_lossy())],
+            ),
+            Ok(None) => self.text.get("setup-done"),
+            Err(error) => self
+                .text
+                .with("setup-failed", &[("reason", &self.text.error(&error))]),
+        };
+    }
+
+    fn banner(&mut self, ui: &mut egui::Ui) {
+        let (text, button) = match &self.status {
+            Status::Managed => return,
+            Status::Missing => (
+                self.text.get("banner-missing"),
+                self.text.get("banner-missing-button"),
+            ),
+            Status::Foreign => (
+                self.text.get("banner-foreign"),
+                self.text.get("banner-foreign-button"),
+            ),
+            Status::Drifted(files) => (
+                self.text.with(
+                    "banner-drifted",
+                    &[
+                        ("count", &files.len().to_string()),
+                        ("files", &self.text.list(files)),
+                    ],
+                ),
+                self.text.get("banner-drifted-button"),
+            ),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(text);
+            if ui.button(button).clicked() {
+                match self.store.plan(&self.sections, &self.umbriel) {
+                    Ok(plan) => self.plan = Some(plan),
+                    Err(error) => self.message = self.text.error(&error),
+                }
+            }
+        });
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) {
+        let Some(plan) = self.plan.take() else {
+            return;
+        };
+        let mut choice = None;
+        egui::Window::new(self.text.get("setup-title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(self.text.with(
+                    "setup-backup",
+                    &[
+                        ("folder", &self.store.config_dir.to_string_lossy()),
+                        (
+                            "backups",
+                            &self.store.state_dir.join("backups").to_string_lossy(),
+                        ),
+                    ],
+                ));
+                ui.label(self.text.with(
+                    "setup-replaced",
+                    &[("root", layout::ROOT), ("sections", layout::SECTIONS)],
+                ));
+                for path in &plan.loaded.absorbed {
+                    ui.monospace(path.display().to_string());
+                }
+                if !plan.loaded.external.is_empty() {
+                    ui.label(self.text.get("setup-external"));
+                    for external in &plan.loaded.external {
+                        ui.monospace(external.path.display().to_string());
+                    }
+                }
+                for path in &plan.loaded.missing {
+                    ui.label(
+                        self.text
+                            .with("setup-missing", &[("file", &path.to_string_lossy())]),
+                    );
+                }
+                if !plan.changes.is_empty() {
+                    let names: Vec<_> = plan
+                        .changes
+                        .iter()
+                        .map(|key| self.text.section(key).0)
+                        .collect();
+                    ui.label(
+                        self.text
+                            .with("setup-changes", &[("sections", &self.text.list(&names))]),
+                    );
+                }
+                for warning in &plan.warnings {
+                    ui.label(self.text.with("warning", &[("message", &warning.message)]));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(self.text.get("setup-confirm")).clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button(self.text.get("cancel")).clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+        match choice {
+            Some(true) => self.take_over(&plan),
+            Some(false) => {}
+            None => self.plan = Some(plan),
+        }
+    }
+
+    fn options(&mut self, ui: &mut egui::Ui) {
+        let needle = self.search.trim().to_lowercase();
+        let words: Vec<_> = needle.split_whitespace().collect();
+        let shown: Vec<Opt> = self
+            .schema
+            .editable()
+            .filter(|o| {
+                if words.is_empty() {
+                    return o.path.split('.').next() == Some(self.section.as_str());
+                }
+                let (name, description) = self.text.setting(&o.path);
+                let text = format!("{name} {description} {}", o.path).to_lowercase();
+                words.iter().all(|word| text.contains(word))
+            })
+            .cloned()
+            .collect();
+        if shown.is_empty() {
+            ui.label(self.text.get("nothing-found"));
+        }
+        let known = Known::read(&self.loaded.effective, self.monitors.clone());
+        for opt in shown {
+            if opt.path == "output" {
+                self.arrange(ui, &known);
+            } else {
+                self.row(ui, &opt, &opt.segments(), &known, None);
+            }
+        }
+    }
+
+    fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
+        let editable = self.status == Status::Managed;
+        let outputs = self.loaded.owned.get("output").and_then(Value::as_table);
+        let section = |key: &String| outputs?.get(key)?.as_table();
+        let keys: Vec<String> = known.monitors.iter().map(|m| m.key(outputs)).collect();
+        // Configured, but not connected now.
+        let absent: Vec<String> = outputs
+            .into_iter()
+            .flat_map(Table::keys)
+            .filter(|key| !keys.contains(key))
+            .cloned()
+            .collect();
+        // Monitors that are off take no space.
+        let on: Vec<usize> = (0..keys.len())
+            .filter(|i| {
+                let enabled = section(&keys[*i]).and_then(|s| s.get("enabled"));
+                enabled.and_then(Value::as_bool).unwrap_or(true)
+            })
+            .collect();
+        let items: Vec<_> = on
+            .iter()
+            .map(|i| {
+                let (monitor, section) = (&known.monitors[*i], section(&keys[*i]));
+                let mode = section.and_then(|s| s.get("mode")).and_then(Value::as_str);
+                arrange::Item {
+                    name: control::monitor_name(monitor),
+                    detail: monitor
+                        .mode(mode)
+                        .map(|mode| control::mode_name(&self.text, &mode))
+                        .unwrap_or_default(),
+                    area: monitor.area(section),
+                }
+            })
+            .collect();
+
+        ui.label(self.text.get("monitors-help"));
+        self.monitor = self
+            .monitor
+            .min((keys.len() + absent.len()).saturating_sub(1));
+        if !items.is_empty() {
+            let chosen = on
+                .iter()
+                .position(|i| *i == self.monitor)
+                .unwrap_or(usize::MAX);
+            let outcome = arrange::show(ui, &items, chosen, editable);
+            if let Some(item) = outcome.selected {
+                self.monitor = on[item];
+            }
+            if let Some((moved, area)) = outcome.moved {
+                // Write every position, so that none is left for Umbriel to place by itself.
+                for (item, i) in on.iter().enumerate() {
+                    let area = if item == moved {
+                        area
+                    } else {
+                        items[item].area
+                    };
+                    let path = ["output", &keys[*i], "position"].map(str::to_owned);
+                    value::set(&mut self.loaded.owned, &path, vec![area.x, area.y].into());
+                }
+            }
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            for (i, monitor) in known.monitors.iter().enumerate() {
+                let mut name = control::monitor_name(monitor);
+                if !on.contains(&i) {
+                    name = self.text.with("monitor-off", &[("monitor", &name)]);
+                }
+                ui.selectable_value(&mut self.monitor, i, name);
+            }
+            for (i, key) in absent.iter().enumerate() {
+                let name = self.text.with("monitor-absent", &[("monitor", key)]);
+                ui.selectable_value(&mut self.monitor, keys.len() + i, name);
+            }
+        });
+        ui.separator();
+
+        let Some(key) = keys.iter().chain(&absent).nth(self.monitor).cloned() else {
+            return;
+        };
+        // Turning off the last one would leave no picture at all.
+        let only_one_on = on == [self.monitor];
+        let settings: Vec<Opt> = self.schema.per_monitor().cloned().collect();
+        for opt in settings {
+            if only_one_on && opt.path.ends_with(".enabled") {
+                continue;
+            }
+            let mut path = vec!["output".to_owned(), key.clone()];
+            path.extend(opt.segments().into_iter().skip(2));
+            self.row(ui, &opt, &path, known, known.monitors.get(self.monitor));
+        }
+    }
+
+    fn row(
+        &mut self,
+        ui: &mut egui::Ui,
+        opt: &Opt,
+        path: &[String],
+        known: &Known,
+        monitor: Option<&Monitor>,
+    ) {
+        let key = value::dotted(path);
+        let mut change = None;
+        ui.horizontal(|ui| {
+            let (name, description) = self.text.setting(&opt.path);
+            // Leaves room for the widest control and its Reset button.
+            let width = (ui.available_width() - 350.0).clamp(200.0, 520.0);
+            let label = ui
+                .vertical(|ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let name = ui.label(RichText::new(name).strong().size(15.0));
+                    if !description.is_empty() {
+                        ui.label(description);
+                    }
+                    ui.label(RichText::new(&key).monospace().size(10.0).weak());
+                    name.id
+                })
+                .inner;
+            let field = Field {
+                opt,
+                key: &key,
+                label,
+                text: &self.text,
+                known,
+                monitor,
+            };
+            change = self.value(ui, &field, path);
+        });
+        ui.separator();
+        if let Some(new) = change {
+            self.apply(opt, path, new);
+        }
+    }
+
+    /// The control and Reset button. The outer `Option` tells whether the user changed something;
+    /// the inner one is empty when the setting was reset.
+    fn value(&self, ui: &mut egui::Ui, field: &Field, path: &[String]) -> Option<Option<Value>> {
+        let is_position = field.opt.path == "output.<name>.position";
+        if control::kind(field.opt).is_none() && !is_position {
+            ui.weak(self.text.get("no-editor"));
+            return None;
+        }
+        let own = value::get(&self.loaded.owned, path).cloned();
+        // An external file may set what the app does not. Removed values are still in `effective`.
+        let elsewhere = (value::get(&self.saved, path).is_none())
+            .then(|| value::get(&self.loaded.effective, path).cloned())
+            .flatten();
+        let is_set = own.is_some();
+        let from_elsewhere = !is_set && elsewhere.is_some();
+        let current = own.or(elsewhere).or_else(|| control::default(field.opt));
+        let mut change = None;
+        ui.add_enabled_ui(self.status == Status::Managed, |ui| {
+            ui.spacing_mut().slider_width = 150.0;
+            if is_position {
+                let shown = current.as_ref().and_then(position);
+                change = self.position(ui, field, shown).map(Some);
+            } else if let Some(current) = &current {
+                change = field.show(ui, current).map(Some);
+            } else {
+                ui.weak(self.text.get("not-set"));
+                if ui.button(self.text.get("set")).clicked() {
+                    change = Some(Some(initial(field)));
+                }
+            }
+            if is_set && ui.small_button(self.text.get("reset")).clicked() {
+                change = Some(None);
+            }
+        });
+        if from_elsewhere {
+            ui.weak(self.text.get("set-elsewhere"));
+        }
+        change
+    }
+
+    /// Exact coordinates, for the keyboard and for fine adjustments.
+    fn position(&self, ui: &mut egui::Ui, field: &Field, set: Option<(i64, i64)>) -> Option<Value> {
+        let live = field.monitor.map(|m| (m.position.x, m.position.y));
+        let (x, y) = set.or(live).unwrap_or_default();
+        let mut result = None;
+        for (part, prefix, now) in [
+            ("x", self.text.get("position-x"), x),
+            ("y", self.text.get("position-y"), y),
+        ] {
+            let new = field.draft(ui, part, now, |ui, n| {
+                ui.add(
+                    egui::DragValue::new(n)
+                        .range(-100_000..=100_000)
+                        .prefix(prefix),
+                )
+            });
+            if let Some(new) = new {
+                let place = if part == "x" {
+                    vec![new, y]
+                } else {
+                    vec![x, new]
+                };
+                result = Some(place.into());
+            }
+        }
+        result
+    }
+}
+
+/// What the setting does now where that is known, so that "Set" changes nothing by itself.
+fn initial(field: &Field) -> Value {
+    if let Some(monitor) = field.monitor {
+        match field.opt.path.rsplit('.').next() {
+            Some("mode") if field.opt.format.as_deref() == Some("output_mode") => {
+                if let Some(mode) = monitor.modes.iter().find(|m| m.current) {
+                    return mode.to_string().into();
+                }
+            }
+            Some("scale") => return monitor.scale.into(),
+            Some("transform") => return monitor.transform.clone().into(),
+            _ => {}
+        }
+    }
+    control::initial(field.opt)
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search).hint_text(self.text.get("search")),
+                );
+                let dirty = self.dirty();
+                if ui
+                    .add_enabled(dirty, egui::Button::new(self.text.get("save")))
+                    .clicked()
+                {
+                    self.save();
+                }
+                if ui
+                    .add_enabled(dirty, egui::Button::new(self.text.get("discard")))
+                    .clicked()
+                {
+                    self.discard();
+                }
+                if dirty {
+                    ui.label(self.text.get("unsaved"));
+                }
+            });
+            self.banner(ui);
+            if !self.message.is_empty() {
+                ui.label(RichText::new(&self.message).strong());
+            }
+            ui.add_space(4.0);
+        });
+        egui::Panel::left("sections")
+            .resizable(false)
+            .exact_size((ui.available_width() / 3.0).min(270.0))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let searching = !self.search.trim().is_empty();
+                    let open = (!searching).then_some(self.section.as_str());
+                    if let Some(section) = sidebar::show(ui, &self.text, &self.sections, open) {
+                        self.section = section;
+                        self.search.clear();
+                    }
+                });
+            });
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| self.options(ui));
+        });
+        self.confirm(&ui.ctx().clone());
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.end_previews();
+    }
+}
+
+/// Need Umbriel installed: `cargo test -- --ignored`. They never touch the user's folder, and
+/// preview stays off so they never touch the running compositor.
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    use super::*;
+
+    const ORIGINAL: &str = "# note\n[appearance]\nprefer_no_csd = false\n";
+
+    fn harness(store: &Store) -> Harness<'static, App> {
+        let store = store.clone();
+        Harness::builder()
+            .with_size([1000.0, 1400.0])
+            .build_eframe(move |cc| {
+                sidebar::install_icons(&cc.egui_ctx);
+                App::new(store, false, Text::new("en")).unwrap()
+            })
+    }
+
+    fn setup() -> (tempfile::TempDir, Store) {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store {
+            config_dir: temp.path().join("config"),
+            state_dir: temp.path().join("state"),
+        };
+        fs::create_dir_all(&store.config_dir).unwrap();
+        fs::write(store.root(), ORIGINAL).unwrap();
+        (temp, store)
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn set_up_edit_and_save() {
+        let (_temp, store) = setup();
+        let mut ui = harness(&store);
+        ui.get_by_label("Back up and set up…").click();
+        ui.run();
+        ui.get_by_label("Back up and continue").click();
+        ui.run();
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        let backup = store.backups().unwrap().remove(0);
+        assert_eq!(
+            fs::read_to_string(backup.join("config.toml")).unwrap(),
+            ORIGINAL
+        );
+
+        ui.get_by_label("Reset").click();
+        ui.run();
+        ui.get_by_label("Unsaved changes");
+        ui.get_by_label("Save").click();
+        ui.run();
+        ui.get_by_label("Saved.");
+        assert!(!store.load().unwrap().owned.contains_key("appearance"));
+        assert_eq!(store.status().unwrap(), Status::Managed);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn settings_show_name_description_and_path() {
+        let (_temp, store) = setup();
+        let mut ui = harness(&store);
+        assert!(ui.query_all_by_label("Border thickness").next().is_some());
+        ui.get_by_label("Thickness of the line around each window.");
+        ui.get_by_label("appearance.border_width");
+        ui.get_by_label("Graphics cards");
+        assert!(ui.query_by_label("drm").is_none());
+
+        // Search finds plain words and config paths.
+        ui.state_mut().search = "pointer theme".into();
+        ui.run();
+        ui.get_by_label("input.cursor.theme");
+        ui.state_mut().search = "colors.accent_primary".into();
+        ui.run();
+        assert!(ui.query_all_by_label("Main accent color").next().is_some());
+    }
+
+    /// Runs every section in a language that marks translated text. Text without the mark was
+    /// written in the code instead of the language files.
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn no_text_is_hard_coded() {
+        use crate::text::tests::{MARK, marked};
+
+        let (_temp, store) = setup();
+        let opened = store.clone();
+        let mut ui = Harness::builder()
+            .with_size([1000.0, 1400.0])
+            .build_eframe(move |cc| {
+                sidebar::install_icons(&cc.egui_ctx);
+                App::new(opened, false, marked()).unwrap()
+            });
+        let check = |ui: &Harness<'static, App>| {
+            let schema = &ui.state().schema;
+            for node in ui.root().children_recursive() {
+                let node = node.accesskit_node();
+                // Text the user typed or that comes from the configuration is not translated.
+                if node.is_text_input() {
+                    continue;
+                }
+                let Some(text) = node.label().filter(|t| t.chars().any(char::is_alphabetic)) else {
+                    continue;
+                };
+                // Neither are the names of monitors.
+                let monitors = &ui.state().monitors;
+                if monitors.iter().any(|m| text == control::monitor_name(m)) {
+                    continue;
+                }
+                let data =
+                    schema.options.iter().any(|o| o.path == text) || text.starts_with(['/', '#']);
+                assert!(data || text.contains(MARK), "not translated: {text}");
+            }
+        };
+        check(&ui);
+        ui.get_by_label(&format!("{MARK}Back up and set up…"))
+            .click();
+        ui.run();
+        check(&ui);
+        ui.get_by_label(&format!("{MARK}Back up and continue"))
+            .click();
+        ui.run();
+        for section in ui.state().sections.clone() {
+            ui.state_mut().section = section;
+            ui.run();
+            check(&ui);
+        }
+    }
+
+    fn managed(config: &str) -> (tempfile::TempDir, Store, Harness<'static, App>) {
+        let (temp, store) = setup();
+        fs::write(store.root(), config).unwrap();
+        let umbriel = Umbriel::default();
+        let sections = umbriel.schema().unwrap().sections();
+        store
+            .take_over(&store.plan(&sections, &umbriel).unwrap())
+            .unwrap();
+        let mut ui = harness(&store);
+        ui.state_mut().monitors = vec![monitor("DP-1", 0), monitor("DP-2", 1920)];
+        (temp, store, ui)
+    }
+
+    fn monitor(name: &str, x: i64) -> Monitor {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "config_name": format!("Acme {name}"), "scale": 1.0,
+            "transform": "normal", "position": { "x": x, "y": 0 },
+            "modes": [{ "width": 1920, "height": 1080, "refresh_mhz": 60000, "current": true }],
+        }))
+        .unwrap()
+    }
+
+    fn drag(ui: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        ui.event(egui::Event::PointerMoved(from));
+        ui.event(button(from, true));
+        ui.step();
+        for part in 1..=4 {
+            ui.event(egui::Event::PointerMoved(from + by * (part as f32 / 4.0)));
+            ui.step();
+        }
+        ui.event(button(from + by, false));
+        ui.run();
+    }
+
+    fn owned(ui: &Harness<'static, App>, path: &[&str]) -> Option<Value> {
+        let path: Vec<_> = path.iter().map(|key| (*key).to_owned()).collect();
+        value::get(&ui.state().loaded.owned, &path).cloned()
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn dragging_a_monitor_moves_it_and_saves() {
+        let (_temp, store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().section = "output".into();
+        ui.run();
+        // Drag the right monitor to roughly below the left one.
+        let start = ui.get_all_by_label("DP-2").next().unwrap().rect();
+        let left = ui.get_all_by_label("DP-1").next().unwrap().rect();
+        let to = left.center() + egui::vec2(4.0, left.height() + 5.0);
+        drag(&mut ui, start.center(), to - start.center());
+
+        let position = |x: i64, y: i64| Some(Value::from(vec![x, y]));
+        assert_eq!(
+            owned(&ui, &["output", "DP-2", "position"]),
+            position(0, 1080)
+        );
+        // The other one is pinned too, so that Umbriel does not place it by itself.
+        assert_eq!(owned(&ui, &["output", "DP-1", "position"]), position(0, 0));
+        assert!(ui.state().previewed.is_empty());
+
+        ui.get_by_label("Save").click();
+        ui.run();
+        ui.get_by_label("Saved.");
+        let saved = store.load().unwrap().owned;
+        assert_eq!(
+            saved["output"]["DP-2"]["position"],
+            vec![0_i64, 1080].into()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn dragging_a_slider_saves_a_rounded_value_in_range() {
+        let (_temp, store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().search = "appearance.drag_opacity".into();
+        ui.run();
+        let slider = ui.get_by_role(egui::accesskit::Role::Slider).rect();
+        drag(&mut ui, slider.center(), egui::vec2(-20.0, 0.0));
+        let value = owned(&ui, &["appearance", "drag_opacity"])
+            .unwrap()
+            .as_float()
+            .unwrap();
+        assert!((0.3..0.45).contains(&value), "{value}");
+        assert_eq!(value, (value * 1000.0).round() / 1000.0);
+        ui.get_by_label("Save").click();
+        ui.run();
+        assert_eq!(
+            store.load().unwrap().owned["appearance"]["drag_opacity"],
+            value.into()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn automatic_numbers_have_a_checkbox() {
+        let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().search = "appearance.tab_bar.gap".into();
+        ui.run();
+        assert!(ui.query_by_role(egui::accesskit::Role::Slider).is_none());
+        ui.get_by_label("Automatic").click();
+        ui.run();
+        ui.get_by_role(egui::accesskit::Role::Slider);
+        assert_eq!(
+            owned(&ui, &["appearance", "tab_bar", "gap"]),
+            Some(Value::Integer(8))
+        );
+        ui.get_by_label("Automatic").click();
+        ui.run();
+        assert_eq!(
+            owned(&ui, &["appearance", "tab_bar", "gap"]),
+            Some(Value::Integer(-1))
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn buttons_can_be_left_out_and_reordered() {
+        let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().search = "appearance.title_bar.buttons".into();
+        ui.run();
+        let buttons = ["appearance", "title_bar", "buttons"];
+        ui.get_by_label("Maximize").click();
+        ui.run();
+        assert_eq!(owned(&ui, &buttons), Some(vec!["minimize", "close"].into()));
+        ui.get_by_label("Move up").click();
+        ui.run();
+        assert_eq!(owned(&ui, &buttons), Some(vec!["close", "minimize"].into()));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn one_scroll_direction_keeps_the_other() {
+        let (_temp, _store, ui) = managed("[input.mouse]\nscroll_factor = 2.0\n");
+        let path = ["input", "mouse", "scroll_factor", "vertical"].map(str::to_owned);
+        let (parent, both) = ui.state().keep_sibling(&path, Some(Value::Float(0.5)));
+        assert_eq!(parent, path[..3]);
+        let expected: Table = "horizontal = 2.0\nvertical = 0.5".parse().unwrap();
+        assert_eq!(both, Some(expected.into()));
+    }
+
+    /// "Set" and the first step of every control must produce something Umbriel accepts.
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn starting_values_are_valid() {
+        let (_temp, store, ui) = managed("[layout]\ngap = 3\n");
+        let app = ui.state();
+        let mut values = Table::new();
+        for opt in app.schema.editable().filter(|o| control::kind(o).is_some()) {
+            // These two are tables or numbers with the same place, covered by their directions.
+            if !opt.path.ends_with(".scroll_factor") {
+                value::set(&mut values, &opt.segments(), control::initial(opt));
+            }
+        }
+        for opt in app
+            .schema
+            .per_monitor()
+            .filter(|o| control::kind(o).is_some())
+        {
+            let mut path = opt.segments();
+            path[1] = "DP-1".into();
+            // The app offers the current mode, and a minimum excludes a fixed number.
+            if opt.path != "output.<name>.mode" {
+                value::set(&mut values, &path, control::initial(opt));
+            }
+        }
+        if let Err(error) = store.save(&values, &[], &app.sections, &app.umbriel) {
+            panic!("{}", app.text.error(&error));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn cancelling_setup_changes_nothing() {
+        let (_temp, store) = setup();
+        let mut ui = harness(&store);
+        ui.get_by_label("Back up and set up…").click();
+        ui.run();
+        ui.get_by_label("Cancel").click();
+        ui.run();
+        assert_eq!(fs::read_to_string(store.root()).unwrap(), ORIGINAL);
+        assert!(!store.state_dir.join("backups").exists());
+    }
+}

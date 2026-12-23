@@ -1,0 +1,39 @@
+# umbriel-config
+
+A settings app for the [Umbriel](https://docs.noctalia.dev/umbriel/) Wayland compositor, built with
+[egui](https://github.com/emilk/egui).
+
+Early prototype: most settings can be searched, changed, reset and saved, and monitors can be dragged
+into place. Keybinds, window rules and a few other collections have no editor yet.
+
+## What it does to your files
+Nothing until you press **Back up and set up**. The app then copies the whole `~/.config/umbriel`
+folder to `~/.local/state/umbriel-config/backups/` and replaces your TOML files with its own:
+
+```text
+~/.config/umbriel/
+├── config.toml       includes the files below
+└── sections/         one file per top-level key, such as layout.toml
+```
+
+Your values carry over. Comments stay only in the backup. Optional includes and files outside the
+folder are left alone, because other programs may write them.
+
+To go back, copy a backup's contents over `~/.config/umbriel`.
+
+## Run
+Needs Rust 1.95 or newer and `umbriel` on `PATH`.
+
+```bash
+cargo run -p umbriel-config
+```
+
+To try it without touching your configuration, work on a copy. Live preview is off in this mode.
+
+```bash
+cp -r ~/.config/umbriel /tmp/umbriel-copy
+cargo run -p umbriel-config -- --config-dir /tmp/umbriel-copy --state-dir /tmp/umbriel-state
+```
+
+## Contribute
+Start with [AGENTS.md](AGENTS.md), the [specs](docs/README.md) and the [agent loop](docs/agent-loop.md).

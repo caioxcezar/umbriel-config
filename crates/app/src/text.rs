@@ -1,0 +1,446 @@
+//! All text people see. It lives in `locales/<language>/*.ftl`, in the Fluent format.
+//!
+//! To add a language, add its folder and one line in [`LOCALES`].
+
+use std::borrow::Cow;
+
+use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
+use umbriel_config_core::Error;
+use umbriel_config_core::schema::Schema;
+
+macro_rules! locale {
+    ($name:literal) => {
+        (
+            $name,
+            [
+                include_str!(concat!("../locales/", $name, "/ui.ftl")),
+                include_str!(concat!("../locales/", $name, "/settings.ftl")),
+                include_str!(concat!("../locales/", $name, "/choices.ftl")),
+            ],
+        )
+    };
+}
+
+/// English comes first: it is complete, and fills the gaps of the others.
+const LOCALES: &[(&str, [&str; 3])] = &[locale!("en")];
+
+pub struct Text {
+    /// The user's language, then English.
+    bundles: Vec<FluentBundle<FluentResource>>,
+}
+
+impl Text {
+    /// Uses the language of the session.
+    pub fn from_environment() -> Self {
+        let wanted = wanted(|name| std::env::var(name).ok());
+        let available: Vec<_> = LOCALES.iter().map(|(name, _)| *name).collect();
+        Self::new(choose(&wanted, &available))
+    }
+
+    pub fn new(language: &str) -> Self {
+        let mut bundles = Vec::new();
+        for (name, files) in LOCALES.iter().rev() {
+            if *name == language || *name == LOCALES[0].0 {
+                bundles.push(bundle(name, files));
+            }
+        }
+        Self { bundles }
+    }
+
+    fn find(&self, id: &str, attribute: Option<&str>, args: &[(&str, &str)]) -> Option<String> {
+        let mut values = FluentArgs::new();
+        for (name, value) in args {
+            // `count` is a number so that languages can choose a plural form.
+            let number = (*name == "count")
+                .then(|| value.parse::<usize>().ok())
+                .flatten();
+            match number {
+                Some(number) => values.set(*name, number),
+                None => values.set(*name, FluentValue::from(*value)),
+            }
+        }
+        self.bundles.iter().find_map(|bundle| {
+            let message = bundle.get_message(id)?;
+            let pattern = match attribute {
+                Some(attribute) => message.get_attribute(attribute)?.value(),
+                None => message.value()?,
+            };
+            let text = bundle.format_pattern(pattern, Some(&values), &mut Vec::new());
+            Some(text.into_owned())
+        })
+    }
+
+    pub fn get(&self, id: &str) -> String {
+        self.with(id, &[])
+    }
+
+    pub fn with(&self, id: &str, args: &[(&str, &str)]) -> String {
+        self.find(id, None, args).unwrap_or_else(|| id.to_owned())
+    }
+
+    pub fn list(&self, items: &[String]) -> String {
+        items.join(&self.get("list-separator"))
+    }
+
+    /// Name and short description of a section.
+    pub fn section(&self, key: &str) -> (String, String) {
+        let id = format!("section-{key}");
+        let name = self.find(&id, None, &[]).unwrap_or_else(|| humanize(key));
+        (
+            name,
+            self.find(&id, Some("description"), &[]).unwrap_or_default(),
+        )
+    }
+
+    /// Name and description. Settings newer than this app get a name made from their path.
+    pub fn setting(&self, path: &str) -> (String, String) {
+        let id = setting_id(path);
+        let name = self.find(&id, None, &[]).unwrap_or_else(|| {
+            let rest = path.split_once('.').map_or(path, |(_, rest)| rest);
+            humanize(&rest.replace('.', " "))
+        });
+        (
+            name,
+            self.find(&id, Some("description"), &[]).unwrap_or_default(),
+        )
+    }
+
+    /// A menu choice, worded for this setting if it has its own wording.
+    pub fn choice(&self, path: &str, value: &str) -> String {
+        self.find(&setting_id(path), Some(value), &[])
+            .or_else(|| self.find(&format!("choice-{value}"), None, &[]))
+            .unwrap_or_else(|| humanize(value))
+    }
+
+    pub fn error(&self, error: &Error) -> String {
+        match error {
+            Error::Io(path, reason) => self.with(
+                "error-io",
+                &[
+                    ("file", &path.to_string_lossy()),
+                    ("reason", &reason.to_string()),
+                ],
+            ),
+            Error::Parse(path, reason) => self.with(
+                "error-parse",
+                &[("file", &path.to_string_lossy()), ("reason", reason)],
+            ),
+            Error::IncludeList(path) => {
+                self.with("error-include-list", &[("file", &path.to_string_lossy())])
+            }
+            Error::IncludeDepth(path) => {
+                self.with("error-include-depth", &[("file", &path.to_string_lossy())])
+            }
+            Error::Rejected(diagnostics) => {
+                let mut text = self.get("error-rejected");
+                for diagnostic in diagnostics {
+                    text.push('\n');
+                    text.push_str(&diagnostic.message);
+                }
+                text
+            }
+            Error::Drifted(files) => self.with("error-drifted", &[("files", &self.list(files))]),
+            Error::ChangedSinceRead => self.get("error-changed"),
+            Error::NotManaged => self.get("error-not-managed"),
+            Error::NotABackup(path) => {
+                self.with("error-not-backup", &[("folder", &path.to_string_lossy())])
+            }
+            Error::CannotRunUmbriel(reason) => {
+                self.with("error-no-umbriel", &[("reason", &reason.to_string())])
+            }
+            Error::UnexpectedReply(reason) => {
+                self.with("error-umbriel-reply", &[("reason", reason)])
+            }
+            // Umbriel's own words, which it only has in English.
+            Error::Refused(message) => message.clone(),
+            Error::Internal(reason) => self.with("error-internal", &[("reason", reason)]),
+        }
+    }
+
+    /// Puts sections and settings in the order of the English file, with unknown ones last.
+    pub fn sort(schema: &mut Schema, sections: &mut [String]) {
+        let order: std::collections::HashMap<&str, usize> = ids(LOCALES[0].1[1])
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        let position = |id: String| order.get(id.as_str()).copied().unwrap_or(usize::MAX);
+        schema
+            .options
+            .sort_by_key(|o| position(setting_id(&o.path)));
+        sections.sort_by_key(|s| position(format!("section-{s}")));
+    }
+}
+
+fn bundle(name: &str, files: &[&str]) -> FluentBundle<FluentResource> {
+    let mut bundle = FluentBundle::new(vec![name.parse().expect("locale names are valid")]);
+    // egui would draw the invisible direction marks as boxes.
+    bundle.set_use_isolating(false);
+    for file in files {
+        let resource = FluentResource::try_new((*file).to_owned())
+            .unwrap_or_else(|(_, errors)| panic!("{name}: {errors:?}"));
+        bundle
+            .add_resource(resource)
+            .unwrap_or_else(|errors| panic!("{name}: {errors:?}"));
+    }
+    bundle
+}
+
+/// Message ids in the order they appear.
+fn ids(file: &str) -> impl Iterator<Item = &str> {
+    file.lines()
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .filter_map(|line| line.split_once(" ="))
+        .map(|(id, _)| id)
+}
+
+fn setting_id(path: &str) -> String {
+    format!(
+        "setting-{}",
+        path.replace("<name>", "any").replace('.', "-")
+    )
+}
+
+/// Languages the session asks for, best first, following the gettext rules.
+fn wanted(variable: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let set = |name: &str| variable(name).filter(|value| !value.is_empty());
+    let Some(locale) = set("LC_ALL")
+        .or_else(|| set("LC_MESSAGES"))
+        .or_else(|| set("LANG"))
+    else {
+        return Vec::new();
+    };
+    // The C locale means "no translation", whatever LANGUAGE says.
+    if matches!(locale.split('.').next(), Some("C" | "POSIX")) {
+        return Vec::new();
+    }
+    let list = set("LANGUAGE").unwrap_or_default();
+    list.split(':')
+        .chain([locale.as_str()])
+        .filter_map(|name| name.split(['.', '@']).next())
+        .filter(|name| !name.is_empty())
+        .map(|name| name.replace('_', "-"))
+        .collect()
+}
+
+/// An exact match, or else the same language from another region.
+fn choose<'a>(wanted: &[String], available: &[&'a str]) -> &'a str {
+    let language = |name: &str| name.split('-').next().unwrap_or(name).to_lowercase();
+    wanted
+        .iter()
+        .find_map(|want| {
+            available
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(want))
+                .or_else(|| {
+                    available
+                        .iter()
+                        .find(|name| language(name) == language(want))
+                })
+        })
+        .copied()
+        .unwrap_or(available[0])
+}
+
+/// `max_size` becomes `Max size`. Only for names this app has no text for.
+fn humanize(key: &str) -> String {
+    let text: Cow<str> = key.replace('_', " ").into();
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::collections::{BTreeSet, HashSet};
+
+    use super::*;
+
+    /// Every translated text starts with this in the test language.
+    pub const MARK: char = '¤';
+
+    /// A test language that marks everything that went through translation.
+    pub fn marked() -> Text {
+        let mut text = Text::new("en");
+        for bundle in &mut text.bundles {
+            bundle.set_transform(Some(|text| format!("{MARK}{text}").into()));
+        }
+        text
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    #[test]
+    fn language_follows_the_session() {
+        let read = |set: &[(&str, &str)]| {
+            wanted(|name| {
+                set.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| (*v).to_owned())
+            })
+        };
+        assert_eq!(read(&[("LANG", "pt_BR.UTF-8")]), ["pt-BR"]);
+        assert_eq!(
+            read(&[("LANG", "en_US.UTF-8"), ("LC_ALL", "de_DE@euro")]),
+            ["de-DE"]
+        );
+        assert_eq!(
+            read(&[("LANG", "pt_BR.UTF-8"), ("LANGUAGE", "pt:es")]),
+            ["pt", "es", "pt-BR"]
+        );
+        assert!(read(&[("LANG", "C.UTF-8"), ("LANGUAGE", "pt")]).is_empty());
+
+        let available = ["en", "pt-BR", "pt-PT", "de"];
+        assert_eq!(choose(&strings(&["pt-PT"]), &available), "pt-PT");
+        assert_eq!(choose(&strings(&["pt"]), &available), "pt-BR");
+        assert_eq!(choose(&strings(&["de-AT"]), &available), "de");
+        assert_eq!(choose(&strings(&["ja", "de"]), &available), "de");
+        assert_eq!(choose(&strings(&["ja"]), &available), "en");
+    }
+
+    #[test]
+    fn missing_translations_fall_back_to_english() {
+        let mut text = Text::new("en");
+        text.bundles
+            .insert(0, bundle("pt-BR", &["save = Salvar\n"]));
+        assert_eq!(text.get("save"), "Salvar");
+        assert_eq!(text.get("discard"), "Discard");
+    }
+
+    #[test]
+    fn messages_choose_a_plural_form() {
+        let text = Text::new("en");
+        let drifted = |count| text.with("banner-drifted", &[("count", count), ("files", "x")]);
+        assert!(drifted("1").starts_with("A file was"));
+        assert!(drifted("2").starts_with("Files were"));
+    }
+
+    #[test]
+    fn choices_can_be_worded_for_one_setting() {
+        let text = Text::new("en");
+        assert_eq!(text.choice("appearance.title_bar.mode", "off"), "Never");
+        assert_eq!(text.choice("input.focus.follows_mouse", "off"), "Off");
+        assert_eq!(text.choice("some.new_setting", "very_new"), "Very new");
+    }
+
+    #[test]
+    fn unknown_settings_get_a_readable_name() {
+        let (name, description) = Text::new("en").setting("layout.new_thing.max_size");
+        assert_eq!(name, "New thing max size");
+        assert!(description.is_empty());
+    }
+
+    #[test]
+    fn setting_names_are_unique_in_every_language() {
+        for (language, files) in LOCALES {
+            let text = Text::new(language);
+            let mut names = HashSet::new();
+            for id in ids(files[1]).filter(|id| id.starts_with("setting-")) {
+                let name = text.get(id);
+                assert!(
+                    names.insert(name.clone()),
+                    "{language}: {name} is used twice"
+                );
+            }
+        }
+    }
+
+    /// The variables a message uses, for each id and attribute.
+    fn variables(files: &[&str]) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+        let mut found = std::collections::BTreeMap::<_, BTreeSet<_>>::new();
+        for file in files {
+            let mut id = "";
+            for line in file.lines().filter(|line| !line.starts_with('#')) {
+                if let Some(next) = ids(line).next() {
+                    id = next;
+                }
+                if id.is_empty() {
+                    continue;
+                }
+                let names = found.entry(id.to_owned()).or_default();
+                for rest in line.split('$').skip(1) {
+                    let end = rest
+                        .find(|c: char| !c.is_ascii_alphanumeric())
+                        .unwrap_or(rest.len());
+                    names.insert(rest[..end].to_owned());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn translations_match_the_english_ids_and_variables() {
+        let english = variables(&LOCALES[0].1);
+        for (language, files) in &LOCALES[1..] {
+            for (id, names) in variables(files) {
+                let expected = english
+                    .get(&id)
+                    .unwrap_or_else(|| panic!("{language}: {id} does not exist in English"));
+                assert!(
+                    names.is_subset(expected),
+                    "{language}: {id} uses unknown variables"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn code_and_messages_use_the_same_ids() {
+        let source = [
+            include_str!("app.rs"),
+            include_str!("arrange.rs"),
+            include_str!("control.rs"),
+            include_str!("main.rs"),
+            include_str!("sidebar.rs"),
+            include_str!("text.rs"),
+        ]
+        .map(|file| file.split("#[cfg(test)]").next().unwrap())
+        .concat();
+        let quoted: HashSet<&str> = source.split('"').collect();
+        for id in ids(LOCALES[0].1[0]) {
+            assert!(quoted.contains(id), "{id} is never used");
+        }
+        let known: HashSet<&str> = ids(LOCALES[0].1[0]).collect();
+        let compact: String = source.split_whitespace().collect();
+        for call in ["text.get(\"", "text.with(\"", "self.get(\"", "self.with(\""] {
+            for rest in compact.split(call).skip(1) {
+                let id = rest.split('"').next().unwrap();
+                assert!(known.contains(id), "{id} has no text");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn everything_in_the_schema_has_text() {
+        let schema = umbriel_config_core::umbriel::Umbriel::default()
+            .schema()
+            .unwrap();
+        let text = Text::new("en");
+        for section in schema.sections() {
+            for attribute in [None, Some("description")] {
+                let found = text.find(&format!("section-{section}"), attribute, &[]);
+                assert!(found.is_some(), "{section} {attribute:?}");
+            }
+        }
+        for opt in schema.editable().chain(schema.per_monitor()) {
+            let id = setting_id(&opt.path);
+            for attribute in [None, Some("description")] {
+                assert!(
+                    text.find(&id, attribute, &[]).is_some(),
+                    "{id} {attribute:?}"
+                );
+            }
+            if opt.kind == "enum" {
+                for value in &opt.values {
+                    let shared = text.find(&format!("choice-{value}"), None, &[]);
+                    assert!(shared.is_some(), "{id} {value}");
+                }
+            }
+        }
+    }
+}
