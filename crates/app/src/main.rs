@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use umbriel_config_core::store::Store;
+use umbriel_config_core::umbriel::Umbriel;
 
 fn main() -> ExitCode {
     let text = text::Text::from_environment();
@@ -30,7 +31,12 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             sidebar::install_icons(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(store, preview, text)?))
+            Ok(Box::new(app::App::new(
+                Umbriel::default(),
+                store,
+                preview,
+                text,
+            )?))
         }),
     );
     match result {

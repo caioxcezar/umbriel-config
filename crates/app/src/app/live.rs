@@ -1,0 +1,346 @@
+//! Live preview against a real compositor. Each test starts its own Umbriel without a screen and
+//! with an environment of its own, so it cannot reach the session of the person running it.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::time::{Duration, Instant};
+
+use eframe::egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+use super::*;
+
+const CONFIG: &str = "[general]\nxwayland = false\n[layout]\ngap = 3\n\
+                      [animation]\ncurve = \"easeout\"\n[input.mouse]\nscroll_factor = 2.0\n";
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Everything a session may touch, inside one temporary folder.
+struct Place {
+    temp: tempfile::TempDir,
+    environment: Vec<(OsString, OsString)>,
+    umbriel: Umbriel,
+    store: Store,
+}
+
+impl Place {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let at = |name: &str| temp.path().join(name);
+        for folder in ["run", "home", "bin", "config/umbriel"] {
+            fs::create_dir_all(at(folder)).unwrap();
+        }
+        fs::set_permissions(at("run"), fs::Permissions::from_mode(0o700)).unwrap();
+        // At startup Umbriel publishes its variables to the user's systemd and D-Bus. Without a bus
+        // and with nothing in `PATH`, it has neither the address nor the programs to do so.
+        let no_bus = format!("unix:path={}", at("no-bus").display());
+        let environment: Vec<(OsString, OsString)> = [
+            ("PATH", at("bin").into_os_string()),
+            ("HOME", at("home").into()),
+            ("XDG_RUNTIME_DIR", at("run").into()),
+            ("XDG_CONFIG_HOME", at("config").into()),
+            ("XDG_STATE_HOME", at("state").into()),
+            ("XDG_CACHE_HOME", at("cache").into()),
+            ("XDG_DATA_HOME", at("data").into()),
+            ("UMBRIEL_SOCKET", at("run/umbriel-wayland-0.sock").into()),
+            ("DBUS_SESSION_BUS_ADDRESS", no_bus.clone().into()),
+            ("DBUS_SYSTEM_BUS_ADDRESS", no_bus.into()),
+            ("WLR_BACKENDS", "headless".into()),
+            ("WLR_RENDERER_ALLOW_SOFTWARE", "1".into()),
+        ]
+        .map(|(name, value)| (name.into(), value))
+        .to_vec();
+        let binary: PathBuf = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|folder| folder.join("umbriel"))
+            .find(|path| path.is_file())
+            .expect("umbriel is installed");
+        let umbriel = Umbriel::isolated(binary, environment.clone());
+        let store = Store {
+            config_dir: at("config/umbriel"),
+            state_dir: at("state/umbriel-config"),
+        };
+        fs::write(store.root(), CONFIG).unwrap();
+        let sections = umbriel.schema().unwrap().sections();
+        store
+            .take_over(&store.plan(&sections, &umbriel).unwrap())
+            .unwrap();
+        Self {
+            temp,
+            environment,
+            umbriel,
+            store,
+        }
+    }
+
+    /// Runs `umbriel config <args>` and returns what it printed, or its complaint.
+    fn config(&self, args: &[&str]) -> Result<String, String> {
+        let output = self
+            .umbriel
+            .command()
+            .arg("config")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8_lossy(bytes).trim().to_owned();
+        if output.status.success() {
+            Ok(text(&output.stdout))
+        } else {
+            Err(text(&output.stderr))
+        }
+    }
+}
+
+/// A running compositor, stopped when dropped.
+struct Session {
+    place: Place,
+    compositor: Child,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.compositor.kill();
+        let _ = self.compositor.wait();
+    }
+}
+
+impl Session {
+    fn start() -> Self {
+        let place = Place::new();
+        let log = place.temp.path().join("log");
+        let file = fs::File::create(&log).unwrap();
+        let compositor = place
+            .umbriel
+            .command()
+            .stdin(Stdio::null())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .spawn()
+            .unwrap();
+        let mut session = Self { place, compositor };
+        let start = Instant::now();
+        while session.place.config(&["get", "layout.gap"]).is_err() {
+            let ended = session.compositor.try_wait().unwrap();
+            assert!(
+                ended.is_none() && start.elapsed() < PATIENCE,
+                "Umbriel did not start: {}",
+                fs::read_to_string(&log).unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        session
+    }
+
+    fn get(&self, key: &str) -> String {
+        self.place.config(&["get", key]).unwrap()
+    }
+
+    /// Umbriel notices changed files a moment after they were written.
+    fn wait_for(&self, key: &str, expected: &str) {
+        let start = Instant::now();
+        while self.get(key) != expected {
+            assert!(
+                start.elapsed() < PATIENCE,
+                "{key} is {}, not {expected}",
+                self.get(key)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Umbriel only refuses to drop an override when there is none.
+    fn assert_no_override(&self, key: &str) {
+        let error = self
+            .place
+            .config(&["unset", key])
+            .expect_err("an override was left behind");
+        assert!(error.contains("no runtime override"), "{error}");
+    }
+
+    fn open(&self) -> Harness<'static, App> {
+        let (umbriel, store) = (self.place.umbriel.clone(), self.place.store.clone());
+        Harness::builder()
+            .with_size([1000.0, 1400.0])
+            .build_eframe(move |cc| {
+                sidebar::install_icons(&cc.egui_ctx);
+                App::new(umbriel, store, true, Text::new("en-US")).unwrap()
+            })
+    }
+}
+
+fn find(ui: &mut Harness<'static, App>, key: &str) {
+    ui.state_mut().search = key.into();
+    ui.run();
+}
+
+fn type_over(ui: &mut Harness<'static, App>, text: &str) {
+    ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    ui.event(egui::Event::Text(text.into()));
+    ui.run();
+    ui.key_press(egui::Key::Enter);
+    ui.run();
+}
+
+/// Types a new gap into the number box beside the slider.
+fn type_gap(ui: &mut Harness<'static, App>, gap: &str) {
+    find(ui, "layout.gap");
+    ui.get_by_role(Role::SpinButton).click();
+    ui.run();
+    type_over(ui, gap);
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_change_in_the_app_is_read_back_from_umbriel() {
+    let session = Session::start();
+    let mut ui = session.open();
+    assert_eq!(session.get("layout.gap"), "3");
+    type_gap(&mut ui, "17");
+    ui.get_by_label("Unsaved changes");
+    assert_eq!(session.get("layout.gap"), "17");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_save_leaves_no_override() {
+    let session = Session::start();
+    let mut ui = session.open();
+    type_gap(&mut ui, "17");
+    ui.get_by_label("Save").click();
+    ui.run();
+    ui.get_by_label("Saved.");
+    session.assert_no_override("layout.gap");
+    // The value now comes from the file.
+    session.wait_for("layout.gap", "17");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_discard_leaves_no_override() {
+    let session = Session::start();
+    let mut ui = session.open();
+    type_gap(&mut ui, "17");
+    ui.get_by_label("Discard").click();
+    ui.run();
+    assert_eq!(session.get("layout.gap"), "3");
+    session.assert_no_override("layout.gap");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_closing_the_app_leaves_no_override() {
+    let session = Session::start();
+    let mut ui = session.open();
+    type_gap(&mut ui, "17");
+    eframe::App::on_exit(ui.state_mut(), None);
+    assert_eq!(session.get("layout.gap"), "3");
+    session.assert_no_override("layout.gap");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_refused_value_is_undone_with_the_reason() {
+    let session = Session::start();
+    let mut ui = session.open();
+    let before = session.get("animation.curve");
+    find(&mut ui, "animation.curve");
+    ui.get_by_role(Role::ComboBox).click();
+    ui.run();
+    // It is at the end of a menu that scrolls.
+    ui.get_by_label("Custom…").scroll_to_me();
+    ui.run();
+    ui.get_by_label("Custom…").click();
+    ui.run();
+    // The first text field is the search.
+    ui.get_all_by_role(Role::TextInput).last().unwrap().click();
+    ui.run();
+    type_over(&mut ui, "no-such-curve");
+
+    let message = ui.state().message.clone();
+    assert!(message.contains("Umbriel refused"), "{message}");
+    assert!(message.contains("no-such-curve"), "{message}");
+    ui.get_by_label(&message);
+    // The control shows the old value again, and there is nothing to save.
+    let shown = ui.get_by_role(Role::ComboBox).value();
+    assert_eq!(shown.as_deref(), Some("Slow end"));
+    assert!(!ui.state().dirty());
+    assert_eq!(session.get("animation.curve"), before);
+    session.assert_no_override("animation.curve");
+}
+
+/// Without a default there is nothing to preview instead, and with nothing left to save, neither
+/// Save nor Discard could end the preview.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_reset_without_a_default_ends_the_preview() {
+    let session = Session::start();
+    let mut ui = session.open();
+    find(&mut ui, "animation.border.curve");
+    ui.get_by_label("Set").click();
+    ui.run();
+    assert!(session.get("animation.border.curve").contains("easeout"));
+    ui.get_by_label("Reset").click();
+    ui.run();
+    assert!(!ui.state().dirty());
+    session.assert_no_override("animation.border.curve");
+}
+
+/// One scroll direction is previewed as part of a table with both.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_reset_of_one_direction_keeps_the_other() {
+    let session = Session::start();
+    let mut ui = session.open();
+    find(&mut ui, "input.mouse.scroll_factor.vertical");
+    ui.get_by_label("Set").click();
+    ui.run();
+    let factor = || -> serde_json::Value {
+        serde_json::from_str(&session.get("input.mouse.scroll_factor")).unwrap()
+    };
+    assert_eq!(
+        factor(),
+        serde_json::json!({ "horizontal": 2.0, "vertical": 1.0 })
+    );
+    ui.get_by_label("Reset").click();
+    ui.run();
+    assert_eq!(
+        factor(),
+        serde_json::json!({ "horizontal": 2.0, "vertical": null })
+    );
+    ui.get_by_label("Discard").click();
+    ui.run();
+    session.assert_no_override("input.mouse.scroll_factor");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe01_test_cannot_reach_another_session() {
+    // Nothing answers before the test starts a compositor, even inside a running session.
+    let place = Place::new();
+    let error = place.config(&["get", "layout.gap"]).unwrap_err();
+    assert!(error.contains("umbriel socket"), "{error}");
+    assert!(place.umbriel.monitors().is_err());
+
+    let (other, session) = (Session::start(), Session::start());
+    // The compositor got only the listed variables, whose paths are all in its own folder.
+    let given = fs::read(format!("/proc/{}/environ", session.compositor.id())).unwrap();
+    let folder = session.place.temp.path().to_str().unwrap();
+    for variable in String::from_utf8(given).unwrap().split_terminator('\0') {
+        let (name, value) = variable.split_once('=').unwrap();
+        let listed = &session.place.environment;
+        assert!(
+            listed.iter().any(|(n, v)| n == name && v == value),
+            "{variable}"
+        );
+        assert!(!value.contains('/') || value.contains(folder), "{variable}");
+    }
+
+    let mut ui = session.open();
+    type_gap(&mut ui, "17");
+    assert_eq!(session.get("layout.gap"), "17");
+    assert_eq!(other.get("layout.gap"), "3");
+    other.assert_no_override("layout.gap");
+}

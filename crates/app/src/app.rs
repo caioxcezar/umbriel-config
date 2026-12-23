@@ -36,12 +36,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(store: Store, preview: bool, text: Text) -> Result<Self, String> {
-        Self::open(store, preview, text).map_err(|(text, error)| text.error(&error))
+    pub fn new(umbriel: Umbriel, store: Store, preview: bool, text: Text) -> Result<Self, String> {
+        Self::open(umbriel, store, preview, text).map_err(|(text, error)| text.error(&error))
     }
 
-    fn open(store: Store, preview: bool, text: Text) -> Result<Self, (Text, Error)> {
-        let umbriel = Umbriel::default();
+    fn open(
+        umbriel: Umbriel,
+        store: Store,
+        preview: bool,
+        text: Text,
+    ) -> Result<Self, (Text, Error)> {
         let read = || Ok((umbriel.schema()?, store.load()?, store.status()?));
         let (mut schema, loaded, status) = match read() {
             Ok(read) => read,
@@ -111,11 +115,46 @@ impl App {
             }
             self.previewed.insert(path.clone());
         }
+        self.message.clear();
         match new {
             Some(new) => value::set(&mut self.loaded.owned, &path, new),
-            None => value::unset(&mut self.loaded.owned, &path),
+            None => {
+                value::unset(&mut self.loaded.owned, &path);
+                if control::default(opt).is_none() {
+                    self.withdraw_preview(&path);
+                }
+            }
         }
-        self.message.clear();
+    }
+
+    /// After a reset without a known default there is nothing to preview instead. Ends the previews
+    /// of the setting and its parts, and repeats that of a table it was one part of.
+    fn withdraw_preview(&mut self, path: &[String]) {
+        let affected: Vec<_> = self
+            .previewed
+            .iter()
+            .filter(|p| p.starts_with(path) || path.starts_with(p))
+            .cloned()
+            .collect();
+        for path in affected {
+            let result = match value::get(&self.loaded.owned, &path) {
+                // Umbriel merges tables, so the removed part would survive in the old preview.
+                Some(rest) => self
+                    .umbriel
+                    .end_preview(&path)
+                    .and_then(|()| self.umbriel.preview(&path, rest)),
+                None => {
+                    self.previewed.remove(&path);
+                    self.umbriel.end_preview(&path)
+                }
+            };
+            if let Err(error) = result {
+                self.message = self.text.with(
+                    "preview-end-failed",
+                    &[("reason", &self.text.error(&error))],
+                );
+            }
+        }
     }
 
     /// Scroll speed is one number or a table with one per direction. Setting one direction must
@@ -598,6 +637,9 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+mod live;
+
 /// Need Umbriel installed: `cargo test -- --ignored`. They never touch the user's folder, and
 /// preview stays off so they never touch the running compositor.
 #[cfg(test)]
@@ -619,7 +661,7 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(store, false, Text::new("en-US")).unwrap()
+                App::new(Umbriel::default(), store, false, Text::new("en-US")).unwrap()
             })
     }
 
@@ -693,7 +735,7 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(opened, false, marked()).unwrap()
+                App::new(Umbriel::default(), opened, false, marked()).unwrap()
             });
         let check = |ui: &Harness<'static, App>| {
             let schema = &ui.state().schema;

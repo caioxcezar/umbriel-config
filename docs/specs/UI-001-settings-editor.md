@@ -49,7 +49,8 @@ must, first milestone.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
 - **Save** writes the files, then ends previews, which would otherwise hide later file changes.
 - **Discard** and closing the app end previews. A crash leaves them active. UNSPECIFIED (OQ-003)
-- "Reset" removes the value, so the default applies.
+- "Reset" removes the value, so the default applies. The default is previewed where it is known;
+  otherwise the setting's preview ends.
 
 ## 5. Data and external calls
 `umbriel config set` and `umbriel config unset`.

@@ -22,7 +22,8 @@ The full merge gate is `bash scripts/ci/check.sh all`.
 - Never write to the configuration folder without a backup made by `Store::take_over` or an
   unchanged managed state.
 - Tests and manual runs use a temporary folder or a copy, never `~/.config/umbriel`, and never change
-  the running compositor.
+  the running compositor. Live preview is tested in a session of its own, from
+  `crates/app/src/app/live.rs`.
 - Every write is validated by `umbriel config validate` in a staging folder first.
 - Take option names, types, ranges and defaults from the schema. Do not hard-code them.
 - Every control has an accessible name.
