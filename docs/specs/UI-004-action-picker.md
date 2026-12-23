@@ -28,6 +28,8 @@ must, milestone M1.
 | Something that is on or off | Checkbox |
 | Window | Text field for its number |
 
+- The sets of shortcuts that exist are those with a shortcut in them, written `submap[name],` before its
+  keys. `reset` is not one of them. It is offered once, as "Back to the previous set".
 - "Which one" comes first when there are several ways to say what is meant, such as a workspace
   "By name" or "By position".
 
@@ -44,7 +46,8 @@ must, milestone M1.
 - An action or argument the app does not know shows "Written as text" and a field with the unchanged
   text. It is only changed when the user edits it. Empty text is not saved.
 - An action is only rewritten when one of its arguments is changed. Then it gets single spaces, and
-  quotes where they are needed.
+  quotes where they are needed. Picking the action that is already chosen changes nothing, and picking
+  the one in use again drops an unfinished choice.
 - An action of a newer Umbriel is in the list with a name made from Umbriel's, and Umbriel's English
   description.
 - If the list cannot be read, every action is edited as text.

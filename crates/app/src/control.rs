@@ -70,7 +70,13 @@ impl Known {
             items.into_iter().flatten().filter_map(name).collect()
         };
         let binds = config.get("keybinds").and_then(Value::as_table);
-        let submap = |(_, bind): (_, &Value)| Some(bind.get("submap")?.as_str()?.to_owned());
+        // A set exists through the shortcuts in it, written as `submap[name],chord`. The field
+        // `submap` of a shortcut only switches to one.
+        let submap = |(chord, _): (&String, _)| {
+            let (name, _) = chord.strip_prefix("submap[")?.split_once(']')?;
+            // Not a set one can switch to: this name leaves the current one.
+            (!name.is_empty() && name != "reset").then(|| name.to_owned())
+        };
         let pools: Vec<_> = table("effects", "pool")
             .into_iter()
             .filter_map(effect)
@@ -79,12 +85,7 @@ impl Known {
             actions,
             workspaces: list("workspace"),
             scratchpads: list("scratchpad"),
-            submaps: binds
-                .into_iter()
-                .flatten()
-                .filter_map(submap)
-                .filter(|name| !name.is_empty())
-                .collect(),
+            submaps: binds.into_iter().flatten().filter_map(submap).collect(),
             monitors,
             curves: names(table("animation", "beziers"))
                 .chain(names(table("animation", "springs")))

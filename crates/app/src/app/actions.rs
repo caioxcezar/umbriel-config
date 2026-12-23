@@ -253,6 +253,87 @@ fn key01_arrangements_take_turns_in_the_chosen_order() {
     assert_eq!(action(&ui), "workspace-set-layout toggle dwindle master");
 }
 
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn key01_picking_the_same_action_keeps_its_arguments() {
+    for (name, text) in [
+        ("Open the overview", "overview-open  spread"),
+        ("Close a window", "window-close 12"),
+        ("Go to a workspace", "workspace-switch --index 3"),
+    ] {
+        let (_temp, _store, mut ui) = corner(text);
+        pick(&mut ui, name);
+        assert_eq!(action(&ui), text);
+        assert!(!ui.state().dirty());
+        assert!(ui.query_by_label("Cancel").is_none());
+
+        // Also on the way back from a choice that was not used.
+        pick(&mut ui, "Run a program");
+        ui.get_by_label(INCOMPLETE);
+        pick(&mut ui, name);
+        assert_eq!(action(&ui), text);
+        assert!(ui.query_by_label(INCOMPLETE).is_none());
+        menu(&mut ui, 0);
+        click(&mut ui, "Write it as text…");
+        pick(&mut ui, name);
+        assert_eq!(action(&ui), text);
+        assert!(!ui.state().dirty());
+        assert!(ui.query_by_label("Cancel").is_none());
+    }
+    // An unfinished choice stays as it is, too.
+    let (_temp, _store, mut ui) = corner("overview-open");
+    pick(&mut ui, "Go to a workspace");
+    menu(&mut ui, 1);
+    click(&mut ui, "By position");
+    assert_eq!(action(&ui), "workspace-switch --index 1");
+    menu(&mut ui, 1);
+    click(&mut ui, "By name");
+    ui.get_by_label(INCOMPLETE);
+    pick(&mut ui, "Go to a workspace");
+    ui.get_by_label(INCOMPLETE);
+    assert_eq!(action(&ui), "workspace-switch --index 1");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn key01_choosing_the_same_argument_changes_nothing() {
+    let text = "workspace-switch  web";
+    let (_temp, _store, mut ui) = corner_with(text, "[[workspace]]\nname = \"web\"\n");
+    menu(&mut ui, 2);
+    click(&mut ui, "Custom…");
+    menu(&mut ui, 2);
+    click(&mut ui, "web");
+    assert_eq!(action(&ui), text);
+    assert!(!ui.state().dirty());
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn key01_sets_of_shortcuts_that_exist_are_offered() {
+    let binds = r#"
+[keybinds]
+"Mod+R" = "submap resize"
+"Mod+T" = { action = "window-close", submap = "missing" }
+"submap[resize],H" = { action = "window-close", submap = "reset" }
+"submap[resize],Mod+L" = "window-close"
+"submap[my screens],J" = "window-close"
+"submap[reset],K" = "window-close"
+"#;
+    let (_temp, _store, mut ui) = corner_with("submap reset", binds);
+    menu(&mut ui, 1);
+    for name in ["resize", "my screens"] {
+        assert_eq!(ui.query_all_by_label(name).count(), 1, "{name}");
+    }
+    for name in ["reset", "missing"] {
+        assert!(ui.query_by_label(name).is_none(), "{name}");
+    }
+    click(&mut ui, "my screens");
+    assert_eq!(action(&ui), "submap 'my screens'");
+    menu(&mut ui, 1);
+    click(&mut ui, "Back to the previous set");
+    assert_eq!(action(&ui), "submap reset");
+}
+
 /// Umbriel ignores an action without the name as soon as scratchpads are defined.
 #[test]
 #[ignore = "needs the umbriel binary"]

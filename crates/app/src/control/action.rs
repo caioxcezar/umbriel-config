@@ -37,12 +37,28 @@ impl Field<'_> {
         ui.vertical(|ui| {
             // Help wraps here, so that the Reset button beside it stays in the window.
             ui.set_max_width(WIDTH);
-            if let Some(picked) = self.pick(ui, call.as_ref()) {
-                changed = true;
-                call = match picked {
-                    Picked::Action(action) => Some(Call::new(action)),
-                    Picked::Text => None,
-                };
+            let is = |call: &Option<Call>, action: &Action| {
+                call.as_ref().is_some_and(|c| c.action.name == action.name)
+            };
+            match self.pick(ui, call.as_ref()) {
+                // Picking what is already chosen keeps its arguments.
+                Some(Picked::Action(action)) if is(&call, &action) => {}
+                Some(Picked::Action(action)) => {
+                    let used = Call::parse(current, &self.known.actions);
+                    // So does going back to the action in use from a choice that is not used yet.
+                    cancelled = is(&used, &action);
+                    changed = !cancelled;
+                    call = if cancelled {
+                        used
+                    } else {
+                        Some(Call::new(action))
+                    };
+                }
+                Some(Picked::Text) => {
+                    changed = true;
+                    call = None;
+                }
+                None => {}
             }
             if let Some(call) = &mut call {
                 // Once scratchpads are defined, Umbriel ignores an action that names none.
@@ -68,7 +84,7 @@ impl Field<'_> {
                 let cancel = ui.small_button(self.text.get("cancel"));
                 // Pressing it already takes the focus from a text field, which finishes the edit.
                 let pressed = result.is_some() && cancel.is_pointer_button_down_on();
-                cancelled = cancel.clicked() || pressed;
+                cancelled |= cancel.clicked() || pressed;
             }
         });
         if cancelled {
@@ -212,7 +228,7 @@ impl Field<'_> {
                     })
                 }
             };
-            if let Some(new) = new {
+            if let Some(new) = new.filter(|new| *new != call.values[i]) {
                 call.values[i] = new;
                 changed = true;
             }
