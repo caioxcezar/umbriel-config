@@ -38,6 +38,10 @@ impl Schema {
         serde_json::from_str(json)
     }
 
+    pub fn option(&self, path: &str) -> Option<&Opt> {
+        self.options.iter().find(|o| o.path == path)
+    }
+
     /// Settings the app lists: values with one fixed location, and collections the user fills in.
     pub fn editable(&self) -> impl Iterator<Item = &Opt> {
         self.options.iter().filter(|o| {
