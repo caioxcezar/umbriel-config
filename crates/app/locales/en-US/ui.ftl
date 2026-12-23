@@ -70,6 +70,24 @@ keep-undo = Undo
 keep-undone = Undone. Your previous settings are back.
 keep-undo-failed = Could not undo the saved changes. { $reason }
 
+backups-help = The app copies your whole configuration folder before it replaces your files. You can bring back any of these copies.
+backups-none = There are no backups yet. The app makes the first one when it sets up your configuration.
+# All parts are numbers with leading zeros, such as 2026-12-23, 09:05:00.
+backup-date = { $year }-{ $month }-{ $day }, { $hour }:{ $minute }:{ $second }
+backup-restore = Restore…
+# Read aloud instead of "Restore…". $date is a date as above.
+backup-restore-name = Restore the backup from { $date }
+
+restore-title = Restore this backup?
+restore-question = The files from { $date } are put back in { $folder }. The files that are there now are backed up first.
+restore-setup = To change settings in the app again, you then need to set it up again.
+restore-unsaved = Your unsaved changes will be lost.
+restore-confirm = Back up and restore
+restore-done = The backup is restored.
+restore-done-backup = The backup is restored. The files from before are backed up in { $folder }
+restore-unreadable = The backup is restored, but the app cannot read it. { $reason }
+restore-failed = Could not restore the backup. { $reason }
+
 saved = Saved.
 not-saved = Not saved. { $reason }
 setup-done = Done.

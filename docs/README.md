@@ -10,6 +10,7 @@ knows the folder's state and structure.
 | I18N-001 | [Translation](specs/I18N-001-translation.md) |
 | UI-001 | [Generic settings editor](specs/UI-001-settings-editor.md) |
 | UI-002 | [Monitors](specs/UI-002-monitors.md) |
+| UI-015 | [Backups and restoring](specs/UI-015-backups.md) |
 | UI-016 | [App settings](specs/UI-016-app-settings.md) |
 | UI-017 | [About](specs/UI-017-about.md) |
 
@@ -30,7 +31,6 @@ Reserved for specs that are not written yet. The issue that builds one writes it
 | UI-012 | Rules for sandboxed apps |
 | UI-013 | Effects and effect groups |
 | UI-014 | Custom curves and springs |
-| UI-015 | Backups and restoring |
 | REL-001 | Packaging |
 
 - [Open questions](open-questions.md): every `UNSPECIFIED` item

@@ -772,3 +772,7 @@ setting-output-any-screen_effect = Screen effect on this monitor
     .description = Replaces the effect set for all monitors.
 setting-output-any-screen_cast_effect = Sharing effect on this monitor
     .description = Replaces the effect used while you share your screen.
+
+# Pages of this app, below the sections of Umbriel.
+section-app-backups = Backups
+    .description = Go back to earlier files

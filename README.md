@@ -19,7 +19,8 @@ folder to `~/.local/state/umbriel-config/backups/` and replaces your TOML files 
 Your values carry over. Comments stay only in the backup. Optional includes and files outside the
 folder are left alone, because other programs may write them.
 
-To go back, copy a backup's contents over `~/.config/umbriel`.
+To go back, open **Backups** in the app and restore one. If the app does not start, copy a backup's
+contents over `~/.config/umbriel`.
 
 ## Run
 Needs Rust 1.95 or newer and `umbriel` on `PATH`.

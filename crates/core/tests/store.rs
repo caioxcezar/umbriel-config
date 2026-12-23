@@ -422,3 +422,287 @@ fn safe03_undo_refuses_to_overwrite_outside_edits() {
     assert!(matches!(result, Err(Error::Drifted(_))));
     assert_eq!(fs::read_to_string(&edited).unwrap(), "[layout]\ngap = 7\n");
 }
+
+fn take_over(store: &Store) -> std::path::PathBuf {
+    let plan = store.plan(&sections(), &Accept).unwrap();
+    store.take_over(&plan).unwrap().unwrap()
+}
+
+/// Every file in a folder with its contents.
+fn contents(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_owned();
+                found.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn safe04_backups_are_listed_by_date_newest_first() {
+    let (_temp, store) = setup(&[]);
+    assert!(store.backups().unwrap().is_empty());
+    let backups = store.state_dir.join("backups");
+    let newest_first = [
+        "2026-12-23_10-00-00-10",
+        "2026-12-23_10-00-00-2",
+        "2026-12-23_10-00-00",
+        "2026-12-23_09-59-59",
+        "2025-12-31_23-00-00",
+    ];
+    let others = ["mine", "2027-01-01_00-00-00.partial", "2027-13-01_00-00-00"];
+    for name in newest_first.iter().rev().chain(&others) {
+        fs::create_dir_all(backups.join(name)).unwrap();
+    }
+    fs::write(backups.join("2027-01-01_00-00-00"), "a file").unwrap();
+
+    let found = store.backups().unwrap();
+    let names: Vec<_> = found.iter().map(|b| b.path.file_name().unwrap()).collect();
+    assert_eq!(names, newest_first);
+    assert_eq!(found[3].created.to_string(), "2026-12-23T09:59:59");
+}
+
+#[test]
+fn safe04_restore_backs_up_the_current_state_and_can_be_reversed() {
+    let (_temp, store) = setup(SPLIT);
+    let before = contents(&store.config_dir);
+    let original = take_over(&store);
+    let managed = contents(&store.config_dir);
+
+    let replaced = store.restore(&original).unwrap().unwrap();
+    assert_eq!(contents(&store.config_dir), before);
+    assert_eq!(contents(&replaced), managed);
+
+    // Back to the generated files, and to the original ones again.
+    store.restore(&replaced).unwrap();
+    assert_eq!(store.status().unwrap(), Status::Foreign);
+    for (name, text) in &managed {
+        assert_eq!(&fs::read(store.config_dir.join(name)).unwrap(), text);
+    }
+    store.restore(&original).unwrap();
+    assert_eq!(contents(&store.config_dir), before);
+
+    take_over(&store);
+    assert_eq!(store.status().unwrap(), Status::Managed);
+}
+
+#[test]
+fn safe04_restore_brings_back_a_folder_without_a_configuration() {
+    // Setup then starts from the packaged configuration, which tests cannot rely on.
+    let (_temp, store) = setup(&[("notes.txt", "mine")]);
+    let before = contents(&store.config_dir);
+    let backup = store.state_dir.join("backups/2026-12-23_10-00-00");
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("notes.txt"), "mine").unwrap();
+    fs::write(store.root(), "[layout]\ngap = 3\n").unwrap();
+    take_over(&store);
+
+    store.restore(&backup).unwrap();
+    assert_eq!(contents(&store.config_dir), before);
+    assert_eq!(store.status().unwrap(), Status::Missing);
+}
+
+#[test]
+fn safe04_failed_restore_puts_the_current_state_back() {
+    let (_temp, store) = setup(SPLIT);
+    let backup = take_over(&store);
+    // A folder in the place of a file cannot be replaced by it. `config.toml` is written last.
+    let blocked = store.config_dir.join("look.toml");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(store.config_dir.join("glass.glsl"), "changed").unwrap();
+
+    assert!(matches!(store.restore(&backup), Err(Error::Io(..))));
+    assert_eq!(store.status().unwrap(), Status::Managed);
+    let shader = fs::read_to_string(store.config_dir.join("glass.glsl")).unwrap();
+    assert_eq!(shader, "changed");
+
+    fs::remove_dir(&blocked).unwrap();
+    store.restore(&backup).unwrap();
+    assert_eq!(fs::read_to_string(store.root()).unwrap(), SPLIT[0].1);
+}
+
+#[test]
+fn safe04_restore_refuses_what_is_not_a_backup() {
+    let (temp, store) = setup(SPLIT);
+    let gone = store.state_dir.join("backups/2026-12-23_10-00-00");
+    for folder in [temp.path(), gone.as_path()] {
+        assert!(matches!(store.restore(folder), Err(Error::NotABackup(_))));
+    }
+    assert!(store.backups().unwrap().is_empty());
+}
+
+/// Everything in a folder, with links as links, so that nothing added or replaced goes unnoticed.
+fn tree(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, String> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            let what = if kind.is_symlink() {
+                format!("link to {}", fs::read_link(&path).unwrap().display())
+            } else if kind.is_dir() {
+                folders.push(path.clone());
+                "folder".into()
+            } else {
+                format!("file: {}", fs::read_to_string(&path).unwrap())
+            };
+            found.insert(path.strip_prefix(dir).unwrap().to_owned(), what);
+        }
+    }
+    found
+}
+
+const LINKABLE: &[(&str, &str)] = &[
+    ("config.toml", "[layout]\ngap = 3\n"),
+    ("shaders/a.glsl", "old"),
+];
+
+/// Moves a folder of the configuration out of it and links it back.
+fn move_out(temp: &Path, store: &Store, name: &str) -> std::path::PathBuf {
+    let outside = temp.join("dotfiles").join(name);
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    let inside = store.config_dir.join(name);
+    fs::rename(&inside, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &inside).unwrap();
+    outside
+}
+
+#[test]
+fn safe04_restore_replaces_a_linked_folder_without_touching_its_target() {
+    let (temp, store) = setup(LINKABLE);
+    let before = tree(&store.config_dir);
+    let original = take_over(&store);
+    let outside = move_out(temp.path(), &store, "shaders");
+    fs::write(outside.join("a.glsl"), "new").unwrap();
+
+    let replaced = store.restore(&original).unwrap().unwrap();
+    assert_eq!(tree(&store.config_dir), before);
+    assert_eq!(fs::read_to_string(outside.join("a.glsl")).unwrap(), "new");
+
+    // The other way round, the link takes the place of the folder.
+    let last = store.restore(&replaced).unwrap().unwrap();
+    assert_eq!(
+        fs::read_link(store.config_dir.join("shaders")).unwrap(),
+        outside
+    );
+    assert_eq!(fs::read_to_string(outside.join("a.glsl")).unwrap(), "new");
+    assert_eq!(tree(&last), before);
+}
+
+#[test]
+fn safe04_restore_brings_back_the_target_of_a_linked_folder() {
+    let (temp, store) = setup(LINKABLE);
+    let first = move_out(temp.path(), &store, "shaders");
+    let original = take_over(&store);
+    let second = temp.path().join("second");
+    fs::create_dir(&second).unwrap();
+    let link = store.config_dir.join("shaders");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&second, &link).unwrap();
+
+    store.restore(&original).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), first);
+    assert_eq!(fs::read_dir(&second).unwrap().count(), 0);
+}
+
+#[test]
+fn safe04_restore_does_not_delete_through_a_linked_folder() {
+    let (temp, store) = setup(LINKABLE);
+    let before = tree(&store.config_dir);
+    let original = take_over(&store);
+    let outside = move_out(temp.path(), &store, "sections");
+    let generated = tree(&outside);
+
+    store.restore(&original).unwrap();
+    assert_eq!(tree(&store.config_dir), before);
+    assert_eq!(tree(&outside), generated);
+}
+
+#[test]
+fn safe04_failed_restore_leaves_nothing_behind() {
+    let (temp, store) = setup(&[
+        (
+            "config.toml",
+            "[include.optional]\nfiles = [\"extra.toml\"]\n",
+        ),
+        ("extra.toml", "[input]\nprobe = 1\n"),
+        ("gone/deep/note.txt", "mine"),
+        ("links/a", "old"),
+        ("shaders/a.glsl", "old"),
+        ("zz/x", "file"),
+    ]);
+    let elsewhere = temp.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let was_link = store.config_dir.join("was_link");
+    std::os::unix::fs::symlink(&elsewhere, &was_link).unwrap();
+    let backup = take_over(&store);
+
+    fs::remove_file(store.config_dir.join("extra.toml")).unwrap();
+    fs::remove_dir_all(store.config_dir.join("gone")).unwrap();
+    let outside = move_out(temp.path(), &store, "shaders");
+    fs::write(outside.join("a.glsl"), "new").unwrap();
+    // A link to a file, which a backup holds by content.
+    let linked = store.config_dir.join("links/a");
+    fs::remove_file(&linked).unwrap();
+    std::os::unix::fs::symlink("../shaders/a.glsl", &linked).unwrap();
+    fs::remove_file(&was_link).unwrap();
+    fs::create_dir(&was_link).unwrap();
+    fs::write(was_link.join("mine"), "real").unwrap();
+    // Copied after everything above, and a file cannot replace a folder.
+    let blocked = store.config_dir.join("zz/x");
+    fs::remove_file(&blocked).unwrap();
+    fs::create_dir(&blocked).unwrap();
+    let before = tree(&store.config_dir);
+    let effective = store.load().unwrap().effective;
+
+    assert!(matches!(store.restore(&backup), Err(Error::Io(..))));
+    assert_eq!(tree(&store.config_dir), before);
+    assert_eq!(fs::read_to_string(outside.join("a.glsl")).unwrap(), "new");
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    assert_eq!(store.status().unwrap(), Status::Managed);
+    assert_eq!(store.load().unwrap().effective, effective);
+
+    fs::remove_dir(&blocked).unwrap();
+    store.restore(&backup).unwrap();
+    assert_eq!(tree(&store.config_dir), tree(&backup));
+}
+
+#[test]
+fn safe04_restore_that_fails_at_the_very_end_is_reversed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, store) = setup(SPLIT);
+    let backup = take_over(&store);
+    let before = tree(&store.config_dir);
+    // The record of generated files cannot be removed. That is the last step.
+    let allow = |mode| fs::set_permissions(&store.state_dir, fs::Permissions::from_mode(mode));
+    allow(0o555).unwrap();
+    let result = store.restore(&backup);
+    allow(0o755).unwrap();
+
+    assert!(matches!(result, Err(Error::Io(..))));
+    assert_eq!(tree(&store.config_dir), before);
+    assert_eq!(store.status().unwrap(), Status::Managed);
+}
+
+#[test]
+fn safe04_failed_restore_does_not_leave_a_new_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, store) = setup(SPLIT);
+    let backup = take_over(&store);
+    fs::remove_dir_all(&store.config_dir).unwrap();
+    let unreadable = backup.join("look.toml");
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+    assert!(matches!(store.restore(&backup), Err(Error::Io(..))));
+    assert!(!store.config_dir.exists());
+}

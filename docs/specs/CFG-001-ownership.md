@@ -43,9 +43,18 @@ even if it does not respond.
 
 **Drift.** Saving is refused. Setting up again makes a new backup and reads the edited files.
 
-**Restore.** Back up the current state, put the chosen backup back and remove generated files. The state
-becomes Foreign. All backups are kept, unless the user
-chose a number to keep (UI-016).
+**Restore.** Back up the current state, put the chosen backup back and remove generated files that are
+not part of it. Files the app did not generate stay, except a `config.toml` that the backup does not
+have. The state becomes Foreign, or Missing if the backup has no `config.toml`. All backups are kept,
+unless the user chose a number to keep (UI-016). The window for this is UI-015.
+
+A backup holds linked files by content, but linked folders only as links. Restoring therefore never
+writes or deletes through a linked folder. It replaces the link itself, by the folder or link in the
+backup. A real folder is also replaced if the backup has a link there. If `sections` is a link to
+generated files and not part of the backup, only the link is removed.
+
+If restoring fails, everything it added, replaced or removed is undone, so the folder is exactly as it
+was before. A file in the backup does not replace a folder with the same name; restoring then fails.
 
 The default location is always used. UNSPECIFIED (OQ-004)
 
@@ -59,7 +68,8 @@ The default location is always used. UNSPECIFIED (OQ-004)
 - [ ] A save with an error or a new warning changes nothing.
 - [ ] A save never overwrites an edit made outside the app.
 - [ ] Undoing a save brings back the files from before it, and never overwrites an outside edit.
-- [ ] Restoring brings back every original file.
+- [ ] Restoring brings back every original file and linked folder, and changes nothing outside the folder.
+- [ ] A failed restore leaves the folder exactly as it was.
 
 ## 7. Dependencies
 None.

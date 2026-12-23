@@ -5,6 +5,9 @@ use egui_phosphor::regular as icon;
 
 use crate::text::Text;
 
+/// The page of backups. Not one of Umbriel's sections, whose names have no dash.
+pub const BACKUPS: &str = "app-backups";
+
 const FONT: &str = "phosphor";
 const ICON_SIZE: f32 = 22.0;
 const PADDING: f32 = 8.0;
@@ -42,6 +45,7 @@ fn icon(section: &str) -> Option<&'static str> {
         "environment" => icon::TERMINAL,
         "security_context_rule" => icon::SHIELD_CHECK,
         "drm" => icon::GRAPHICS_CARD,
+        BACKUPS => icon::CLOCK_COUNTER_CLOCKWISE,
         _ => return None,
     })
 }
@@ -128,7 +132,7 @@ mod tests {
             .schema()
             .unwrap();
         let mut seen = HashSet::new();
-        for section in schema.sections() {
+        for section in schema.sections().into_iter().chain([super::BACKUPS.into()]) {
             let icon = super::icon(&section).unwrap_or_else(|| panic!("{section} has no icon"));
             assert!(seen.insert(icon), "{section} shares its icon");
         }
