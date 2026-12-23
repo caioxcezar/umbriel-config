@@ -14,7 +14,7 @@ must, first milestone.
   newer Umbriel gets a neutral icon.
 - Right: one row per setting. Name in bold, short description below it, then the config path in small
   weak type. The control sits beside them, with "Reset" when the app sets a value.
-- Names, descriptions and order come from `crates/app/locales/en/settings.ftl` (I18N-001). The config path is never the main
+- Names, descriptions and order come from `crates/app/locales/en-US/settings.ftl` (I18N-001). The config path is never the main
   way to identify a setting, in rows or messages.
 - A setting without text there, from a newer Umbriel, gets a name made from its path and comes last.
 - Menu choices are shown as words: `on_overflow` is "On overflow".

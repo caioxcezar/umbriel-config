@@ -1,8 +1,8 @@
 # I18N-001: Translation
 
 ## 1. Purpose
-Every text people see can be translated without changing code. Only English exists until the interface
-is finished.
+Every text people see can be translated without changing code. The app is written in US English (`en-US`).
+Brazilian Portuguese (`pt-BR`) is the first translation, once the interface is finished.
 
 ## 2. Priority
 must, first milestone. Translations themselves come after the interface is finished.
@@ -17,7 +17,7 @@ must, first milestone. Translations themselves come after the interface is finis
 The files use [Fluent](https://projectfluent.org/fluent/guide/). The order of the English
 `settings.ftl` is the order on screen.
 
-**Adding a language:** copy `en` to a folder such as `pt-BR`, translate it, and add
+**Adding a language:** copy `en-US` to a folder such as `pt-BR`, translate it, and add
 `locale!("pt-BR")` to `LOCALES` in `crates/app/src/text.rs`.
 
 ## 4. Behavior

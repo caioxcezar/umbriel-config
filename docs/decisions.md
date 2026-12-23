@@ -15,3 +15,6 @@
 | 2026-12-23 | Monitor changes have no live preview | A wrong mode could leave the user without a picture before saving |
 | 2026-12-23 | The menu shows an icon, a name and a short description per section | Owner's decision |
 | 2026-12-23 | Phosphor icons through `egui-phosphor` | Works with egui 0.38, one consistent style, free license |
+| 2026-12-23 | Saved monitor changes are undone unless the user keeps them within 15 seconds | Owner's decision. It is the way back from a black screen |
+| 2026-12-23 | Apache License 2.0 | Owner's decision. All dependencies are compatible with it |
+| 2026-12-23 | Write the app in `en-US`; translate it to `pt-BR` first | Owner's decision |

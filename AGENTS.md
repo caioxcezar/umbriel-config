@@ -28,7 +28,7 @@ The full merge gate is `bash scripts/ci/check.sh all`.
 - Every control has an accessible name.
 - Show people plain names, never only a config path. New settings need a name and a one-sentence
   description without jargon.
-- Never write user-visible text in code. Put it in `crates/app/locales/en/*.ftl` and read it through
+- Never write user-visible text in code. Put it in `crates/app/locales/en-US/*.ftl` and read it through
   `Text`. Do not build sentences from pieces: use one message with variables, and plural forms for
   counts.
 - `crates/core` returns typed errors and no sentences. The app words them in `Text::error`.
