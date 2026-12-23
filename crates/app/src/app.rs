@@ -765,6 +765,13 @@ fn initial(field: &Field) -> Value {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.keybinds.is_recording() {
+            return;
+        }
+        forward_clipboard_shortcuts(ctx, raw_input);
+    }
+
     /// Unlike `ui`, this also runs while the window is hidden. The question then waits until the
     /// window is shown again.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -850,6 +857,9 @@ impl eframe::App for App {
             self.section = section;
             self.search.clear();
         }
+        if self.section != "keybinds" {
+            self.keybinds.reset();
+        }
         self.confirm(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
         self.ask_to_keep(&ui.ctx().clone());
@@ -859,6 +869,39 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.finish_trial(Answer::Undo);
         self.end_previews();
+    }
+}
+
+/// Restores platform clipboard shortcuts when `NativeOptions::clipboard_shortcuts` is off so text
+/// fields keep Cut/Copy/Paste while the shortcut recorder receives raw `Ctrl+C/X/V` keys.
+fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    let mut requested_paste = false;
+    raw_input.events.retain_mut(|event| {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = *event
+        else {
+            return true;
+        };
+        if key == egui::Key::Cut || (modifiers.command_only() && key == egui::Key::X) {
+            *event = egui::Event::Cut;
+            true
+        } else if key == egui::Key::Copy || (modifiers.command_only() && key == egui::Key::C) {
+            *event = egui::Event::Copy;
+            true
+        } else if key == egui::Key::Paste || (modifiers.command_only() && key == egui::Key::V) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            requested_paste = true;
+            false
+        } else {
+            true
+        }
+    });
+    if requested_paste {
+        ctx.request_repaint();
     }
 }
 

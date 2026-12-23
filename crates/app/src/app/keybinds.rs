@@ -28,6 +28,10 @@ impl State {
         self.recording = None;
         self.pending_chords.clear();
     }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
 }
 
 struct NewShortcut {
@@ -109,10 +113,11 @@ impl App {
             .unwrap_or_default();
         let mut all_chords: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
         all_chords.extend(external_chords);
-        let existing_conflicts = keybinds::all_conflicts(&all_chords);
+        let mod_key = keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);
+        let existing_conflicts = keybinds::all_conflicts(&all_chords, mod_key);
 
         if editable && self.keybinds.adding.is_some() {
-            self.new_shortcut_form(ui, opt, known, &defaults, &all_chords);
+            self.new_shortcut_form(ui, opt, known, &defaults, &all_chords, mod_key);
             ui.separator();
         }
 
@@ -154,6 +159,7 @@ impl App {
                 &value,
                 &all_chords,
                 &existing_conflicts,
+                mod_key,
             );
             ui.separator();
         }
@@ -166,6 +172,7 @@ impl App {
         known: &Known,
         defaults: &Defaults,
         all_chords: &[String],
+        mod_key: Modifier,
     ) {
         let mut commit = None;
         let mut cancel = false;
@@ -247,7 +254,12 @@ impl App {
             }
 
             let conflict = (!full_chord.trim().is_empty()).then(|| {
-                keybinds::conflicts_with(&full_chord, all_chords.iter().map(String::as_str), None)
+                keybinds::conflicts_with(
+                    &full_chord,
+                    all_chords.iter().map(String::as_str),
+                    None,
+                    mod_key,
+                )
             });
             if let Some(Some(other)) = conflict {
                 ui.colored_label(
@@ -328,6 +340,7 @@ impl App {
         value: &Value,
         all_chords: &[String],
         existing_conflicts: &BTreeMap<String, Vec<String>>,
+        mod_key: Modifier,
     ) {
         let mut bind = Bind::from_value(value, defaults);
         let original_bind = bind.clone();
@@ -366,6 +379,7 @@ impl App {
                             &candidate,
                             all_chords.iter().map(String::as_str),
                             Some(chord),
+                            mod_key,
                         )
                         .is_some()
                     {
@@ -463,6 +477,7 @@ impl App {
                     &candidate,
                     all_chords.iter().map(String::as_str),
                     Some(chord),
+                    mod_key,
                 )
                 .is_some()
                 {
@@ -487,6 +502,7 @@ impl App {
                         &pending,
                         all_chords.iter().map(String::as_str),
                         Some(chord),
+                        mod_key,
                     ) {
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
@@ -544,6 +560,7 @@ impl App {
                                 &candidate,
                                 all_chords.iter().map(String::as_str),
                                 Some(chord),
+                                mod_key,
                             )
                             .is_some()
                             {
@@ -686,7 +703,7 @@ impl App {
         }
 
         if let Some(new_chord) = new_full_chord
-            && keybinds::rename(&mut self.loaded.owned, chord, &new_chord)
+            && keybinds::rename(&mut self.loaded.owned, chord, &new_chord, mod_key)
             && self.keybinds.expanded.remove(chord)
         {
             self.keybinds.expanded.insert(new_chord);
@@ -1534,32 +1551,145 @@ mod tests {
 
     #[test]
     #[ignore = "needs the umbriel binary"]
+    fn key02_mod_key_and_keysym_alias_conflicts_are_pointed_out() {
+        // 1. Default mod_key (Super): recording Super+Q when Mod+Q exists points out the conflict.
+        let (_temp, _store, mut ui) = open_keybinds(
+            "[keybinds]\n\"Mod+Q\" = \"window-close\"\n\"Mod+F\" = \"window-toggle-fullscreen\"\n\"Mod+Prior\" = \"workspace-previous\"\n",
+        );
+
+        ui.get_by_label("Record shortcut for Mod+F").click();
+        ui.run();
+        ui.get_by_label("Super").click();
+        ui.run();
+        ui.key_press(egui::Key::Q);
+        ui.run();
+        ui.get_by_label("Already used by Mod+Q.");
+        assert!(binds(&ui).get("Super+Q").is_none());
+        assert_eq!(
+            binds(&ui).get("Mod+F"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+        ui.get_by_label("Cancel").click();
+        ui.run();
+
+        // 2. XKB keysym alias: Mod+Page_Up conflicts with Mod+Prior.
+        ui.get_by_label("Add shortcut").click();
+        ui.run();
+        let inputs: Vec<_> = ui
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("Shortcut"))
+            .collect();
+        inputs[0].click();
+        drop(inputs);
+        ui.run();
+        ui.event(egui::Event::Text("Mod+Page_Up".into()));
+        ui.run();
+        ui.get_by_label("Already used by Mod+Prior.");
+        ui.get_by_label("Cancel").click();
+        ui.run();
+
+        // 3. Changed general.mod_key = "Alt": Mod+Q conflicts with Alt+Q, not Super+Q.
+        let (_temp2, _store2, mut ui2) = open_keybinds(
+            "[general]\nmod_key = \"Alt\"\n\n[keybinds]\n\"Mod+Q\" = \"window-close\"\n\"Mod+F\" = \"window-toggle-fullscreen\"\n",
+        );
+
+        ui2.get_by_label("Record shortcut for Mod+F").click();
+        ui2.run();
+        ui2.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Q);
+        ui2.run();
+        ui2.get_by_label("Already used by Mod+Q.");
+        assert!(binds(&ui2).get("Alt+Q").is_none());
+        assert_eq!(
+            binds(&ui2).get("Mod+F"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+
+        // Super+Q is distinct when mod_key = "Alt".
+        ui2.get_by_label("Record shortcut for Mod+F").click();
+        ui2.run();
+        ui2.get_by_label("Super").click();
+        ui2.run();
+        ui2.key_press(egui::Key::Q);
+        ui2.run();
+        assert_eq!(
+            binds(&ui2).get("Super+Q"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
     fn key02_clipboard_shortcuts_ctrl_c_x_v_can_be_recorded() {
+        use eframe::App as _;
+
         let (_temp, _store, mut ui) = open_keybinds(
             "[keybinds]\n\"Mod+A\" = \"window-close\"\n\"Mod+B\" = \"window-focus-left\"\n\"Mod+D\" = \"window-focus-right\"\n",
         );
 
-        // Ctrl+C arrives as Event::Copy from egui-winit.
+        let key_event = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        };
+
+        // Outside recording, raw_input_hook translates Ctrl+C/X/V for text fields.
+        let ctx = ui.ctx.clone();
+        let mut raw = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::C),
+                key_event(egui::Key::X),
+                key_event(egui::Key::V),
+            ],
+            ..Default::default()
+        };
+        ui.state_mut().raw_input_hook(&ctx, &mut raw);
+        assert_eq!(raw.events, vec![egui::Event::Copy, egui::Event::Cut]);
+
+        // While recording, raw_input_hook leaves Ctrl+C/X/V as raw Key events so Ctrl+V is
+        // recorded even when the clipboard is empty.
         ui.get_by_label("Record shortcut for Mod+A").click();
         ui.run();
-        ui.event(egui::Event::Copy);
+        let mut raw = egui::RawInput {
+            events: vec![key_event(egui::Key::C)],
+            ..Default::default()
+        };
+        ui.state_mut().raw_input_hook(&ctx, &mut raw);
+        assert_eq!(raw.events, vec![key_event(egui::Key::C)]);
+        for event in raw.events {
+            ui.event(event);
+        }
         ui.run();
         assert_eq!(binds(&ui).get("Ctrl+C"), Some(&Value::from("window-close")));
 
-        // Ctrl+X arrives as Event::Cut.
         ui.get_by_label("Record shortcut for Mod+B").click();
         ui.run();
-        ui.event(egui::Event::Cut);
+        let mut raw = egui::RawInput {
+            events: vec![key_event(egui::Key::X)],
+            ..Default::default()
+        };
+        ui.state_mut().raw_input_hook(&ctx, &mut raw);
+        for event in raw.events {
+            ui.event(event);
+        }
         ui.run();
         assert_eq!(
             binds(&ui).get("Ctrl+X"),
             Some(&Value::from("window-focus-left"))
         );
 
-        // Ctrl+V arrives as Event::Paste.
         ui.get_by_label("Record shortcut for Mod+D").click();
         ui.run();
-        ui.event(egui::Event::Paste("clipboard".into()));
+        let mut raw = egui::RawInput {
+            events: vec![key_event(egui::Key::V)],
+            ..Default::default()
+        };
+        ui.state_mut().raw_input_hook(&ctx, &mut raw);
+        assert_eq!(raw.events, vec![key_event(egui::Key::V)]);
+        for event in raw.events {
+            ui.event(event);
+        }
         ui.run();
         assert_eq!(
             binds(&ui).get("Ctrl+V"),

@@ -310,8 +310,26 @@ pub fn format_chord(modifiers: &[Modifier], key: &str) -> String {
     parts.join("+")
 }
 
-/// Canonicalizes a chord for conflict comparison. Returns `None` if the chord is malformed.
-pub fn canonical(chord: &str) -> Option<Canonical> {
+/// Resolves `general.mod_key` from the current `owned`, on-disk `saved`, and merged `effective`
+/// tables, defaulting to `Super` when unset.
+pub fn mod_key(owned: &Table, saved: &Table, effective: &Table) -> Modifier {
+    fn get(table: &Table) -> Option<&Value> {
+        table
+            .get("general")
+            .and_then(Value::as_table)
+            .and_then(|general| general.get("mod_key"))
+    }
+    let raw = get(owned)
+        .or_else(|| get(saved).is_none().then(|| get(effective)).flatten())
+        .and_then(Value::as_str);
+    raw.and_then(Modifier::parse)
+        .filter(|m| *m != Modifier::Mod)
+        .unwrap_or(Modifier::Super)
+}
+
+/// Canonicalizes a chord for conflict comparison, resolving `Mod` through `mod_key`.
+/// Returns `None` if the chord is malformed.
+pub fn canonical(chord: &str, mod_key: Modifier) -> Option<Canonical> {
     let chord = chord.trim();
     if chord.is_empty() {
         return None;
@@ -325,25 +343,71 @@ pub fn canonical(chord: &str) -> Option<Canonical> {
         return None;
     }
     let (last, rest) = tokens.split_last()?;
+    let resolved_mod = match mod_key {
+        Modifier::Mod => Modifier::Super,
+        other => other,
+    };
+    let resolve = |m: Modifier| if m == Modifier::Mod { resolved_mod } else { m };
     let mut modifiers = BTreeSet::new();
     for token in rest {
-        modifiers.insert(Modifier::parse(token)?);
+        modifiers.insert(resolve(Modifier::parse(token)?));
     }
     let key = Modifier::parse(last)
-        .map(|m| m.canonical_key().to_owned())
+        .map(|m| resolve(m).canonical_key().to_owned())
         .unwrap_or_else(|| {
             let lower = last.to_ascii_lowercase();
-            if modifiers.contains(&Modifier::Shift) {
-                unshifted_keysym(&lower).unwrap_or(&lower).to_owned()
+            let base = if modifiers.contains(&Modifier::Shift) {
+                unshifted_keysym(&lower).unwrap_or(&lower)
             } else {
-                lower
-            }
+                &lower
+            };
+            canonical_keysym(base).to_owned()
         });
     Some(Canonical {
         submap: submap.map(str::to_owned),
         modifiers,
         key,
     })
+}
+
+/// Maps XKB keysym aliases that share the same keysym value to one canonical name.
+fn canonical_keysym(lower: &str) -> &str {
+    match lower {
+        "prior" | "sunpageup" => "page_up",
+        "next" | "sunpagedown" => "page_down",
+        "kp_prior" => "kp_page_up",
+        "kp_next" => "kp_page_down",
+        "quoteleft" => "grave",
+        "quoteright" => "apostrophe",
+        "sunprint_screen" => "print",
+        "henkan" => "henkan_mode",
+        "l1" => "f11",
+        "l2" => "f12",
+        "l3" => "f13",
+        "l4" => "f14",
+        "l5" => "f15",
+        "l6" => "f16",
+        "l7" => "f17",
+        "l8" => "f18",
+        "l9" => "f19",
+        "l10" => "f20",
+        "r1" => "f21",
+        "r2" => "f22",
+        "r3" => "f23",
+        "r4" => "f24",
+        "r5" => "f25",
+        "r6" => "f26",
+        "r7" => "f27",
+        "r8" => "f28",
+        "r9" => "f29",
+        "r10" => "f30",
+        "r11" => "f31",
+        "r12" => "f32",
+        "r13" => "f33",
+        "r14" => "f34",
+        "r15" => "f35",
+        other => other,
+    }
 }
 
 /// Maps US-layout shifted XKB keysym names to their unshifted base keysym, matching Umbriel's
@@ -381,9 +445,10 @@ pub fn conflicts_with<'a>(
     chord: &str,
     existing: impl IntoIterator<Item = &'a str>,
     exclude: Option<&str>,
+    mod_key: Modifier,
 ) -> Option<&'a str> {
     let trimmed = chord.trim();
-    let target = canonical(trimmed);
+    let target = canonical(trimmed, mod_key);
     existing.into_iter().find(|&other| {
         if exclude == Some(other) {
             return false;
@@ -391,15 +456,15 @@ pub fn conflicts_with<'a>(
         if other.trim() == trimmed {
             return true;
         }
-        target.is_some() && target == canonical(other)
+        target.is_some() && target == canonical(other, mod_key)
     })
 }
 
 /// Finds all chords in `chords` that conflict with at least one other chord in `chords`.
-pub fn all_conflicts(chords: &[String]) -> BTreeMap<String, Vec<String>> {
+pub fn all_conflicts(chords: &[String], mod_key: Modifier) -> BTreeMap<String, Vec<String>> {
     let mut by_canonical: BTreeMap<Canonical, Vec<String>> = BTreeMap::new();
     for chord in chords {
-        if let Some(canon) = canonical(chord) {
+        if let Some(canon) = canonical(chord, mod_key) {
             by_canonical.entry(canon).or_default().push(chord.clone());
         }
     }
@@ -439,7 +504,7 @@ pub fn remove(owned: &mut Table, chord: &str) {
 
 /// Renames `old` to `new` in `owned["keybinds"]`. Returns `false` without changing anything if
 /// `new` is empty or conflicts with another existing shortcut.
-pub fn rename(owned: &mut Table, old: &str, new: &str) -> bool {
+pub fn rename(owned: &mut Table, old: &str, new: &str, mod_key: Modifier) -> bool {
     let new = new.trim();
     if new.is_empty() || old == new {
         return false;
@@ -450,7 +515,7 @@ pub fn rename(owned: &mut Table, old: &str, new: &str) -> bool {
     if !table.contains_key(old) {
         return false;
     }
-    if conflicts_with(new, table.keys().map(String::as_str), Some(old)).is_some() {
+    if conflicts_with(new, table.keys().map(String::as_str), Some(old), mod_key).is_some() {
         return false;
     }
     let table = ensure_table(owned);
@@ -468,52 +533,139 @@ mod tests {
 
     #[test]
     fn key02_canonical_detects_modifier_order_aliases_and_case() {
-        assert_eq!(canonical("Mod+Shift+Return"), canonical("Shift+Mod+Return"));
-        assert_eq!(canonical("Mod+a"), canonical("Mod+A"));
-        assert_eq!(canonical("Ctrl+B"), canonical("Control+b"));
-        assert_eq!(canonical("Super+A"), canonical("Logo+a"));
-        assert_eq!(canonical("Super+A"), canonical("Win+a"));
-        assert_eq!(canonical("Mod+MouseLeft"), canonical("Mod+mouseleft"));
-        assert_eq!(canonical("Mod+WheelUp"), canonical("Mod+wheelup"));
-        assert_eq!(canonical("Super"), canonical("Logo"));
-        assert_eq!(canonical("Super"), canonical("Win"));
+        let m = Modifier::Super;
+        assert_eq!(
+            canonical("Mod+Shift+Return", m),
+            canonical("Shift+Mod+Return", m)
+        );
+        assert_eq!(canonical("Mod+a", m), canonical("Mod+A", m));
+        assert_eq!(canonical("Ctrl+B", m), canonical("Control+b", m));
+        assert_eq!(canonical("Super+A", m), canonical("Logo+a", m));
+        assert_eq!(canonical("Super+A", m), canonical("Win+a", m));
+        assert_eq!(canonical("Mod+MouseLeft", m), canonical("Mod+mouseleft", m));
+        assert_eq!(canonical("Mod+WheelUp", m), canonical("Mod+wheelup", m));
+        assert_eq!(canonical("Super", m), canonical("Logo", m));
+        assert_eq!(canonical("Super", m), canonical("Win", m));
+    }
+
+    #[test]
+    fn key02_canonical_resolves_mod_key_and_keysym_aliases() {
+        // Default Mod = Super.
+        assert_eq!(
+            canonical("Mod+Q", Modifier::Super),
+            canonical("Super+Q", Modifier::Super)
+        );
+        assert_eq!(
+            canonical("Mod+Super+Q", Modifier::Super),
+            canonical("Mod+Q", Modifier::Super)
+        );
+        assert_eq!(
+            canonical("Mod", Modifier::Super),
+            canonical("Super", Modifier::Super)
+        );
+        assert_ne!(
+            canonical("Mod+Q", Modifier::Super),
+            canonical("Alt+Q", Modifier::Super)
+        );
+
+        // Changed general.mod_key = "Alt".
+        assert_eq!(
+            canonical("Mod+Q", Modifier::Alt),
+            canonical("Alt+Q", Modifier::Alt)
+        );
+        assert_eq!(
+            canonical("Mod", Modifier::Alt),
+            canonical("Alt", Modifier::Alt)
+        );
+        assert_ne!(
+            canonical("Mod+Q", Modifier::Alt),
+            canonical("Super+Q", Modifier::Alt)
+        );
+
+        // XKB keysym aliases.
+        assert_eq!(
+            canonical("Mod+Prior", Modifier::Super),
+            canonical("Mod+Page_Up", Modifier::Super)
+        );
+        assert_eq!(
+            canonical("Mod+Next", Modifier::Super),
+            canonical("Mod+Page_Down", Modifier::Super)
+        );
+        assert_eq!(
+            canonical("Mod+KP_Prior", Modifier::Super),
+            canonical("Mod+KP_Page_Up", Modifier::Super)
+        );
+        assert_eq!(
+            canonical("Mod+QuoteLeft", Modifier::Super),
+            canonical("Mod+Grave", Modifier::Super)
+        );
+        assert_eq!(
+            canonical("Mod+L1", Modifier::Super),
+            canonical("Mod+F11", Modifier::Super)
+        );
+
+        // mod_key resolution across owned, saved, and effective tables.
+        let empty = Table::new();
+        assert_eq!(mod_key(&empty, &empty, &empty), Modifier::Super);
+
+        let mut alt_table = Table::new();
+        let mut general = Table::new();
+        general.insert("mod_key".into(), Value::String("Alt".into()));
+        alt_table.insert("general".into(), Value::Table(general));
+
+        assert_eq!(mod_key(&alt_table, &empty, &empty), Modifier::Alt);
+        // External include (present in effective, absent in saved and owned).
+        assert_eq!(mod_key(&empty, &empty, &alt_table), Modifier::Alt);
+        // Reset in owned (present in saved and effective, removed from owned) falls back to Super.
+        assert_eq!(mod_key(&empty, &alt_table, &alt_table), Modifier::Super);
     }
 
     #[test]
     fn key02_canonical_matches_shifted_symbols_with_unshifted_keys() {
-        assert_eq!(canonical("Mod+Shift+1"), canonical("Mod+Shift+Exclam"));
+        let m = Modifier::Super;
         assert_eq!(
-            canonical("Mod+Shift+Slash"),
-            canonical("Mod+Shift+Question")
+            canonical("Mod+Shift+1", m),
+            canonical("Mod+Shift+Exclam", m)
         );
         assert_eq!(
-            canonical("Mod+Shift+Semicolon"),
-            canonical("Mod+Shift+Colon")
-        );
-        assert_eq!(canonical("Mod+Shift+Equal"), canonical("Mod+Shift+Plus"));
-        assert_eq!(canonical("Mod+Shift+Backslash"), canonical("Mod+Shift+Bar"));
-        assert_eq!(
-            canonical("Mod+Shift+BracketLeft"),
-            canonical("Mod+Shift+BraceLeft")
+            canonical("Mod+Shift+Slash", m),
+            canonical("Mod+Shift+Question", m)
         );
         assert_eq!(
-            canonical("Mod+Shift+BracketRight"),
-            canonical("Mod+Shift+BraceRight")
+            canonical("Mod+Shift+Semicolon", m),
+            canonical("Mod+Shift+Colon", m)
+        );
+        assert_eq!(
+            canonical("Mod+Shift+Equal", m),
+            canonical("Mod+Shift+Plus", m)
+        );
+        assert_eq!(
+            canonical("Mod+Shift+Backslash", m),
+            canonical("Mod+Shift+Bar", m)
+        );
+        assert_eq!(
+            canonical("Mod+Shift+BracketLeft", m),
+            canonical("Mod+Shift+BraceLeft", m)
+        );
+        assert_eq!(
+            canonical("Mod+Shift+BracketRight", m),
+            canonical("Mod+Shift+BraceRight", m)
         );
         // Without Shift, symbols stay distinct from unshifted base keys.
-        assert_ne!(canonical("Mod+Equal"), canonical("Mod+Plus"));
+        assert_ne!(canonical("Mod+Equal", m), canonical("Mod+Plus", m));
     }
 
     #[test]
     fn key02_submaps_are_scoped_and_case_sensitive() {
-        assert_ne!(canonical("Mod+A"), canonical("submap[resize],Mod+A"));
+        let m = Modifier::Super;
+        assert_ne!(canonical("Mod+A", m), canonical("submap[resize],Mod+A", m));
         assert_ne!(
-            canonical("submap[resize],Mod+A"),
-            canonical("submap[RESIZE],Mod+A")
+            canonical("submap[resize],Mod+A", m),
+            canonical("submap[RESIZE],Mod+A", m)
         );
         assert_eq!(
-            canonical("submap[resize],Shift+Mod+A"),
-            canonical("submap[resize],Mod+Shift+a")
+            canonical("submap[resize],Shift+Mod+A", m),
+            canonical("submap[resize],Mod+Shift+a", m)
         );
         assert_eq!(
             split_submap("submap[resize],Mod+H"),
@@ -532,7 +684,7 @@ mod tests {
             "Mod+Shift+q".into(),
             "submap[resize],Mod+Return".into(),
         ];
-        let found = all_conflicts(&chords);
+        let found = all_conflicts(&chords, Modifier::Super);
         assert_eq!(found.len(), 2);
         assert_eq!(found["Shift+Mod+Q"], vec!["Mod+Shift+q"]);
         assert_eq!(found["Mod+Shift+q"], vec!["Shift+Mod+Q"]);
