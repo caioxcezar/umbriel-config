@@ -18,3 +18,4 @@
 | 2026-12-23 | Saved monitor changes are undone unless the user keeps them within 15 seconds | Owner's decision. It is the way back from a black screen |
 | 2026-12-23 | Apache License 2.0 | Owner's decision. All dependencies are compatible with it |
 | 2026-12-23 | Write the app in `en-US`; translate it to `pt-BR` first | Owner's decision |
+| 2026-12-23 | The app has its own settings page, with a menu for its language | Owner's decision |

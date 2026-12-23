@@ -21,9 +21,8 @@ The files use [Fluent](https://projectfluent.org/fluent/guide/). The order of th
 `locale!("pt-BR")` to `LOCALES` in `crates/app/src/text.rs`.
 
 ## 4. Behavior
-- The language comes from `LC_ALL`, `LC_MESSAGES` or `LANG`, with `LANGUAGE` as a list of preferences.
+- The language chosen in the app settings (UI-016) is used. With "System default", it comes from `LC_ALL`, `LC_MESSAGES` or `LANG`, with `LANGUAGE` as a list of preferences.
   An exact match wins, then the same language from another region, then English.
-  UNSPECIFIED (OQ-006)
 - A text missing from a translation is shown in English.
 - A setting may word a shared menu choice in its own way, for grammar or clarity.
 - Counts use the plural forms of the language.
@@ -40,7 +39,7 @@ None. Language files are built into the program.
 - [ ] No text in the window is written in code. A marked test language proves it.
 - [ ] Every setting, section and choice of the supported Umbriel version has text.
 - [ ] Every translation uses only ids and variables that exist in English.
-- [ ] The language follows the session, and gaps fall back to English.
+- [ ] The language follows the app setting, or else the session, and gaps fall back to English.
 
 ## 7. Dependencies
 None.
