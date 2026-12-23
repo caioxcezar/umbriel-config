@@ -463,7 +463,10 @@ impl App {
                 .iter()
                 .position(|i| *i == self.monitor)
                 .unwrap_or(usize::MAX);
-            let outcome = arrange::show(ui, &items, chosen, editable);
+            let outcome = arrange::show(ui, &items, chosen, editable, self.finish);
+            if outcome.held {
+                self.unfinished.set(true);
+            }
             if let Some(item) = outcome.selected {
                 next = on[item];
             }
@@ -697,12 +700,17 @@ impl eframe::App for App {
                     chosen = sidebar::show(ui, &self.text, &self.sections, open);
                 });
             });
-        self.finish = self.closing || chosen.is_some();
+        let finish = self.closing || chosen.is_some();
+        self.finish = finish;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| self.options(ui));
         });
+        if finish {
+            // The edit was taken, so a pointer that is still down must not change it further.
+            ui.ctx().stop_dragging();
+        }
         if let Some(section) = chosen {
             self.section = section;
             self.search.clear();
@@ -878,13 +886,23 @@ mod tests {
         .unwrap()
     }
 
-    fn drag(ui: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
-        let button = |pos, pressed| egui::Event::PointerButton {
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::default(),
-        };
+        }
+    }
+
+    fn drag(ui: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
+        hold(ui, from, by);
+        ui.event(button(from + by, false));
+        ui.run();
+    }
+
+    /// Drags without letting go.
+    fn hold(ui: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
         ui.event(egui::Event::PointerMoved(from));
         ui.event(button(from, true));
         ui.step();
@@ -892,8 +910,6 @@ mod tests {
             ui.event(egui::Event::PointerMoved(from + by * (part as f32 / 4.0)));
             ui.step();
         }
-        ui.event(button(from + by, false));
-        ui.run();
     }
 
     fn owned(ui: &Harness<'static, App>, path: &[&str]) -> Option<Value> {
@@ -1103,6 +1119,76 @@ mod tests {
             assert_eq!(position, Some(vec![40_i64, 0].into()));
             assert!(!close_window(&mut ui));
         }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_a_monitor_still_being_dragged_counts_as_a_change() {
+        let (_temp, store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().section = "output".into();
+        ui.run();
+        let start = ui.get_all_by_label("DP-2").next().unwrap().rect().center();
+        let by = egui::vec2(0.0, 90.0);
+        hold(&mut ui, start, by);
+        assert!(!ui.state().dirty());
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(QUESTION);
+        let path = ["output", "DP-2", "position"];
+        let dropped = owned(&ui, &path).unwrap();
+        assert_ne!(dropped, vec![1920_i64, 0].into());
+        // The other one is pinned too, as after a drop.
+        let other = owned(&ui, &["output", "DP-1", "position"]);
+        assert_eq!(other, Some(vec![0_i64, 0].into()));
+
+        // The drag is over, so the pointer moves nothing behind the question.
+        let end = start + by + egui::vec2(-150.0, 60.0);
+        ui.event(egui::Event::PointerMoved(end));
+        ui.run();
+        ui.event(button(end, false));
+        ui.run();
+        assert_eq!(owned(&ui, &path), Some(dropped.clone()));
+
+        ui.get_by_label("Save and close").click();
+        assert!(closes(&mut ui));
+        let saved = store.load().unwrap().owned;
+        assert_eq!(saved["output"]["DP-2"]["position"], dropped);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_a_monitor_dragged_back_does_not_ask() {
+        let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().section = "output".into();
+        ui.run();
+        let start = ui.get_all_by_label("DP-2").next().unwrap().rect().center();
+        hold(&mut ui, start, egui::vec2(0.0, 90.0));
+        for _ in 0..2 {
+            ui.event(egui::Event::PointerMoved(start));
+            ui.step();
+        }
+        assert!(close_window(&mut ui));
+        assert!(!ui.state().dirty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_a_slider_still_being_dragged_counts_as_a_change() {
+        let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        let slider = ui.get_by_role(egui::accesskit::Role::Slider).rect();
+        hold(&mut ui, slider.center(), egui::vec2(20.0, 0.0));
+        assert!(!ui.state().dirty());
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(QUESTION);
+        let gap = owned(&ui, &["layout", "gap"]);
+        assert_ne!(gap, Some(3.into()));
+
+        ui.event(egui::Event::PointerMoved(
+            slider.center() + egui::vec2(-40.0, 0.0),
+        ));
+        ui.run();
+        assert_eq!(owned(&ui, &["layout", "gap"]), gap);
     }
 
     #[test]

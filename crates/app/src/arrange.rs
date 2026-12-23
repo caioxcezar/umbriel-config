@@ -14,9 +14,18 @@ pub struct Outcome {
     pub selected: Option<usize>,
     /// The monitor that was dropped, and where.
     pub moved: Option<(usize, Area)>,
+    /// A monitor is still being dragged.
+    pub held: bool,
 }
 
-pub fn show(ui: &mut egui::Ui, items: &[Item], selected: usize, editable: bool) -> Outcome {
+/// `finish` drops a monitor that is still being dragged where it is now.
+pub fn show(
+    ui: &mut egui::Ui,
+    items: &[Item],
+    selected: usize,
+    editable: bool,
+    finish: bool,
+) -> Outcome {
     let mut outcome = Outcome::default();
     let size = vec2(ui.available_width().min(720.0), 320.0);
     let (space, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -64,7 +73,8 @@ pub fn show(ui: &mut egui::Ui, items: &[Item], selected: usize, editable: bool) 
                 .map(|(_, o)| o.area)
                 .collect();
             area = snap(area, &others, (10.0 / view.zoom) as i64);
-            if response.drag_stopped() {
+            outcome.held = response.dragged() && !finish;
+            if !outcome.held {
                 ui.data_mut(|d| d.remove::<Vec2>(offset_id));
                 area = settle(area, &others);
                 if area != item.area {
