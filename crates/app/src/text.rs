@@ -392,6 +392,7 @@ pub mod tests {
     fn code_and_messages_use_the_same_ids() {
         let source = [
             include_str!("app.rs"),
+            include_str!("app/backups.rs"),
             include_str!("arrange.rs"),
             include_str!("control.rs"),
             include_str!("main.rs"),
@@ -421,7 +422,11 @@ pub mod tests {
             .schema()
             .unwrap();
         let text = Text::new("en-US");
-        for section in schema.sections() {
+        for section in schema
+            .sections()
+            .into_iter()
+            .chain([crate::sidebar::BACKUPS.into()])
+        {
             for attribute in [None, Some("description")] {
                 let found = text.find(&format!("section-{section}"), attribute, &[]);
                 assert!(found.is_some(), "{section} {attribute:?}");

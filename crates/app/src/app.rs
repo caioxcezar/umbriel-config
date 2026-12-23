@@ -7,7 +7,7 @@ use umbriel_config_core::layout;
 use umbriel_config_core::merge::Loaded;
 use umbriel_config_core::monitors::{Monitor, number, position};
 use umbriel_config_core::schema::{Opt, Schema};
-use umbriel_config_core::store::{Plan, Status, Store};
+use umbriel_config_core::store::{Backup, Plan, Status, Store};
 use umbriel_config_core::umbriel::Umbriel;
 use umbriel_config_core::{Error, Table, Value, value};
 
@@ -16,6 +16,8 @@ use crate::control::{self, Field, Known};
 use crate::sidebar;
 use crate::text::Text;
 use crate::trial::{Answer, Trial};
+
+mod backups;
 
 /// How long saved monitor changes wait to be kept.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -39,6 +41,8 @@ pub struct App {
     search: String,
     message: String,
     plan: Option<Plan>,
+    /// The backup to restore, once the user confirms it.
+    restoring: Option<Backup>,
     /// The user asked to close the window and has not been answered yet.
     closing: bool,
     /// Take open edits now, because their controls are about to go away.
@@ -81,6 +85,7 @@ impl App {
             monitor: 0,
             previewed: BTreeSet::new(),
             plan: None,
+            restoring: None,
             closing: false,
             finish: false,
             unfinished: Cell::new(false),
@@ -801,6 +806,9 @@ impl eframe::App for App {
                     let searching = !self.search.trim().is_empty();
                     let open = (!searching).then_some(self.section.as_str());
                     chosen = sidebar::show(ui, &self.text, &self.sections, open);
+                    ui.separator();
+                    let own = [sidebar::BACKUPS.to_owned()];
+                    chosen = sidebar::show(ui, &self.text, &own, open).or(chosen.take());
                 });
             });
         let finish = self.closing || chosen.is_some();
@@ -808,7 +816,13 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
-                .show(ui, |ui| self.options(ui));
+                .show(ui, |ui| {
+                    if self.section == sidebar::BACKUPS && self.search.trim().is_empty() {
+                        self.backups(ui);
+                    } else {
+                        self.options(ui);
+                    }
+                });
         });
         if finish {
             // The edit was taken, so a pointer that is still down must not change it further.
@@ -819,6 +833,7 @@ impl eframe::App for App {
             self.search.clear();
         }
         self.confirm(&ui.ctx().clone());
+        self.ask_to_restore(&ui.ctx().clone());
         self.ask_to_keep(&ui.ctx().clone());
         self.close(&ui.ctx().clone());
     }
@@ -880,7 +895,7 @@ mod tests {
         assert_eq!(store.status().unwrap(), Status::Managed);
         let backup = store.backups().unwrap().remove(0);
         assert_eq!(
-            fs::read_to_string(backup.join("config.toml")).unwrap(),
+            fs::read_to_string(backup.path.join("config.toml")).unwrap(),
             ORIGINAL
         );
 
@@ -964,6 +979,15 @@ mod tests {
             check(&ui);
         }
         ui.state_mut().loaded.owned.clear();
+        ui.state_mut().section = sidebar::BACKUPS.into();
+        ui.run();
+        check(&ui);
+        ui.get_by_label_contains("Restore the backup from").click();
+        ui.run();
+        ui.get_by_label(&format!("{MARK}{RESTORE}"));
+        check(&ui);
+        ui.get_by_label(&format!("{MARK}Cancel")).click();
+        ui.run();
         assert!(!close_window(&mut ui));
         ui.get_by_label(&format!("{MARK}{QUESTION}"));
         check(&ui);
@@ -1654,5 +1678,134 @@ mod tests {
         ui.run();
         assert_eq!(fs::read_to_string(store.root()).unwrap(), ORIGINAL);
         assert!(!store.state_dir.join("backups").exists());
+    }
+
+    const RESTORE: &str = "Restore this backup?";
+
+    fn date(backup: &Backup) -> String {
+        backup.created.strftime("%Y-%m-%d, %H:%M:%S").to_string()
+    }
+
+    /// Opens the page of backups and asks to restore one of them.
+    fn ask_to_restore(ui: &mut Harness<'static, App>, backup: &Backup) {
+        ui.get_by_label("Backups").click();
+        ui.run();
+        ui.get_by_label(&format!("Restore the backup from {}", date(backup)))
+            .click();
+        ui.run();
+        ui.get_by_label(RESTORE);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe04_backups_are_listed_newest_first() {
+        let (_temp, store) = setup();
+        let mut ui = harness(&store);
+        ui.get_by_label("Backups").click();
+        ui.run();
+        ui.get_by_label_contains("There are no backups yet.");
+
+        for name in ["2025-01-02_03-04-05", "2026-01-02_03-04-05"] {
+            fs::create_dir_all(store.state_dir.join("backups").join(name)).unwrap();
+        }
+        ui.run();
+        let top = |label| ui.get_by_label(label).rect().top();
+        assert!(top("2026-01-02, 03:04:05") < top("2025-01-02, 03:04:05"));
+        ui.get_by_label("Restore the backup from 2025-01-02, 03:04:05");
+
+        // Searching and choosing a section leave the page.
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        assert!(ui.query_by_label("2026-01-02, 03:04:05").is_none());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe04_restoring_asks_brings_the_files_back_and_offers_setup() {
+        let (_temp, store, mut ui) = changed();
+        let original = store.backups().unwrap().remove(0);
+        for escape in [false, true] {
+            ask_to_restore(&mut ui, &original);
+            ui.get_by_label("Your unsaved changes will be lost.");
+            if escape {
+                ui.key_press(egui::Key::Escape);
+            } else {
+                ui.get_by_label("Cancel").click();
+            }
+            ui.run();
+            assert!(ui.query_by_label(RESTORE).is_none());
+            assert_eq!(store.status().unwrap(), Status::Managed);
+            assert_eq!(store.backups().unwrap().len(), 1);
+            assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+        }
+
+        ask_to_restore(&mut ui, &original);
+        ui.get_by_label("Back up and restore").click();
+        ui.run();
+        assert_eq!(
+            fs::read_to_string(store.root()).unwrap(),
+            "[layout]\ngap = 3\n"
+        );
+        assert!(!store.config_dir.join("sections").exists());
+        let backups = store.backups().unwrap();
+        assert_eq!(backups.len(), 2);
+        let replaced = backups.iter().find(|b| **b != original).unwrap();
+        assert!(replaced.path.join("sections/layout.toml").exists());
+        ui.get_by_label(&format!(
+            "The backup is restored. The files from before are backed up in {}",
+            replaced.path.display()
+        ));
+        assert!(!ui.state().dirty());
+
+        ui.get_by_label("Back up and set up…").click();
+        ui.run();
+        ui.get_by_label("Back up and continue").click();
+        ui.run();
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        assert_eq!(saved_gap(&store), 3.into());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe04_failed_restore_shows_the_reason_and_keeps_changes() {
+        let (_temp, store, mut ui) = changed();
+        let original = store.backups().unwrap().remove(0);
+        ask_to_restore(&mut ui, &original);
+        fs::remove_dir_all(&original.path).unwrap();
+        ui.get_by_label("Back up and restore").click();
+        ui.run();
+        ui.get_by_label_contains("Could not restore the backup.");
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe04_a_backup_that_cannot_be_read_is_still_restored() {
+        let (_temp, store, mut ui) = changed();
+        let original = store.backups().unwrap().remove(0);
+        fs::write(original.path.join("config.toml"), "broken").unwrap();
+        ask_to_restore(&mut ui, &original);
+        ui.get_by_label("Back up and restore").click();
+        ui.run();
+        ui.get_by_label_contains("The backup is restored, but the app cannot read it.");
+        assert_eq!(fs::read_to_string(store.root()).unwrap(), "broken");
+        ui.get_by_label("Back up and set up…");
+        assert!(!ui.state().dirty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe04_closing_comes_before_an_open_restore_question() {
+        let (_temp, store, mut ui) = changed();
+        let original = store.backups().unwrap().remove(0);
+        ask_to_restore(&mut ui, &original);
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(QUESTION);
+        assert!(ui.query_by_label(RESTORE).is_none());
+        ui.get_by_label("Stay").click();
+        ui.run();
+        ui.get_by_label(RESTORE);
+        assert_eq!(store.backups().unwrap().len(), 1);
     }
 }
