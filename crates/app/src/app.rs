@@ -498,7 +498,7 @@ impl App {
         }
     }
 
-    fn options(&mut self, ui: &mut egui::Ui) {
+    fn options(&mut self, ui: &mut egui::Ui) -> bool {
         let needle = self.search.trim().to_lowercase();
         let words: Vec<_> = needle.split_whitespace().collect();
         let shown: Vec<Opt> = self
@@ -523,15 +523,18 @@ impl App {
             self.monitors.clone(),
             self.actions.clone(),
         );
+        let mut keybinds_shown = false;
         for opt in shown {
             if opt.path == "output" {
                 self.arrange(ui, &known);
             } else if opt.path == "keybinds" {
+                keybinds_shown = true;
                 self.keybinds(ui, &opt, &known);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }
         }
+        keybinds_shown
     }
 
     fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
@@ -838,6 +841,7 @@ impl eframe::App for App {
             });
         let finish = self.closing || chosen.is_some();
         self.finish = finish;
+        let mut keybinds_shown = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -845,7 +849,7 @@ impl eframe::App for App {
                     if self.section == sidebar::BACKUPS && self.search.trim().is_empty() {
                         self.backups(ui);
                     } else {
-                        self.options(ui);
+                        keybinds_shown = self.options(ui);
                     }
                 });
         });
@@ -857,7 +861,7 @@ impl eframe::App for App {
             self.section = section;
             self.search.clear();
         }
-        if self.section != "keybinds" {
+        if !keybinds_shown || finish {
             self.keybinds.reset();
         }
         self.confirm(&ui.ctx().clone());

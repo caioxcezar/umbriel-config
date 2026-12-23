@@ -812,11 +812,12 @@ impl App {
                         .is_some_and(|p| capture.rect.contains(p))
                 });
                 let events = ui.input(|i| i.events.clone());
-                for event in events {
+                let mut consumed_key: Option<(egui::Modifiers, egui::Key)> = None;
+                let mut consumed_index: Option<usize> = None;
+                for (index, event) in events.into_iter().enumerate() {
                     match event {
                         egui::Event::Key {
                             key,
-                            physical_key,
                             pressed: true,
                             modifiers,
                             ..
@@ -827,11 +828,12 @@ impl App {
                             let mods = collect_modifiers(&rec.modifiers, modifiers, super_held);
                             if key == egui::Key::Escape && mods.is_empty() {
                                 cancelled = true;
+                                consumed_key = Some((modifiers, key));
                                 break;
                             }
-                            let shift_active = modifiers.shift || mods.contains(&Modifier::Shift);
-                            if let Some(name) = recorded_key_name(key, physical_key, shift_active) {
+                            if let Some(name) = key_name(key) {
                                 captured = Some(keybinds::format_chord(&mods, name));
+                                consumed_key = Some((modifiers, key));
                                 break;
                             }
                         }
@@ -851,6 +853,7 @@ impl App {
                                 mods.push(Modifier::Ctrl);
                             }
                             captured = Some(keybinds::format_chord(&mods, key));
+                            consumed_index = Some(index);
                             break;
                         }
                         egui::Event::PointerButton {
@@ -875,6 +878,17 @@ impl App {
                         }
                         _ => {}
                     }
+                }
+                if let Some((modifiers, key)) = consumed_key {
+                    ui.input_mut(|i| {
+                        i.consume_key(modifiers, key);
+                    });
+                } else if let Some(index) = consumed_index {
+                    ui.input_mut(|i| {
+                        if index < i.events.len() {
+                            i.events.remove(index);
+                        }
+                    });
                 }
             }
         });
@@ -966,34 +980,6 @@ fn wheel_name(delta: egui::Vec2) -> &'static str {
     } else {
         "WheelRight"
     }
-}
-
-/// Resolves the XKB keysym name to record for a key press. When Shift is active and egui-winit
-/// reports a shifted symbol variant (such as `Key::Exclamationmark` for Shift+1), prefer the
-/// unshifted physical key (or US-layout base key) so recorded chords match Umbriel's conventions.
-fn recorded_key_name(
-    key: egui::Key,
-    physical_key: Option<egui::Key>,
-    shift_active: bool,
-) -> Option<&'static str> {
-    if shift_active && let Some(fallback) = unshifted_symbol_name(key) {
-        return physical_key.and_then(key_name).or(Some(fallback));
-    }
-    key_name(key)
-}
-
-fn unshifted_symbol_name(key: egui::Key) -> Option<&'static str> {
-    use egui::Key;
-    Some(match key {
-        Key::Exclamationmark => "1",
-        Key::Questionmark => "Slash",
-        Key::Colon => "Semicolon",
-        Key::Pipe => "Backslash",
-        Key::OpenCurlyBracket => "BracketLeft",
-        Key::CloseCurlyBracket => "BracketRight",
-        Key::Plus => "Equal",
-        _ => return None,
-    })
 }
 
 /// Maps an `egui::Key` to the XKB keysym name accepted by Umbriel.
@@ -1460,7 +1446,7 @@ mod tests {
         // 1. Shifted keys: with Mod+Shift+1 present, recording Shift+1 (reported as
         // Key::Exclamationmark on US layout) on another row points out the conflict.
         let (_temp, _store, mut ui) = open_keybinds(
-            "[keybinds]\n\"Mod+Shift+1\" = \"workspace-move-window 1\"\n\"Mod+F\" = \"window-toggle-fullscreen\"\n\"Super+A\" = \"overview-open\"\n",
+            "[keybinds]\n\"Mod+Shift+1\" = \"window-close\"\n\"Mod+F\" = \"window-toggle-fullscreen\"\n\"Super+A\" = \"overview-open\"\n",
         );
 
         ui.get_by_label("Record shortcut for Mod+F").click();
@@ -1482,23 +1468,48 @@ mod tests {
             Some(&Value::from("window-toggle-fullscreen"))
         );
 
-        // Recording an unused shifted symbol records its unshifted base key.
+        // Recording an unused shifted symbol records the produced symbol, even when physical_key
+        // is a different key on a non-US layout (e.g. French M or German Minus for '?').
         ui.get_by_label("Record shortcut for Mod+F").click();
         ui.run();
         ui.get_by_label("Mod").click();
         ui.run();
         ui.event(egui::Event::Key {
             key: egui::Key::Questionmark,
-            physical_key: Some(egui::Key::Slash),
+            physical_key: Some(egui::Key::M),
             pressed: true,
             repeat: false,
             modifiers: egui::Modifiers::SHIFT,
         });
         ui.run();
         assert_eq!(
-            binds(&ui).get("Mod+Shift+Slash"),
+            binds(&ui).get("Mod+Shift+Question"),
             Some(&Value::from("window-toggle-fullscreen"))
         );
+        assert!(binds(&ui).get("Mod+Shift+M").is_none());
+
+        ui.get_by_label("Record shortcut for Mod+Shift+Question")
+            .click();
+        ui.run();
+        ui.get_by_label("Mod").click();
+        ui.run();
+        ui.event(egui::Event::Key {
+            key: egui::Key::Questionmark,
+            physical_key: Some(egui::Key::Minus),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        ui.run();
+        assert_eq!(
+            binds(&ui).get("Mod+Shift+Question"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+        assert!(binds(&ui).get("Mod+Shift+Minus").is_none());
+
+        ui.get_by_label("Save").click();
+        ui.run();
+        ui.get_by_label("Saved.");
 
         // 2. Win modifier alias: typing Win+A when Super+A exists points out the conflict.
         ui.get_by_label("Add shortcut").click();
@@ -1712,5 +1723,126 @@ mod tests {
         );
         ui.get_by_label("Wait this long before the shortcut can run again. 0 turns it off.");
         ui.get_by_label("Action to run when you let go of the key.");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key02_editor_works_when_opened_from_search() {
+        let (_temp, _store, mut ui) = managed("[keybinds]\n\"Mod+Q\" = \"window-close\"\n");
+        assert_eq!(ui.state().section, "appearance");
+
+        ui.state_mut().search = "keyboard shortcuts".into();
+        ui.run();
+
+        // Adding and recording a new shortcut works while opened from search.
+        ui.get_by_label("Add shortcut").click();
+        ui.run();
+        ui.get_by_label("Record new shortcut").click();
+        ui.run();
+        assert!(ui.state().keybinds.is_recording());
+        ui.get_by_label("Mod").click();
+        ui.run();
+        ui.key_press(egui::Key::K);
+        ui.run();
+        ui.get_by_label("Add").click();
+        ui.run();
+        assert_eq!(binds(&ui).get("Mod+K"), Some(&Value::from("overview-open")));
+
+        // Recording on an existing row works from search.
+        ui.get_by_label("Record shortcut for Mod+K").click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::R);
+        ui.run();
+        assert_eq!(
+            binds(&ui).get("Ctrl+R"),
+            Some(&Value::from("overview-open"))
+        );
+
+        // Typing a duplicate chord shows the conflict warning without losing pending state.
+        let inputs: Vec<_> = ui
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.value().as_deref() == Some("Ctrl+R"))
+            .collect();
+        inputs[0].click();
+        drop(inputs);
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("Mod+Q".into()));
+        ui.run();
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+        ui.get_by_label("Already used by Mod+Q.");
+        assert_eq!(binds(&ui).get("Mod+Q"), Some(&Value::from("window-close")));
+
+        // Starting recording and then clearing search resets the recorder state.
+        ui.get_by_label("Record shortcut for Ctrl+R").click();
+        ui.run();
+        assert!(ui.state().keybinds.is_recording());
+        ui.state_mut().search.clear();
+        ui.run();
+        assert!(!ui.state().keybinds.is_recording());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key02_recorded_keys_do_not_trigger_egui_quit_or_zoom() {
+        let (_temp, _store, mut ui) = open_keybinds("[keybinds]\n\"Mod+A\" = \"window-close\"\n");
+        let ctrl_cmd = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+
+        // Recording Ctrl+Q in the new-shortcut form must not send ViewportCommand::Close.
+        ui.get_by_label("Add shortcut").click();
+        ui.run();
+        ui.get_by_label("Record new shortcut").click();
+        ui.run();
+        ui.event(egui::Event::Key {
+            key: egui::Key::Q,
+            physical_key: Some(egui::Key::Q),
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl_cmd,
+        });
+        ui.step();
+        let closed = ui.output().viewport_output.values().any(|out| {
+            out.commands
+                .iter()
+                .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
+        });
+        assert!(!closed, "recording Ctrl+Q must not close the window");
+        ui.run();
+        ui.get_by_label("Add").click();
+        ui.run();
+        assert_eq!(
+            binds(&ui).get("Ctrl+Q"),
+            Some(&Value::from("overview-open"))
+        );
+
+        // Recording Ctrl+Minus, Ctrl+Plus, Ctrl+Equals and Ctrl+0 must not change zoom.
+        assert_eq!(ui.ctx.zoom_factor(), 1.0);
+        let mut current = "Mod+A";
+        for (key, expected) in [
+            (egui::Key::Minus, "Ctrl+Minus"),
+            (egui::Key::Plus, "Ctrl+Plus"),
+            (egui::Key::Equals, "Ctrl+Equal"),
+            (egui::Key::Num0, "Ctrl+0"),
+        ] {
+            ui.get_by_label(&format!("Record shortcut for {current}"))
+                .click();
+            ui.run();
+            ui.event(egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: ctrl_cmd,
+            });
+            ui.run();
+            assert_eq!(binds(&ui).get(expected), Some(&Value::from("window-close")));
+            assert_eq!(
+                ui.ctx.zoom_factor(),
+                1.0,
+                "recording {expected} must not change zoom factor"
+            );
+            current = expected;
+        }
     }
 }
