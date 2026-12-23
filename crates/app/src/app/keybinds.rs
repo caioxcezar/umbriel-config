@@ -60,6 +60,11 @@ impl App {
         }
         let editable = self.status == Status::Managed;
         let defaults = Defaults::from_schema(&self.schema);
+        let external_chords = self.external_chords();
+        let mod_key = keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);
+        if editable && self.resolve_pending_chords(&external_chords, mod_key) {
+            ui.ctx().request_repaint();
+        }
 
         ui.label(self.text.get("shortcuts-help"));
         ui.add_space(4.0);
@@ -95,25 +100,8 @@ impl App {
             .map(|table| table.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
         let owned_empty = entries.is_empty();
-        // External files may define shortcuts that the app does not own. Removed owned shortcuts
-        // are still in `effective`, so exclude keys that were in `saved`.
-        let saved_table = self.saved.get("keybinds").and_then(Value::as_table);
-        let external_chords: Vec<String> = self
-            .loaded
-            .effective
-            .get("keybinds")
-            .and_then(Value::as_table)
-            .map(|table| {
-                table
-                    .keys()
-                    .filter(|k| saved_table.is_none_or(|s| !s.contains_key(*k)))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut all_chords: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
-        all_chords.extend(external_chords);
-        let mod_key = keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);
+        all_chords.extend(external_chords.iter().cloned());
         let existing_conflicts = keybinds::all_conflicts(&all_chords, mod_key);
 
         if editable && self.keybinds.adding.is_some() {
@@ -163,6 +151,93 @@ impl App {
             );
             ui.separator();
         }
+
+        if editable && self.resolve_pending_chords(&external_chords, mod_key) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// External files may define shortcuts that the app does not own. Removed owned shortcuts
+    /// are still in `effective`, so exclude keys that were in `saved`.
+    fn external_chords(&self) -> Vec<String> {
+        let saved_table = self.saved.get("keybinds").and_then(Value::as_table);
+        self.loaded
+            .effective
+            .get("keybinds")
+            .and_then(Value::as_table)
+            .map(|table| {
+                table
+                    .keys()
+                    .filter(|k| saved_table.is_none_or(|s| !s.contains_key(*k)))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Applies any pending chord edits whose conflict has since been resolved, and drops stale
+    /// entries whose original chord no longer exists. Returns `true` if any shortcut was renamed.
+    fn resolve_pending_chords(&mut self, external_chords: &[String], mod_key: Modifier) -> bool {
+        if self.keybinds.pending_chords.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        loop {
+            let mut pass_changed = false;
+            let pending: Vec<(String, String)> = self
+                .keybinds
+                .pending_chords
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (chord, candidate) in pending {
+                let exists = self
+                    .loaded
+                    .owned
+                    .get("keybinds")
+                    .and_then(Value::as_table)
+                    .is_some_and(|table| table.contains_key(&chord));
+                if !exists {
+                    self.keybinds.pending_chords.remove(&chord);
+                    continue;
+                }
+                let candidate = candidate.trim();
+                if candidate.is_empty() {
+                    continue;
+                }
+                if candidate == chord {
+                    self.keybinds.pending_chords.remove(&chord);
+                    continue;
+                }
+                let mut all_chords: Vec<&str> = self
+                    .loaded
+                    .owned
+                    .get("keybinds")
+                    .and_then(Value::as_table)
+                    .map(|table| table.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                all_chords.extend(external_chords.iter().map(String::as_str));
+                if keybinds::conflicts_with(candidate, all_chords, Some(&chord), mod_key).is_none()
+                    && keybinds::rename(&mut self.loaded.owned, &chord, candidate, mod_key)
+                {
+                    self.keybinds.pending_chords.remove(&chord);
+                    if self.keybinds.expanded.remove(&chord) {
+                        self.keybinds.expanded.insert(candidate.to_owned());
+                    }
+                    if let Some(rec) = self.keybinds.recording.as_mut()
+                        && rec.target == RecordTarget::Existing(chord.clone())
+                    {
+                        rec.target = RecordTarget::Existing(candidate.to_owned());
+                    }
+                    pass_changed = true;
+                    changed = true;
+                }
+            }
+            if !pass_changed {
+                break;
+            }
+        }
+        changed
     }
 
     fn new_shortcut_form(
@@ -345,12 +420,14 @@ impl App {
         let mut bind = Bind::from_value(value, defaults);
         let original_bind = bind.clone();
         let (in_submap, keys_part) = keybinds::split_submap(chord);
-        let displayed_keys = self
-            .keybinds
-            .pending_chords
-            .get(chord)
-            .map(|pending| keybinds::split_submap(pending).1.to_owned())
-            .unwrap_or_else(|| keys_part.to_owned());
+        let (displayed_submap, displayed_keys) = match self.keybinds.pending_chords.get(chord) {
+            Some(pending) if pending.is_empty() => (in_submap.map(str::to_owned), String::new()),
+            Some(pending) => {
+                let (submap, keys) = keybinds::split_submap(pending);
+                (submap.map(str::to_owned), keys.to_owned())
+            }
+            None => (in_submap.map(str::to_owned), keys_part.to_owned()),
+        };
 
         let mut new_full_chord: Option<String> = None;
         let mut remove = false;
@@ -373,7 +450,7 @@ impl App {
                 };
                 if let Some(typed) = field.line(ui, "keys", &displayed_keys) {
                     let typed = typed.trim().to_owned();
-                    let candidate = keybinds::with_submap(in_submap, &typed);
+                    let candidate = keybinds::with_submap(displayed_submap.as_deref(), &typed);
                     if typed.is_empty()
                         || keybinds::conflicts_with(
                             &candidate,
@@ -472,7 +549,7 @@ impl App {
 
             // Recorder panel if active for this row.
             if let Some(captured) = self.recorder_ui(ui, &target) {
-                let candidate = keybinds::with_submap(in_submap, &captured);
+                let candidate = keybinds::with_submap(displayed_submap.as_deref(), &captured);
                 if keybinds::conflicts_with(
                     &candidate,
                     all_chords.iter().map(String::as_str),
@@ -548,13 +625,18 @@ impl App {
                         if let Some(chosen) = submap_picker(
                             &field,
                             ui,
-                            in_submap.unwrap_or_default(),
+                            displayed_submap.as_deref().unwrap_or_default(),
                             &self.text,
                             false,
                         ) {
+                            let keys_for_submap = if displayed_keys.trim().is_empty() {
+                                keys_part
+                            } else {
+                                displayed_keys.as_str()
+                            };
                             let candidate = keybinds::with_submap(
                                 (!chosen.is_empty()).then_some(chosen.as_str()),
-                                keys_part,
+                                keys_for_submap,
                             );
                             if keybinds::conflicts_with(
                                 &candidate,
@@ -1844,5 +1926,146 @@ mod tests {
             );
             current = expected;
         }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key02_pending_shortcut_applies_when_conflict_is_resolved() {
+        // 1. Removing the conflicting row applies the pending recorded chord and saves it.
+        let (_temp, store, mut ui) = open_keybinds(
+            "[keybinds]\n\"Mod+Q\" = \"window-close\"\n\"Mod+F\" = \"window-toggle-fullscreen\"\n",
+        );
+
+        ui.get_by_label("Record shortcut for Mod+F").click();
+        ui.run();
+        ui.get_by_label("Mod").click();
+        ui.run();
+        ui.key_press(egui::Key::Q);
+        ui.run();
+        ui.get_by_label("Already used by Mod+Q.");
+        assert_eq!(
+            binds(&ui).get("Mod+F"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+
+        ui.get_by_label("Remove Mod+Q").click();
+        ui.run();
+        assert!(ui.query_by_label("Already used by Mod+Q.").is_none());
+        let displayed: Vec<_> = ui
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("Shortcut"))
+            .filter_map(|n| n.value())
+            .collect();
+        assert_eq!(displayed, vec!["Mod+Q"]);
+        assert!(binds(&ui).get("Mod+F").is_none());
+        assert_eq!(
+            binds(&ui).get("Mod+Q"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+
+        ui.get_by_label("Save").click();
+        ui.run();
+        ui.get_by_label("Saved.");
+        let saved = store.load().unwrap().owned;
+        let saved_binds = saved["keybinds"].as_table().expect("keybinds table");
+        assert_eq!(saved_binds.len(), 1);
+        assert_eq!(
+            saved_binds.get("Mod+Q"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+        assert!(saved_binds.get("Mod+F").is_none());
+
+        // 2. Renaming the conflicting row to another shortcut applies the pending typed chord.
+        let (_temp2, store2, mut ui2) = open_keybinds(
+            "[keybinds]\n\"Mod+Q\" = \"window-close\"\n\"Mod+F\" = \"window-toggle-fullscreen\"\n",
+        );
+
+        let inputs: Vec<_> = ui2
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.value().as_deref() == Some("Mod+F"))
+            .collect();
+        inputs[0].click();
+        drop(inputs);
+        ui2.run();
+        ui2.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui2.event(egui::Event::Text("Mod+Q".into()));
+        ui2.run();
+        ui2.key_press(egui::Key::Enter);
+        ui2.run();
+        ui2.get_by_label("Already used by Mod+Q.");
+
+        ui2.get_by_label("Record shortcut for Mod+Q").click();
+        ui2.run();
+        ui2.get_by_label("Mod").click();
+        ui2.run();
+        ui2.key_press(egui::Key::W);
+        ui2.run();
+        assert!(ui2.query_by_label("Already used by Mod+Q.").is_none());
+        let mut displayed2: Vec<_> = ui2
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("Shortcut"))
+            .filter_map(|n| n.value())
+            .collect();
+        displayed2.sort();
+        assert_eq!(displayed2, vec!["Mod+Q", "Mod+W"]);
+
+        ui2.get_by_label("Save").click();
+        ui2.run();
+        ui2.get_by_label("Saved.");
+        let saved2 = store2.load().unwrap().owned;
+        let saved_binds2 = saved2["keybinds"].as_table().expect("keybinds table");
+        assert_eq!(saved_binds2.len(), 2);
+        assert_eq!(
+            saved_binds2.get("Mod+Q"),
+            Some(&Value::from("window-toggle-fullscreen"))
+        );
+        assert_eq!(
+            saved_binds2.get("Mod+W"),
+            Some(&Value::from("window-close"))
+        );
+        assert!(saved_binds2.get("Mod+F").is_none());
+
+        // 3. When two rows wait on the same shortcut, removing it applies only one and keeps the
+        // other's conflict warning instead of overwriting.
+        let (_temp3, store3, mut ui3) = open_keybinds(
+            "[keybinds]\n\"Mod+A\" = \"window-focus-left\"\n\"Mod+B\" = \"window-focus-right\"\n\"Mod+Q\" = \"window-close\"\n",
+        );
+
+        for row in ["Mod+A", "Mod+B"] {
+            ui3.get_by_label(&format!("Record shortcut for {row}"))
+                .click();
+            ui3.run();
+            ui3.get_by_label("Mod").click();
+            ui3.run();
+            ui3.key_press(egui::Key::Q);
+            ui3.run();
+        }
+        ui3.get_by_label("Remove Mod+Q").click();
+        ui3.run();
+        ui3.get_by_label("Already used by Mod+Q.");
+        assert_eq!(
+            binds(&ui3).get("Mod+Q"),
+            Some(&Value::from("window-focus-left"))
+        );
+        assert_eq!(
+            binds(&ui3).get("Mod+B"),
+            Some(&Value::from("window-focus-right"))
+        );
+        assert!(binds(&ui3).get("Mod+A").is_none());
+
+        ui3.get_by_label("Save").click();
+        ui3.run();
+        ui3.get_by_label("Saved.");
+        let saved3 = store3.load().unwrap().owned;
+        let saved_binds3 = saved3["keybinds"].as_table().expect("keybinds table");
+        assert_eq!(saved_binds3.len(), 2);
+        assert_eq!(
+            saved_binds3.get("Mod+Q"),
+            Some(&Value::from("window-focus-left"))
+        );
+        assert_eq!(
+            saved_binds3.get("Mod+B"),
+            Some(&Value::from("window-focus-right"))
+        );
     }
 }
