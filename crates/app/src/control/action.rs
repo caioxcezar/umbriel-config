@@ -23,7 +23,7 @@ enum Picked {
 }
 
 impl Field<'_> {
-    pub(super) fn action(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
+    pub fn action(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
         let id = egui::Id::unique(("action", self.key));
         let pending = ui
             .data(|d| d.get_temp::<Pending>(id))

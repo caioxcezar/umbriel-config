@@ -50,12 +50,17 @@ pub struct Known {
     workspaces: Vec<String>,
     scratchpads: Vec<String>,
     /// Sets of shortcuts that are only active at times.
-    submaps: BTreeSet<String>,
+    pub submaps: BTreeSet<String>,
     actions: Rc<Vec<Action>>,
 }
 
 impl Known {
-    pub fn read(config: &Table, monitors: Vec<Monitor>, actions: Rc<Vec<Action>>) -> Self {
+    pub fn read(
+        config: &Table,
+        owned: &Table,
+        monitors: Vec<Monitor>,
+        actions: Rc<Vec<Action>>,
+    ) -> Self {
         let table = |section: &str, key: &str| {
             let table = config.get(section).and_then(|s| s.get(key));
             table.and_then(Value::as_table).cloned().unwrap_or_default()
@@ -69,7 +74,18 @@ impl Known {
             let name = |item: &Value| Some(item.get("name")?.as_str()?.to_owned());
             items.into_iter().flatten().filter_map(name).collect()
         };
-        let binds = config.get("keybinds").and_then(Value::as_table);
+        let binds = config
+            .get("keybinds")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flatten()
+            .chain(
+                owned
+                    .get("keybinds")
+                    .and_then(Value::as_table)
+                    .into_iter()
+                    .flatten(),
+            );
         // A set exists through the shortcuts in it, written as `submap[name],chord`. The field
         // `submap` of a shortcut only switches to one.
         let submap = |(chord, _): (&String, _)| {
@@ -85,7 +101,7 @@ impl Known {
             actions,
             workspaces: list("workspace"),
             scratchpads: list("scratchpad"),
-            submaps: binds.into_iter().flatten().filter_map(submap).collect(),
+            submaps: binds.filter_map(submap).collect(),
             monitors,
             curves: names(table("animation", "beziers"))
                 .chain(names(table("animation", "springs")))
@@ -417,7 +433,7 @@ impl Field<'_> {
         picked.or(typed.filter(|hex| Color32::from_hex(hex).is_ok()))
     }
 
-    fn line(&self, ui: &mut egui::Ui, part: &str, current: &str) -> Option<String> {
+    pub(crate) fn line(&self, ui: &mut egui::Ui, part: &str, current: &str) -> Option<String> {
         self.draft(ui, part, current.to_owned(), |ui, line| {
             ui.add(egui::TextEdit::singleline(line).desired_width(210.0))
         })
@@ -495,7 +511,7 @@ impl Field<'_> {
     }
 
     /// A menu of these values that also takes others.
-    fn suggest_from(
+    pub(crate) fn suggest_from(
         &self,
         ui: &mut egui::Ui,
         current: &str,

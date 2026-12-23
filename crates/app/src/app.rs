@@ -20,6 +20,7 @@ use crate::text::Text;
 use crate::trial::{Answer, Trial};
 
 mod backups;
+mod keybinds;
 
 /// How long saved monitor changes wait to be kept.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -56,6 +57,7 @@ pub struct App {
     /// Saved monitor changes the user has not decided to keep yet.
     trial: Option<Trial>,
     patience: Duration,
+    keybinds: keybinds::State,
 }
 
 impl App {
@@ -97,6 +99,7 @@ impl App {
             unfinished: Cell::new(false),
             trial: None,
             patience: PATIENCE,
+            keybinds: keybinds::State::default(),
             umbriel,
             store,
             schema,
@@ -328,6 +331,7 @@ impl App {
 
     fn discard(&mut self, ctx: &egui::Context) {
         control::action::forget_pending(ctx);
+        self.keybinds.reset();
         self.loaded.owned = self.saved.clone();
         self.message.clear();
         self.end_previews();
@@ -515,12 +519,15 @@ impl App {
         }
         let known = Known::read(
             &self.loaded.effective,
+            &self.loaded.owned,
             self.monitors.clone(),
             self.actions.clone(),
         );
         for opt in shown {
             if opt.path == "output" {
                 self.arrange(ui, &known);
+            } else if opt.path == "keybinds" {
+                self.keybinds(ui, &opt, &known);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }
