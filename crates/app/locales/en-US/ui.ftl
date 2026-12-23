@@ -53,6 +53,12 @@ setup-changes = Values will change in: { $sections }
 setup-confirm = Back up and continue
 cancel = Cancel
 
+closing-title = You have unsaved changes
+closing-question = Do you want to save them before closing?
+closing-save = Save and close
+closing-discard = Discard and close
+closing-stay = Stay
+
 saved = Saved.
 not-saved = Not saved. { $reason }
 setup-done = Done.

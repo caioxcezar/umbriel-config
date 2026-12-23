@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, RichText};
@@ -33,6 +34,12 @@ pub struct App {
     search: String,
     message: String,
     plan: Option<Plan>,
+    /// The user asked to close the window and has not been answered yet.
+    closing: bool,
+    /// Take open edits now, because their controls are about to go away.
+    finish: bool,
+    /// Whether a control holds an edit that is not in `loaded` yet.
+    unfinished: Cell<bool>,
 }
 
 impl App {
@@ -66,6 +73,9 @@ impl App {
             monitor: 0,
             previewed: BTreeSet::new(),
             plan: None,
+            closing: false,
+            finish: false,
+            unfinished: Cell::new(false),
             umbriel,
             store,
             schema,
@@ -111,6 +121,8 @@ impl App {
                         ("reason", &self.text.error(&error)),
                     ],
                 );
+                // If closing finished this edit, stay so that the reason can be read.
+                self.closing = false;
                 return;
             }
             self.track_preview(path.clone());
@@ -338,6 +350,44 @@ impl App {
         }
     }
 
+    /// Closes the window if nothing would be lost, otherwise asks. Runs after the settings, which
+    /// finish open edits while `closing` is set.
+    fn close(&mut self, ctx: &egui::Context) {
+        if self.closing && self.dirty() {
+            self.ask_before_closing(ctx);
+        }
+        if self.closing && !self.dirty() {
+            self.closing = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn ask_before_closing(&mut self, ctx: &egui::Context) {
+        let button = |ui: &mut egui::Ui, id| ui.button(self.text.get(id)).clicked();
+        let dialog = egui::Modal::new(egui::Id::unique("closing")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(self.text.get("closing-title"));
+            ui.label(self.text.get("closing-question"));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let save = button(ui, "closing-save");
+                let discard = button(ui, "closing-discard");
+                (save, discard, button(ui, "closing-stay"))
+            })
+            .inner
+        });
+        let (save, discard, stay) = dialog.inner;
+        if save {
+            self.save();
+            // After a failed save the window stays, with the reason in its top bar.
+            self.closing = !self.dirty();
+        } else if discard {
+            self.discard();
+        } else if stay || dialog.should_close() {
+            self.closing = false;
+        }
+    }
+
     fn options(&mut self, ui: &mut egui::Ui) {
         let needle = self.search.trim().to_lowercase();
         let words: Vec<_> = needle.split_whitespace().collect();
@@ -406,14 +456,19 @@ impl App {
         self.monitor = self
             .monitor
             .min((keys.len() + absent.len()).saturating_sub(1));
+        // Shown from the next frame on, after the settings of the current one took open edits.
+        let mut next = self.monitor;
         if !items.is_empty() {
             let chosen = on
                 .iter()
                 .position(|i| *i == self.monitor)
                 .unwrap_or(usize::MAX);
-            let outcome = arrange::show(ui, &items, chosen, editable);
+            let outcome = arrange::show(ui, &items, chosen, editable, self.finish);
+            if outcome.held {
+                self.unfinished.set(true);
+            }
             if let Some(item) = outcome.selected {
-                self.monitor = on[item];
+                next = on[item];
             }
             if let Some((moved, area)) = outcome.moved {
                 // Write every position, so that none is left for Umbriel to place by itself.
@@ -435,14 +490,15 @@ impl App {
                 if !on.contains(&i) {
                     name = self.text.with("monitor-off", &[("monitor", &name)]);
                 }
-                ui.selectable_value(&mut self.monitor, i, name);
+                ui.selectable_value(&mut next, i, name);
             }
             for (i, key) in absent.iter().enumerate() {
                 let name = self.text.with("monitor-absent", &[("monitor", key)]);
-                ui.selectable_value(&mut self.monitor, keys.len() + i, name);
+                ui.selectable_value(&mut next, keys.len() + i, name);
             }
         });
         ui.separator();
+        self.finish |= next != self.monitor;
 
         let Some(key) = keys.iter().chain(&absent).nth(self.monitor).cloned() else {
             return;
@@ -458,6 +514,7 @@ impl App {
             path.extend(opt.segments().into_iter().skip(2));
             self.row(ui, &opt, &path, known, known.monitors.get(self.monitor));
         }
+        self.monitor = next;
     }
 
     fn row(
@@ -493,6 +550,8 @@ impl App {
                 text: &self.text,
                 known,
                 monitor,
+                finish: self.finish,
+                unfinished: &self.unfinished,
             };
             change = self.value(ui, &field, path);
         });
@@ -589,7 +648,18 @@ fn initial(field: &Field) -> Value {
 }
 
 impl eframe::App for App {
+    /// Unlike `ui`, this also runs while the window is hidden. The question then waits until the
+    /// window is shown again.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && (self.dirty() || self.unfinished.get())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = true;
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.unfinished.set(false);
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -619,6 +689,7 @@ impl eframe::App for App {
             }
             ui.add_space(4.0);
         });
+        let mut chosen = None;
         egui::Panel::left("sections")
             .resizable(false)
             .exact_size((ui.available_width() / 3.0).min(270.0))
@@ -626,18 +697,26 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let searching = !self.search.trim().is_empty();
                     let open = (!searching).then_some(self.section.as_str());
-                    if let Some(section) = sidebar::show(ui, &self.text, &self.sections, open) {
-                        self.section = section;
-                        self.search.clear();
-                    }
+                    chosen = sidebar::show(ui, &self.text, &self.sections, open);
                 });
             });
+        let finish = self.closing || chosen.is_some();
+        self.finish = finish;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| self.options(ui));
         });
+        if finish {
+            // The edit was taken, so a pointer that is still down must not change it further.
+            ui.ctx().stop_dragging();
+        }
+        if let Some(section) = chosen {
+            self.section = section;
+            self.search.clear();
+        }
         self.confirm(&ui.ctx().clone());
+        self.close(&ui.ctx().clone());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -779,6 +858,10 @@ mod tests {
             ui.run();
             check(&ui);
         }
+        ui.state_mut().loaded.owned.clear();
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(&format!("{MARK}{QUESTION}"));
+        check(&ui);
     }
 
     fn managed(config: &str) -> (tempfile::TempDir, Store, Harness<'static, App>) {
@@ -803,13 +886,23 @@ mod tests {
         .unwrap()
     }
 
-    fn drag(ui: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
-        let button = |pos, pressed| egui::Event::PointerButton {
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::default(),
-        };
+        }
+    }
+
+    fn drag(ui: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
+        hold(ui, from, by);
+        ui.event(button(from + by, false));
+        ui.run();
+    }
+
+    /// Drags without letting go.
+    fn hold(ui: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2) {
         ui.event(egui::Event::PointerMoved(from));
         ui.event(button(from, true));
         ui.step();
@@ -817,13 +910,306 @@ mod tests {
             ui.event(egui::Event::PointerMoved(from + by * (part as f32 / 4.0)));
             ui.step();
         }
-        ui.event(button(from + by, false));
-        ui.run();
     }
 
     fn owned(ui: &Harness<'static, App>, path: &[&str]) -> Option<Value> {
         let path: Vec<_> = path.iter().map(|key| (*key).to_owned()).collect();
         value::get(&ui.state().loaded.owned, &path).cloned()
+    }
+
+    /// Asks the window to close, as the compositor does, and follows what eframe would do.
+    /// Returns whether the window closed.
+    pub(super) fn close_window(ui: &mut Harness<'static, App>) -> bool {
+        request_close(ui);
+        closes(ui)
+    }
+
+    fn request_close(ui: &mut Harness<'static, App>) {
+        let viewports = &mut ui.input_mut().viewports;
+        let root = viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.events.push(egui::ViewportEvent::Close);
+    }
+
+    /// Whether the window closes once everything that was clicked or requested is handled.
+    pub(super) fn closes(ui: &mut Harness<'static, App>) -> bool {
+        for _ in 0..8 {
+            let requested = ui.input().viewport().close_requested();
+            ui.step();
+            let commands = &ui.output().viewport_output[&egui::ViewportId::ROOT].commands;
+            let sent = |command| commands.contains(&command);
+            if requested && !sent(egui::ViewportCommand::CancelClose) {
+                return true;
+            }
+            if sent(egui::ViewportCommand::Close) {
+                request_close(ui);
+            }
+        }
+        false
+    }
+
+    const QUESTION: &str = "You have unsaved changes";
+
+    /// A managed configuration with the gap changed from 3 to 9, but not saved.
+    fn changed() -> (tempfile::TempDir, Store, Harness<'static, App>) {
+        let (temp, store, mut ui) = managed("[layout]\ngap = 3\n");
+        let path = ["layout", "gap"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &path, 9.into());
+        ui.run();
+        (temp, store, ui)
+    }
+
+    fn saved_gap(store: &Store) -> Value {
+        store.load().unwrap().owned["layout"]["gap"].clone()
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_closing_without_changes_does_not_ask() {
+        let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
+        assert!(close_window(&mut ui));
+        assert!(ui.query_by_label(QUESTION).is_none());
+
+        // Neither does a field that was only entered.
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+        ui.run();
+        assert!(close_window(&mut ui));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_closing_before_setup_does_not_ask() {
+        let (_temp, store) = setup();
+        assert!(close_window(&mut harness(&store)));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_closing_with_changes_asks_and_save_keeps_them() {
+        let (_temp, store, mut ui) = changed();
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(QUESTION);
+        // Asking to close again is no answer.
+        assert!(!close_window(&mut ui));
+        assert_eq!(saved_gap(&store), 3.into());
+
+        ui.get_by_label("Save and close").click();
+        assert!(closes(&mut ui));
+        assert_eq!(saved_gap(&store), 9.into());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_discard_closes_without_saving() {
+        let (_temp, store, mut ui) = changed();
+        assert!(!close_window(&mut ui));
+        ui.get_by_label("Discard and close").click();
+        assert!(closes(&mut ui));
+        assert_eq!(saved_gap(&store), 3.into());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_stay_keeps_the_window_and_the_changes() {
+        let (_temp, store, mut ui) = changed();
+        for escape in [false, true] {
+            assert!(!close_window(&mut ui));
+            if escape {
+                ui.key_press(egui::Key::Escape);
+            } else {
+                ui.get_by_label("Stay").click();
+            }
+            assert!(!closes(&mut ui));
+            assert!(ui.query_by_label(QUESTION).is_none());
+            assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+            assert_eq!(saved_gap(&store), 3.into());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_failed_save_keeps_the_window_open_with_the_reason() {
+        let (_temp, store, mut ui) = changed();
+        let edited = store.config_dir.join("sections/layout.toml");
+        fs::write(&edited, "[layout]\ngap = 5\n").unwrap();
+        assert!(!close_window(&mut ui));
+        ui.get_by_label("Save and close").click();
+        assert!(!closes(&mut ui));
+        assert!(ui.query_by_label(QUESTION).is_none());
+        ui.get_by_label("Not saved. Changed outside the app: sections/layout.toml");
+        ui.get_by_label("Unsaved changes");
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+        assert_eq!(saved_gap(&store), 5.into());
+
+        // The next attempt asks again.
+        assert!(!close_window(&mut ui));
+        ui.get_by_label("Discard and close").click();
+        assert!(closes(&mut ui));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_an_edit_in_progress_counts_as_a_change() {
+        let (_temp, store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("9".into()));
+        ui.run();
+        assert!(!ui.state().dirty());
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(QUESTION);
+        ui.get_by_label("Save and close").click();
+        assert!(closes(&mut ui));
+        assert_eq!(saved_gap(&store), 9.into());
+    }
+
+    /// The new section replaces the rows in the same frame in which the click ends.
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_an_edit_left_for_another_section_is_not_lost() {
+        let (_temp, _store, mut ui) = managed("[appearance]\nborder_width = 3\n");
+        ui.get_all_by_role(egui::accesskit::Role::SpinButton)
+            .next()
+            .unwrap()
+            .click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("1".into()));
+        ui.run();
+        ui.get_by_label("Graphics cards").click();
+        ui.run();
+        assert_eq!(ui.state().section, "drm");
+        assert!(ui.state().dirty());
+        assert!(!close_window(&mut ui));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_an_edit_left_for_another_monitor_is_not_lost() {
+        // Chosen by its name below the picture, or by dragging it in the picture.
+        for by_name in [true, false] {
+            let (_temp, _store, mut ui) = managed("[output.DP-1]\nposition = [0, 0]\n");
+            ui.state_mut().section = "output".into();
+            ui.run();
+            let x = ui
+                .get_all_by_role(egui::accesskit::Role::SpinButton)
+                .find(|n| n.value().is_some_and(|v| v.starts_with("X ")))
+                .unwrap();
+            x.click();
+            ui.run();
+            ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            ui.event(egui::Event::Text("40".into()));
+            ui.run();
+            assert!(!ui.state().dirty());
+            let mut places: Vec<_> = ui.get_all_by_label("DP-2").collect();
+            places.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+            if by_name {
+                places.last().unwrap().click();
+                ui.run();
+            } else {
+                let start = places[0].rect().center();
+                drag(&mut ui, start, egui::vec2(12.0, 0.0));
+            }
+            assert_eq!(ui.state().monitor, 1);
+            let position = owned(&ui, &["output", "DP-1", "position"]);
+            assert_eq!(position, Some(vec![40_i64, 0].into()));
+            assert!(!close_window(&mut ui));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_a_monitor_still_being_dragged_counts_as_a_change() {
+        let (_temp, store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().section = "output".into();
+        ui.run();
+        let start = ui.get_all_by_label("DP-2").next().unwrap().rect().center();
+        let by = egui::vec2(0.0, 90.0);
+        hold(&mut ui, start, by);
+        assert!(!ui.state().dirty());
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(QUESTION);
+        let path = ["output", "DP-2", "position"];
+        let dropped = owned(&ui, &path).unwrap();
+        assert_ne!(dropped, vec![1920_i64, 0].into());
+        // The other one is pinned too, as after a drop.
+        let other = owned(&ui, &["output", "DP-1", "position"]);
+        assert_eq!(other, Some(vec![0_i64, 0].into()));
+
+        // The drag is over, so the pointer moves nothing behind the question.
+        let end = start + by + egui::vec2(-150.0, 60.0);
+        ui.event(egui::Event::PointerMoved(end));
+        ui.run();
+        ui.event(button(end, false));
+        ui.run();
+        assert_eq!(owned(&ui, &path), Some(dropped.clone()));
+
+        ui.get_by_label("Save and close").click();
+        assert!(closes(&mut ui));
+        let saved = store.load().unwrap().owned;
+        assert_eq!(saved["output"]["DP-2"]["position"], dropped);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_a_monitor_dragged_back_does_not_ask() {
+        let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().section = "output".into();
+        ui.run();
+        let start = ui.get_all_by_label("DP-2").next().unwrap().rect().center();
+        hold(&mut ui, start, egui::vec2(0.0, 90.0));
+        for _ in 0..2 {
+            ui.event(egui::Event::PointerMoved(start));
+            ui.step();
+        }
+        assert!(close_window(&mut ui));
+        assert!(!ui.state().dirty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_a_slider_still_being_dragged_counts_as_a_change() {
+        let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        let slider = ui.get_by_role(egui::accesskit::Role::Slider).rect();
+        hold(&mut ui, slider.center(), egui::vec2(20.0, 0.0));
+        assert!(!ui.state().dirty());
+        assert!(!close_window(&mut ui));
+        ui.get_by_label(QUESTION);
+        let gap = owned(&ui, &["layout", "gap"]);
+        assert_ne!(gap, Some(3.into()));
+
+        ui.event(egui::Event::PointerMoved(
+            slider.center() + egui::vec2(-40.0, 0.0),
+        ));
+        ui.run();
+        assert_eq!(owned(&ui, &["layout", "gap"]), gap);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe02_closing_a_hidden_window_waits_for_an_answer() {
+        let (_temp, _store, mut ui) = changed();
+        // eframe calls only `logic` then, without a pass of its own.
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.minimized = Some(true);
+        root.events.push(egui::ViewportEvent::Close);
+        let ctx = ui.ctx.clone();
+        let output = ctx.run_logic(&input, |ctx| {
+            eframe::App::logic(ui.state_mut(), ctx, &mut eframe::Frame::_new_kittest());
+        });
+        assert!(
+            output.viewport_commands[&egui::ViewportId::ROOT]
+                .contains(&egui::ViewportCommand::CancelClose)
+        );
+        ui.run();
+        ui.get_by_label(QUESTION);
     }
 
     #[test]

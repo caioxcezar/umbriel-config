@@ -11,6 +11,7 @@ use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
+use super::tests::{close_window, closes};
 use super::*;
 
 const CONFIG: &str = "[general]\nxwayland = false\n[layout]\ngap = 3\n\
@@ -242,6 +243,51 @@ fn safe01_closing_the_app_leaves_no_override() {
     eframe::App::on_exit(ui.state_mut(), None);
     assert_eq!(session.get("layout.gap"), "3");
     session.assert_no_override("layout.gap");
+}
+
+/// Answering the question on closing ends the previews, whichever answer closes the window.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe02_closing_after_the_question_leaves_no_override() {
+    for (answer, gap) in [("Save and close", "17"), ("Discard and close", "3")] {
+        let session = Session::start();
+        let mut ui = session.open();
+        type_gap(&mut ui, "17");
+        assert!(!close_window(&mut ui));
+        // Nothing is decided yet.
+        assert_eq!(session.get("layout.gap"), "17");
+        ui.get_by_label(answer).click();
+        assert!(closes(&mut ui));
+        session.assert_no_override("layout.gap");
+        session.wait_for("layout.gap", gap);
+    }
+}
+
+/// Closing finishes the edit. A refusal must be seen, so the window stays.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe02_refusal_of_an_edit_in_progress_keeps_the_window_open() {
+    let session = Session::start();
+    let mut ui = session.open();
+    find(&mut ui, "animation.curve");
+    ui.get_by_role(Role::ComboBox).click();
+    ui.run();
+    ui.get_by_label("Custom…").scroll_to_me();
+    ui.run();
+    ui.get_by_label("Custom…").click();
+    ui.run();
+    ui.get_all_by_role(Role::TextInput).last().unwrap().click();
+    ui.run();
+    ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    ui.event(egui::Event::Text("no-such-curve".into()));
+    ui.run();
+    assert!(!close_window(&mut ui));
+    let message = ui.state().message.clone();
+    assert!(message.contains("no-such-curve"), "{message}");
+    ui.get_by_label(&message);
+    assert!(!ui.state().dirty());
+    // With the reason shown and nothing left to save, the next attempt closes.
+    assert!(close_window(&mut ui));
 }
 
 #[test]
