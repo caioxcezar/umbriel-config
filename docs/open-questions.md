@@ -9,6 +9,7 @@ marker and move the entry to Resolved with the date. Never reuse an ID.
 | OQ-003 | UI-001 | What happens to previews if the app crashes? | They last until the compositor exits | Needs a record of active previews |
 | OQ-004 | CFG-001 | What if Umbriel runs with `-c` on another file? | The app edits the default location | Detection is not known to be possible |
 | OQ-005 | I18N-001 | egui's color picker has English tooltips that cannot be replaced | Accept them until languages are added, then write our own picker or change egui | Not needed while the app is only in English |
+| OQ-009 | UI-015 | Should restoring a backup with other monitor settings also ask "Keep these changes?" | No. They were in use before, and the replaced files are backed up | Undoing a restore without a picture needs more than undoing a save |
 
 ## Resolved
 

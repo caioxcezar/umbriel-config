@@ -43,9 +43,11 @@ even if it does not respond.
 
 **Drift.** Saving is refused. Setting up again makes a new backup and reads the edited files.
 
-**Restore.** Back up the current state, put the chosen backup back and remove generated files. The state
-becomes Foreign. All backups are kept, unless the user
-chose a number to keep (UI-016).
+**Restore.** Back up the current state, put the chosen backup back and remove generated files that are
+not part of it. Files the app did not generate stay, except a `config.toml` that the backup does not
+have. The state becomes Foreign, or Missing if the backup has no `config.toml`. If restoring fails, the
+replaced state is put back. All backups are kept, unless the user chose a number to keep (UI-016). The
+window for this is UI-015.
 
 The default location is always used. UNSPECIFIED (OQ-004)
 
