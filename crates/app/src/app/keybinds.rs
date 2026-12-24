@@ -114,17 +114,7 @@ impl App {
 
         let visible: Vec<(String, Value)> = entries
             .into_iter()
-            .filter(|(chord, value)| {
-                if words.is_empty() {
-                    return true;
-                }
-                let bind = Bind::from_value(value, &defaults);
-                let action_text = bind.action.as_deref().unwrap_or_default();
-                let release_text = bind.release.as_deref().unwrap_or_default();
-                let haystack =
-                    format!("{chord} {action_text} {release_text} {}", bind.submap).to_lowercase();
-                words.iter().all(|word| haystack.contains(word))
-            })
+            .filter(|(chord, value)| matches_filter(chord, value, &defaults, &words))
             .collect();
 
         if visible.is_empty() {
@@ -133,27 +123,51 @@ impl App {
             } else {
                 ui.weak(self.text.get("nothing-found"));
             }
+        } else {
+            for (chord, value) in visible {
+                self.shortcut_row(
+                    ui,
+                    opt,
+                    known,
+                    &defaults,
+                    editable,
+                    &chord,
+                    &value,
+                    &all_chords,
+                    &existing_conflicts,
+                    mod_key,
+                );
+                ui.separator();
+            }
+
+            if editable && self.resolve_pending_chords(&external_chords, mod_key) {
+                ui.ctx().request_repaint();
+            }
+        }
+
+        self.prune_hidden_recording(editable, &defaults, &words);
+    }
+
+    /// Clears any active recording whose target is no longer editable or visible (for example,
+    /// because the row was filtered out), so clipboard shortcuts are not left disabled with no
+    /// recorder on screen.
+    fn prune_hidden_recording(&mut self, editable: bool, defaults: &Defaults, words: &[&str]) {
+        let Some(rec) = self.keybinds.recording.as_ref() else {
             return;
-        }
-
-        for (chord, value) in visible {
-            self.shortcut_row(
-                ui,
-                opt,
-                known,
-                &defaults,
-                editable,
-                &chord,
-                &value,
-                &all_chords,
-                &existing_conflicts,
-                mod_key,
-            );
-            ui.separator();
-        }
-
-        if editable && self.resolve_pending_chords(&external_chords, mod_key) {
-            ui.ctx().request_repaint();
+        };
+        let visible = editable
+            && match &rec.target {
+                RecordTarget::New => self.keybinds.adding.is_some(),
+                RecordTarget::Existing(chord) => self
+                    .loaded
+                    .owned
+                    .get("keybinds")
+                    .and_then(Value::as_table)
+                    .and_then(|table| table.get(chord))
+                    .is_some_and(|value| matches_filter(chord, value, defaults, words)),
+            };
+        if !visible {
+            self.keybinds.recording = None;
         }
     }
 
@@ -786,9 +800,15 @@ impl App {
 
         if let Some(new_chord) = new_full_chord
             && keybinds::rename(&mut self.loaded.owned, chord, &new_chord, mod_key)
-            && self.keybinds.expanded.remove(chord)
         {
-            self.keybinds.expanded.insert(new_chord);
+            if self.keybinds.expanded.remove(chord) {
+                self.keybinds.expanded.insert(new_chord.clone());
+            }
+            if let Some(rec) = self.keybinds.recording.as_mut()
+                && rec.target == target
+            {
+                rec.target = RecordTarget::Existing(new_chord);
+            }
         }
     }
 
@@ -980,6 +1000,17 @@ impl App {
         }
         captured
     }
+}
+
+fn matches_filter(chord: &str, value: &Value, defaults: &Defaults, words: &[&str]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let bind = Bind::from_value(value, defaults);
+    let action_text = bind.action.as_deref().unwrap_or_default();
+    let release_text = bind.release.as_deref().unwrap_or_default();
+    let haystack = format!("{chord} {action_text} {release_text} {}", bind.submap).to_lowercase();
+    words.iter().all(|word| haystack.contains(word))
 }
 
 fn submap_picker(
@@ -2067,5 +2098,124 @@ mod tests {
             saved_binds3.get("Mod+B"),
             Some(&Value::from("window-focus-right"))
         );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn key02_recording_tracks_row_renames_and_clears_when_filtered_out() {
+        use eframe::App as _;
+
+        // 1. Typing a new chord without pressing Enter, then clicking "Record" on the same row,
+        // keeps the recorder active on the renamed row and records the next key press.
+        let (_temp, _store, mut ui) = open_keybinds("[keybinds]\n\"Mod+F\" = \"window-close\"\n");
+
+        let inputs: Vec<_> = ui
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.value().as_deref() == Some("Mod+F"))
+            .collect();
+        inputs[0].click();
+        drop(inputs);
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("Mod+G".into()));
+        ui.run();
+
+        ui.get_by_label("Record shortcut for Mod+F").click();
+        ui.run();
+        assert_eq!(binds(&ui).get("Mod+G"), Some(&Value::from("window-close")));
+        assert!(binds(&ui).get("Mod+F").is_none());
+        assert!(ui.state().keybinds.is_recording());
+        ui.get_by_label("Press keys, click a mouse button, or scroll here (Esc to cancel)");
+
+        ui.key_press(egui::Key::K);
+        ui.run();
+        assert_eq!(binds(&ui).get("K"), Some(&Value::from("window-close")));
+        assert!(binds(&ui).get("Mod+G").is_none());
+        assert!(!ui.state().keybinds.is_recording());
+
+        // 2. Changing "In shortcut set" while recording migrates the recorder to the renamed row.
+        let (_temp2, _store2, mut ui2) = open_keybinds(
+            "[keybinds]\n\"Mod+F\" = \"window-close\"\n\"submap[resize],Mod+H\" = \"window-focus-left\"\n",
+        );
+
+        let toggles: Vec<_> = ui2.get_all_by_label("More options").collect();
+        toggles[0].click();
+        drop(toggles);
+        ui2.run();
+        ui2.get_by_label("Record shortcut for Mod+F").click();
+        ui2.run();
+        assert!(ui2.state().keybinds.is_recording());
+
+        ui2.get_by_label("In shortcut set").click();
+        ui2.run();
+        ui2.get_by_label("resize").click();
+        ui2.run();
+        assert_eq!(
+            binds(&ui2).get("submap[resize],Mod+F"),
+            Some(&Value::from("window-close"))
+        );
+        assert!(ui2.state().keybinds.is_recording());
+        ui2.get_by_label("Press keys, click a mouse button, or scroll here (Esc to cancel)");
+
+        ui2.key_press(egui::Key::K);
+        ui2.run();
+        assert_eq!(
+            binds(&ui2).get("submap[resize],K"),
+            Some(&Value::from("window-close"))
+        );
+        assert!(binds(&ui2).get("submap[resize],Mod+F").is_none());
+        assert!(!ui2.state().keybinds.is_recording());
+
+        // 3. Filtering out the row being recorded clears recording so clipboard shortcuts keep
+        // working, both when other rows remain visible and when no rows match.
+        let (_temp3, _store3, mut ui3) = open_keybinds(
+            "[keybinds]\n\"Mod+F\" = \"window-close\"\n\"Mod+Q\" = \"window-focus-left\"\n",
+        );
+        let key_event = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        };
+        let ctx = ui3.ctx.clone();
+
+        ui3.get_by_label("Record shortcut for Mod+F").click();
+        ui3.run();
+        assert!(ui3.state().keybinds.is_recording());
+
+        ui3.state_mut().keybinds.filter = "Mod+Q".into();
+        ui3.run();
+        assert!(
+            ui3.query_by_label("Press keys, click a mouse button, or scroll here (Esc to cancel)")
+                .is_none()
+        );
+        assert!(!ui3.state().keybinds.is_recording());
+        let mut raw = egui::RawInput {
+            events: vec![key_event(egui::Key::C), key_event(egui::Key::X)],
+            ..Default::default()
+        };
+        ui3.state_mut().raw_input_hook(&ctx, &mut raw);
+        assert_eq!(raw.events, vec![egui::Event::Copy, egui::Event::Cut]);
+
+        // Also check when filtering hides every row.
+        ui3.get_by_label("Record shortcut for Mod+Q").click();
+        ui3.run();
+        assert!(ui3.state().keybinds.is_recording());
+
+        ui3.state_mut().keybinds.filter = "no-such-shortcut".into();
+        ui3.run();
+        assert!(!ui3.state().keybinds.is_recording());
+        let mut raw = egui::RawInput {
+            events: vec![key_event(egui::Key::C)],
+            ..Default::default()
+        };
+        ui3.state_mut().raw_input_hook(&ctx, &mut raw);
+        assert_eq!(raw.events, vec![egui::Event::Copy]);
+
+        // Clearing the filter does not silently re-enable the cleared recording.
+        ui3.state_mut().keybinds.filter.clear();
+        ui3.run();
+        assert!(!ui3.state().keybinds.is_recording());
     }
 }
