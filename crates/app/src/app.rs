@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::curves as core_curves;
 use umbriel_config_core::effects::{self as core_effects, BundledEffect};
 use umbriel_config_core::global_shortcuts::ReportedApp;
 use umbriel_config_core::input_devices::{self, InputDevice};
@@ -28,6 +29,7 @@ use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
 mod backups;
+pub(crate) mod curves;
 mod effects;
 mod environment;
 mod global_shortcuts;
@@ -106,6 +108,7 @@ pub struct App {
     keybinds: keybinds::State,
     global_shortcuts: global_shortcuts::State,
     environment: environment::State,
+    curves: curves::State,
     effects: effects::State,
     lists: list::State,
 }
@@ -194,6 +197,7 @@ impl App {
             keybinds: keybinds::State::default(),
             global_shortcuts: global_shortcuts::State::default(),
             environment: environment::State::default(),
+            curves: curves::State::default(),
             effects: effects::State::default(),
             lists: list::State::default(),
             umbriel,
@@ -347,6 +351,7 @@ impl App {
         self.confirmed.clear();
         self.global_shortcuts.reset();
         self.environment.reset();
+        self.curves.reset();
         self.effects.reset();
         self.lists.reset();
         Ok(self.global_shortcuts.on_config_reloaded(
@@ -422,8 +427,22 @@ impl App {
         let unsaved_effect = chosen_effect.as_deref().is_some_and(|name| {
             !core_effects::saved_effect_names(&self.loaded.effective).contains(name)
         });
+        // A custom curve or spring that is not yet saved on disk is also unknown to the running
+        // compositor, so previewing it would be refused and undo the user's choice.
+        let unsaved_curve = (opt.format.as_deref() == Some("curve"))
+            .then(|| new.as_ref().and_then(Value::as_str))
+            .flatten()
+            .is_some_and(|name| {
+                let active = core_curves::ActiveCurves::read(
+                    &self.loaded.owned,
+                    &self.saved,
+                    &self.loaded.effective,
+                );
+                (active.beziers.contains_key(name) || active.springs.contains_key(name))
+                    && !core_curves::saved_curve_names(&self.loaded.effective).contains(name)
+            });
         // A wrong resolution or a monitor turned off could leave the user without a picture.
-        if self.preview && path[0] != "output" && !unsaved_effect {
+        if self.preview && path[0] != "output" && !unsaved_effect && !unsaved_curve {
             if let Some(shown) = new.clone().or_else(|| control::default(opt)) {
                 self.confirmed
                     .entry(path.clone())
@@ -774,6 +793,7 @@ impl App {
         self.keybinds.reset();
         self.global_shortcuts.reset();
         self.environment.reset();
+        self.curves.reset();
         self.effects.reset();
         self.lists.reset();
         self.loaded.owned = self.saved.clone();
@@ -1014,6 +1034,10 @@ impl App {
                 self.effects_presets(ui, &opt, &known);
             } else if opt.path == "effects.pool" {
                 self.effects_pools(ui, &opt, &known);
+            } else if opt.path == "animation.beziers" {
+                self.custom_beziers(ui, &opt, &known);
+            } else if opt.path == "animation.springs" {
+                self.custom_springs(ui, &opt, &known);
             } else if opt.kind == "array_of_tables" {
                 self.list_editor(ui, &opt, &known);
             } else {
@@ -1407,6 +1431,7 @@ impl eframe::App for App {
         }
         self.confirm(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
+        self.ask_to_remove_curve(&ui.ctx().clone());
         self.ask_to_keep(&ui.ctx().clone());
         self.close(&ui.ctx().clone());
     }

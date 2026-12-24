@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use eframe::egui::{self, Color32};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::curves::ActiveCurves;
 use umbriel_config_core::effects::{self, BundledEffect};
 use umbriel_config_core::merge::External;
 use umbriel_config_core::monitors::{self, Mode, Monitor};
@@ -47,8 +48,8 @@ const NEVER_ZERO: &[&str] = &[
 #[derive(Default)]
 pub struct Known {
     pub monitors: Vec<Monitor>,
-    /// Named curves and springs the user defined.
-    curves: Vec<String>,
+    /// Active custom curves and springs (owned and external).
+    pub curves: ActiveCurves,
     /// Kind and name of each effect preset and pool.
     effects: Vec<(String, String)>,
     /// Those of them that are pools.
@@ -73,11 +74,6 @@ impl Known {
         monitors: Vec<Monitor>,
         actions: Rc<Vec<Action>>,
     ) -> Self {
-        let table = |section: &str, key: &str| {
-            let table = config.get(section).and_then(|s| s.get(key));
-            table.and_then(Value::as_table).cloned().unwrap_or_default()
-        };
-        let names = |table: Table| table.into_iter().map(|(name, _)| name);
         let list = |section: &str| {
             let items = config.get(section).and_then(Value::as_array);
             let name = |item: &Value| Some(item.get("name")?.as_str()?.to_owned());
@@ -131,9 +127,7 @@ impl Known {
             scratchpads: list("scratchpad"),
             submaps: binds.filter_map(submap).collect(),
             monitors,
-            curves: names(table("animation", "beziers"))
-                .chain(names(table("animation", "springs")))
-                .collect(),
+            curves: ActiveCurves::read(owned, saved, config),
             effects: all_effects,
             pools,
         }
@@ -178,6 +172,8 @@ pub enum Kind {
     Menu,
     BitDepth,
     Color,
+    /// A curve graph preview beside a menu of built-in and custom curves.
+    Curve,
     /// A menu of known values that also takes others.
     Suggest,
     Text,
@@ -222,9 +218,8 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         },
         ("enum", _) => Kind::Menu,
         ("color", _) => Kind::Color,
-        ("string", Some("curve" | "effect" | "accel_profile" | "output_mode" | "path")) => {
-            Kind::Suggest
-        }
+        ("string", Some("curve")) => Kind::Curve,
+        ("string", Some("effect" | "accel_profile" | "output_mode" | "path")) => Kind::Suggest,
         ("string", _) if names_monitor(opt) => Kind::Suggest,
         ("string", Some("action")) => Kind::Action,
         ("string", _) => Kind::Text,
@@ -349,6 +344,7 @@ impl Field<'_> {
                 chosen.parse().ok().map(Value::Integer)
             }
             Kind::Color => self.color(ui, current.as_str()?).map(Value::String),
+            Kind::Curve => self.curve(ui, current.as_str()?).map(Value::String),
             Kind::Suggest => self.suggest(ui, current.as_str()?).map(Value::String),
             Kind::Action => self.action(ui, current.as_str()?).map(Value::String),
             Kind::Text => self.line(ui, "", current.as_str()?).map(Value::String),
@@ -515,7 +511,13 @@ impl Field<'_> {
             Some("curve") => CURVES
                 .iter()
                 .map(|v| worded(v))
-                .chain(self.known.curves.iter().map(raw))
+                .chain(
+                    self.known
+                        .curves
+                        .names()
+                        .into_iter()
+                        .map(|v| (v.clone(), v)),
+                )
                 .collect(),
             Some("effect") => {
                 let is_overlay = self.opt.path == "effects.preset.<name>.overlay";
@@ -570,6 +572,24 @@ impl Field<'_> {
         monitors
             .map(|m| (m.name.clone(), monitor_name(m)))
             .collect()
+    }
+
+    fn curve(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
+        let resolved = self.known.curves.resolve(current);
+        let graph_name = self.text.with(
+            "curves-graph-name",
+            &[("name", &self.text.setting(&self.opt.path).0)],
+        );
+        ui.horizontal(|ui| {
+            crate::app::curves::draw_curve_preview(
+                ui,
+                resolved,
+                egui::Vec2::new(56.0, 36.0),
+                &graph_name,
+            );
+            self.suggest(ui, current)
+        })
+        .inner
     }
 
     fn suggest(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
