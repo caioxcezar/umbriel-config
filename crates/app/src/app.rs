@@ -216,10 +216,12 @@ impl App {
     }
 
     fn reload(&mut self) -> Result<(), Error> {
+        // Update status before loading so a restored or outside-changed config that cannot be
+        // parsed still reflects its on-disk status and syncs the watcher.
         let status = self.store.status()?;
+        self.set_status(status);
         self.loaded = self.store.load()?;
         self.saved = self.loaded.owned.clone();
-        self.set_status(status);
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
