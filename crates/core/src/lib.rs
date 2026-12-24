@@ -13,6 +13,7 @@ pub mod store;
 pub mod umbriel;
 pub mod value;
 pub mod windows;
+pub mod workspaces;
 
 pub use toml::{Table, Value};
 
