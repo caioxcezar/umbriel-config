@@ -47,6 +47,7 @@ pub(crate) struct State {
     /// Next scheduled follow-up refresh when an early reply still reflects pre-reload state.
     retry_at: Option<Instant>,
     retry_count: usize,
+    #[cfg(test)]
     retry_delays: Option<Vec<Duration>>,
 }
 
@@ -153,6 +154,7 @@ impl State {
     }
 
     fn next_retry_delay(&self) -> Option<Duration> {
+        #[cfg(test)]
         if let Some(delays) = &self.retry_delays {
             return delays.get(self.retry_count).copied();
         }
@@ -162,6 +164,12 @@ impl State {
     pub(crate) fn retry_remaining(&self) -> Option<Duration> {
         let at = self.retry_at?;
         Some(at.saturating_duration_since(Instant::now()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire_retry(&mut self) {
+        assert!(self.retry_at.is_some(), "expected a scheduled retry");
+        self.retry_at = Some(Instant::now());
     }
 
     fn is_stale(&self, app_id: &str, id: &str) -> bool {
@@ -1426,7 +1434,7 @@ mod tests {
             reply(talk(Some("Super+Q"), "config", "reserved")),
         );
         ui.state_mut().global_shortcuts.retry_delays =
-            Some(vec![Duration::from_millis(15), Duration::from_millis(25)]);
+            Some(vec![Duration::from_secs(60), Duration::from_secs(60)]);
 
         let calls_before_save = fake.calls();
         ui.get_by_label("Reserved by Umbriel");
@@ -1462,7 +1470,7 @@ mod tests {
 
         // Now Umbriel finishes reloading and reports that Alt+P is already in use.
         fake.set_reported(&reply(talk(Some("Alt+P"), "config", "in_use")));
-        std::thread::sleep(Duration::from_millis(30));
+        ui.state_mut().global_shortcuts.expire_retry();
         settle(&mut ui);
         ui.get_by_label("Already used by another shortcut");
         assert!(ui.query_by_label("Reserved by Umbriel").is_none());
@@ -1485,7 +1493,7 @@ mod tests {
         assert!(chord_fields(&ui).iter().all(|chord| chord != "Alt+P"));
 
         fake.set_reported(&reply(talk(Some("Super+P"), "stored", "none")));
-        std::thread::sleep(Duration::from_millis(30));
+        ui.state_mut().global_shortcuts.expire_retry();
         settle(&mut ui);
         assert!(
             ui.query_by_label("Already used by another shortcut")
@@ -1580,7 +1588,7 @@ mod tests {
             "[global_shortcuts.\"org.example.App\"]\n\"push-to-talk\" = \"\"\n",
             example_app(vec![talk(None, "config", "disabled")]),
         );
-        ui.state_mut().global_shortcuts.retry_delays = Some(vec![Duration::from_millis(15)]);
+        ui.state_mut().global_shortcuts.retry_delays = Some(vec![Duration::from_secs(60)]);
         ui.get_by_label("Turned off");
         assert!(ui.query_by_label_contains("Conflict").is_none());
 
@@ -1595,8 +1603,9 @@ mod tests {
         assert!(ui.state().global_shortcuts.retry_remaining().is_some());
 
         fake.set_reported(&example_app(vec![talk(Some("Ctrl+M"), "stored", "none")]));
-        std::thread::sleep(Duration::from_millis(20));
+        ui.state_mut().global_shortcuts.expire_retry();
         settle(&mut ui);
+        assert!(ui.state().global_shortcuts.retry_remaining().is_none());
         assert_eq!(chord_fields(&ui), ["Ctrl+M"]);
     }
 }
