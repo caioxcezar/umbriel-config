@@ -10,7 +10,7 @@ use umbriel_config_core::merge::Loaded;
 use umbriel_config_core::monitors::{Monitor, number, position};
 use umbriel_config_core::schema::{Opt, Schema};
 use umbriel_config_core::store::{Backup, Plan, Status, Store};
-use umbriel_config_core::umbriel::Umbriel;
+use umbriel_config_core::umbriel::{self, Umbriel};
 use umbriel_config_core::{Error, Table, Value, value};
 
 use crate::arrange;
@@ -78,7 +78,7 @@ impl App {
         };
         let mut sections = schema.sections();
         Text::sort(&mut schema, &mut sections);
-        Ok(Self {
+        let mut app = Self {
             sections,
             text,
             status,
@@ -105,7 +105,11 @@ impl App {
             schema,
             loaded,
             preview,
-        })
+        };
+        if preview {
+            app.clear_leftover_previews();
+        }
+        Ok(app)
     }
 
     fn dirty(&self) -> bool {
@@ -119,19 +123,55 @@ impl App {
         Ok(())
     }
 
+    /// Ends previews recorded by an earlier run that did not exit cleanly.
+    fn clear_leftover_previews(&mut self) {
+        let stale = match self.store.previews() {
+            Ok(stale) if stale.is_empty() => return,
+            Ok(stale) => stale,
+            Err(error) => {
+                self.message = self.text.error(&error);
+                return;
+            }
+        };
+        for path in stale {
+            if let Err(error) = self.umbriel.end_stale_preview(&path) {
+                self.message = self.text.with(
+                    "preview-end-failed",
+                    &[("reason", &self.text.error(&error))],
+                );
+                self.previewed.insert(path);
+            }
+        }
+        self.persist_previews();
+    }
+
+    fn persist_previews(&mut self) {
+        if let Err(error) = self.store.save_previews(&self.previewed) {
+            self.message = self.text.error(&error);
+        }
+    }
+
     fn end_previews(&mut self) {
+        if self.previewed.is_empty() {
+            return;
+        }
         for path in std::mem::take(&mut self.previewed) {
             if let Err(error) = self.umbriel.end_preview(&path) {
                 self.message = self.text.with(
                     "preview-end-failed",
                     &[("reason", &self.text.error(&error))],
                 );
+                if !umbriel::is_gone(&error) {
+                    self.previewed.insert(path);
+                }
             }
         }
+        self.persist_previews();
     }
 
     fn apply(&mut self, opt: &Opt, path: &[String], new: Option<Value>) {
         let (path, new) = self.keep_sibling(path, new);
+        self.message.clear();
         // A wrong resolution or a monitor turned off could leave the user without a picture.
         if self.preview
             && path[0] != "output"
@@ -151,7 +191,6 @@ impl App {
             }
             self.track_preview(path.clone());
         }
-        self.message.clear();
         match new {
             Some(new) => value::set(&mut self.loaded.owned, &path, new),
             None => {
@@ -171,6 +210,7 @@ impl App {
         }
         self.previewed.retain(|p| !p.starts_with(&path));
         self.previewed.insert(path);
+        self.persist_previews();
     }
 
     /// After a reset without a known default there is nothing to preview instead. Ends the previews
@@ -182,6 +222,9 @@ impl App {
             .filter(|p| p.starts_with(path) || path.starts_with(p))
             .cloned()
             .collect();
+        if affected.is_empty() {
+            return;
+        }
         for path in affected {
             let result = self.umbriel.end_preview(&path).and_then(|()| {
                 self.previewed.remove(&path);
@@ -199,6 +242,7 @@ impl App {
                 );
             }
         }
+        self.persist_previews();
     }
 
     /// Scroll speed is one number or a table with one per direction. Setting one direction must

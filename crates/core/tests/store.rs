@@ -706,3 +706,36 @@ fn safe04_failed_restore_does_not_leave_a_new_folder() {
     assert!(matches!(store.restore(&backup), Err(Error::Io(..))));
     assert!(!store.config_dir.exists());
 }
+
+#[test]
+fn safe05_previews_are_recorded_in_state_folder_and_removed_when_empty() {
+    use std::collections::BTreeSet;
+
+    let (_temp, store) = setup(SPLIT);
+    let record = store.state_dir.join("previews.json");
+    assert!(!record.exists());
+    assert!(store.previews().unwrap().is_empty());
+
+    let paths: BTreeSet<Vec<String>> = [
+        vec!["layout".into(), "gap".into()],
+        vec!["input".into(), "mouse".into(), "scroll_factor".into()],
+    ]
+    .into();
+    store.save_previews(&paths).unwrap();
+    assert!(record.exists());
+    assert_eq!(store.previews().unwrap(), paths);
+
+    store.save_previews(&BTreeSet::new()).unwrap();
+    assert!(!record.exists());
+    assert!(store.previews().unwrap().is_empty());
+    // Clearing again when nothing is recorded is a no-op.
+    store.save_previews(&BTreeSet::new()).unwrap();
+}
+
+#[test]
+fn safe05_corrupt_previews_file_returns_parse_error() {
+    let (_temp, store) = setup(SPLIT);
+    fs::create_dir_all(&store.state_dir).unwrap();
+    fs::write(store.state_dir.join("previews.json"), "not json").unwrap();
+    assert!(matches!(store.previews(), Err(Error::Parse(..))));
+}

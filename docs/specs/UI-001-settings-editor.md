@@ -51,7 +51,8 @@ must, first milestone.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
 - **Save** writes the files, then ends previews, which would otherwise hide later file changes.
-- **Discard** and closing the app end previews. A crash leaves them active. UNSPECIFIED (OQ-003)
+- **Discard** and closing the app end previews. Active previews are recorded in the state folder, so
+  on start the app ends any left by a crash without touching other overrides.
 - **Closing** with unsaved changes asks: "Save and close", "Discard and close" or "Stay". Escape or a
   click outside the question means "Stay". An edit still being typed or dragged is finished first and
   counts as a change. If the save fails, or Umbriel refuses that last edit, the window stays open and

@@ -102,6 +102,25 @@ impl Umbriel {
     pub fn end_preview(&self, path: &[String]) -> Result<()> {
         succeed(self.config(&["unset", &value::dotted(path)])?)
     }
+
+    /// Ends a preview left by an earlier run. Succeeds when the override is already gone or no
+    /// compositor is running, because runtime overrides do not outlive the compositor.
+    pub fn end_stale_preview(&self, path: &[String]) -> Result<()> {
+        match self.end_preview(path) {
+            Ok(()) => Ok(()),
+            Err(error) if is_gone(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Whether Umbriel says there is no override to end or no compositor is running.
+pub fn is_gone(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Refused(reason)
+            if reason.contains("no runtime override") || reason.contains("umbriel socket")
+    )
 }
 
 impl Validator for Umbriel {
