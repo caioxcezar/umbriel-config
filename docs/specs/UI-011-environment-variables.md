@@ -21,13 +21,23 @@ should, milestone M2.
     present, or when the value contains a NUL character.
   - "Add" (enabled only when the name and value are valid) and "Cancel" buttons.
 - Variable list:
-  - Sorted alphabetically by name. When none are set, shows "No environment variables set."
-  - Each row has:
+  - Sorted alphabetically by name, combining variables set by the app with variables set only by
+    external included files (CFG-001, UI-001). When neither sets any, shows "No environment
+    variables set."
+  - Each row owned by the app has:
     - Monospace "Name" text field (accessible name identifies the variable).
     - Monospace "Value" text field (accessible name identifies the variable).
     - "Remove" button (accessible name identifies the variable).
     - Inline refusal reason if a pending rename or existing persisted name is invalid, reserved, or
       duplicate, or if a pending value contains a NUL character.
+  - Each row set only by an external file has:
+    - Monospace variable name.
+    - Editable monospace "Value" text field (accessible name identifies the variable) to override
+      it in the app's configuration.
+    - "Set by another file" mark (UI-001).
+    - Inline refusal reason if the external name is invalid or reserved (in which case the value
+      field is disabled so it is not copied into the owned configuration), or if a pending value
+      contains a NUL character.
 - Every control has an accessible name, and every user-visible text comes from the language files
   (I18N-001).
 
@@ -55,6 +65,16 @@ should, milestone M2.
 - **Removing:**
   - Removing a variable deletes its key from `[environment]`. Removing the last variable removes
     the empty `[environment]` table from the owned configuration.
+- **External files:**
+  - Variables present in the effective configuration only through external included files (not in
+    the owned or last-saved configuration) are listed with their value and marked "Set by another
+    file". Names present in the last-saved owned configuration are excluded so removing an owned
+    variable does not show its stale effective value as external before saving.
+  - Editing an external variable's value (or adding or renaming an owned variable to the same name)
+    creates an owned entry in `sections/environment.toml` that overrides the external file and
+    clears the "Set by another file" mark.
+  - Removing an owned override deletes it from `sections/environment.toml`; once saved, the
+    external file's value takes effect again and reappears marked "Set by another file".
 
 ## 5. Data and external calls
 Reads and writes `[environment]` string entries in `sections/environment.toml`, validated on save

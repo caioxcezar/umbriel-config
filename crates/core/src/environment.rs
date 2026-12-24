@@ -115,6 +115,21 @@ pub fn entries(table: &Table) -> Vec<(String, String)> {
     items
 }
 
+/// Returns `[environment]` entries that come only from external included files, in alphabetical
+/// order. Keys present in `owned` are overridden by the app; keys present in `saved` are excluded
+/// because removed owned values still remain in `effective` until the next save.
+pub fn external_entries(owned: &Table, saved: &Table, effective: &Table) -> Vec<(String, String)> {
+    let owned_env = owned.get("environment").and_then(Value::as_table);
+    let saved_env = saved.get("environment").and_then(Value::as_table);
+    entries(effective)
+        .into_iter()
+        .filter(|(name, _)| {
+            owned_env.is_none_or(|env| !env.contains_key(name))
+                && saved_env.is_none_or(|env| !env.contains_key(name))
+        })
+        .collect()
+}
+
 /// Adds a new environment variable. Fails if the name is invalid, reserved, or already present,
 /// or if the value contains a NUL byte.
 pub fn add(table: &mut Table, name: &str, val: &str) -> Result<(), EditError> {
@@ -276,6 +291,27 @@ mod tests {
         assert!(root.contains_key("environment"));
         remove(&mut root, "MOZ_ENABLE_WAYLAND");
         assert!(!root.contains_key("environment"));
+    }
+
+    #[test]
+    fn list08_external_entries_excludes_owned_and_saved() {
+        let mut owned = Table::new();
+        let mut saved = Table::new();
+        let mut effective = Table::new();
+
+        // Effective has EXTERNAL_ONLY, OVERRIDDEN, and REMOVED_OWNED.
+        add(&mut effective, "EXTERNAL_ONLY", "ext").unwrap();
+        add(&mut effective, "OVERRIDDEN", "new").unwrap();
+        add(&mut effective, "REMOVED_OWNED", "old").unwrap();
+
+        // Owned currently has OVERRIDDEN; REMOVED_OWNED was removed since last save.
+        add(&mut owned, "OVERRIDDEN", "new").unwrap();
+        add(&mut saved, "REMOVED_OWNED", "old").unwrap();
+
+        assert_eq!(
+            external_entries(&owned, &saved, &effective),
+            vec![("EXTERNAL_ONLY".into(), "ext".into())]
+        );
     }
 
     #[test]

@@ -58,6 +58,12 @@ struct NewVariable {
     value: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Owned,
+    External,
+}
+
 impl App {
     pub(super) fn environment(&mut self, ui: &mut egui::Ui) {
         let editable = self.editable();
@@ -93,23 +99,34 @@ impl App {
             ui.separator();
         }
 
-        let entries = environment::entries(&self.loaded.owned);
-        let owned_empty = entries.is_empty();
+        let owned = environment::entries(&self.loaded.owned);
+        let external =
+            environment::external_entries(&self.loaded.owned, &self.saved, &self.loaded.effective);
+        let mut all: Vec<(String, String, Source)> = owned
+            .into_iter()
+            .map(|(k, v)| (k, v, Source::Owned))
+            .chain(external.into_iter().map(|(k, v)| (k, v, Source::External)))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        let all_empty = all.is_empty();
 
         let needle = self.environment.filter.trim().to_lowercase();
         let words: Vec<&str> = needle.split_whitespace().collect();
 
-        let visible: Vec<(String, String)> = entries
+        let visible: Vec<(String, String, Source)> = all
             .into_iter()
-            .filter(|(name, value)| {
+            .filter(|(name, value, source)| {
                 if words.is_empty() {
                     return true;
                 }
-                let shown_name = self
-                    .environment
-                    .pending_names
-                    .get(name)
-                    .map_or(name.as_str(), String::as_str);
+                let shown_name = match source {
+                    Source::Owned => self
+                        .environment
+                        .pending_names
+                        .get(name)
+                        .map_or(name.as_str(), String::as_str),
+                    Source::External => name.as_str(),
+                };
                 let shown_value = self
                     .environment
                     .pending_values
@@ -121,14 +138,17 @@ impl App {
             .collect();
 
         if visible.is_empty() {
-            if owned_empty {
+            if all_empty {
                 ui.weak(self.text.get("env-empty"));
             } else {
                 ui.weak(self.text.get("nothing-found"));
             }
         } else {
-            for (name, value) in visible {
-                self.env_row(ui, editable, &name, &value);
+            for (name, value, source) in visible {
+                match source {
+                    Source::Owned => self.env_row(ui, editable, &name, &value),
+                    Source::External => self.external_env_row(ui, editable, &name, &value),
+                }
                 ui.separator();
             }
             if editable && self.resolve_pending_env_names() {
@@ -385,6 +405,76 @@ impl App {
             );
         }
         if let Some(pending_val) = self.environment.pending_values.get(&current_name)
+            && let Err(err) = environment::validate_value(pending_val)
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                value_error_text(&self.text, err),
+            );
+        }
+    }
+
+    fn external_env_row(&mut self, ui: &mut egui::Ui, editable: bool, name: &str, value: &str) {
+        let displayed_value = self
+            .environment
+            .pending_values
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| value.to_owned());
+        let name_check = environment::validate_name(name);
+        let row_id = self.environment.row_id(name);
+        let mut updated_value: Option<String> = None;
+
+        ui.push_id(("env-row", self.generation, row_id), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.text.get("env-name"));
+                ui.label(RichText::new(name).monospace());
+
+                ui.add_enabled_ui(editable && name_check.is_ok(), |ui| {
+                    ui.label(self.text.get("env-value"));
+                    let value_accessible = self.text.with("env-value-for", &[("name", name)]);
+                    if let Some(typed) = self.draft_env_line(
+                        ui,
+                        row_id,
+                        "value",
+                        &displayed_value,
+                        value_accessible,
+                        260.0,
+                    ) {
+                        updated_value = Some(typed);
+                    }
+                });
+
+                ui.weak(self.text.get("set-elsewhere"));
+            });
+        });
+
+        if let Some(new_val) = updated_value {
+            if new_val == value {
+                self.environment.pending_values.remove(name);
+            } else {
+                match environment::set_value(&mut self.loaded.owned, name, &new_val) {
+                    Ok(()) => {
+                        self.environment.pending_values.remove(name);
+                        self.message.clear();
+                        ui.ctx().request_repaint();
+                    }
+                    Err(_) => {
+                        self.environment
+                            .pending_values
+                            .insert(name.to_owned(), new_val);
+                    }
+                }
+            }
+        }
+
+        if let Err(err) = name_check {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                name_error_text(&self.text, name, err),
+            );
+        }
+        if let Some(pending_val) = self.environment.pending_values.get(name)
             && let Err(err) = environment::validate_value(pending_val)
         {
             ui.colored_label(
@@ -832,5 +922,91 @@ mod tests {
                 ("DDD".into(), "updated".into()),
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list08_external_variables_are_listed_marked_and_can_be_overridden() {
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("external.toml");
+        std::fs::write(&ext_file, "[environment]\nEDITOR = \"hx\"\n").unwrap();
+        let config = format!("[include]\nfiles = [{:?}]\n", ext_file.to_str().unwrap());
+
+        let (_temp, store, mut ui) = open_environment(&config);
+
+        // External variable is listed with its value and marked "Set by another file".
+        assert!(ui.query_by_label("No environment variables set.").is_none());
+        assert!(ui.query_by_label("EDITOR").is_some());
+        assert!(ui.query_by_label("Set by another file").is_some());
+        assert_eq!(
+            ui.get(By::new().label("Value for EDITOR").role(Role::TextInput))
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("hx")
+        );
+        assert!(ui.query_by_label("Remove EDITOR").is_none());
+
+        // Filtering applies to external variables and does not show the empty-list message.
+        type_into(&mut ui, "Filter variables", "nomatch");
+        assert!(ui.query_by_label("Nothing to show.").is_some());
+        assert!(ui.query_by_label("No environment variables set.").is_none());
+        replace_field(&mut ui, "Filter variables", "");
+        assert!(ui.query_by_label("Set by another file").is_some());
+
+        // Editing the value overrides it in the owned config and clears the external mark.
+        replace_field(&mut ui, "Value for EDITOR", "nvim");
+        assert_eq!(
+            environment::entries(&ui.state().loaded.owned),
+            vec![("EDITOR".into(), "nvim".into())]
+        );
+        assert!(ui.query_by_label("Set by another file").is_none());
+        assert!(ui.query_by_label("Remove EDITOR").is_some());
+
+        // Saving persists the override.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(
+            ui.query_by_label(
+                "Saved. Restart Umbriel for environment variable changes to take effect."
+            )
+            .is_some()
+        );
+        let reloaded = store.load().unwrap();
+        assert_eq!(
+            environment::entries(&reloaded.owned),
+            vec![("EDITOR".into(), "nvim".into())]
+        );
+
+        // Removing the owned override hides it until save (not resurrected from stale effective).
+        ui.get_by_label("Remove EDITOR").click();
+        ui.run();
+        assert!(ui.query_by_label("Set by another file").is_none());
+        assert!(ui.query_by_label("No environment variables set.").is_some());
+
+        // Saving reloads effective from disk, so the external variable reappears.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(ui.query_by_label("No environment variables set.").is_none());
+        assert!(ui.query_by_label("Set by another file").is_some());
+        assert_eq!(
+            ui.get(By::new().label("Value for EDITOR").role(Role::TextInput))
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("hx")
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list08_removing_saved_owned_variable_does_not_mark_it_external() {
+        let (_temp, _store, mut ui) = open_environment("[environment]\nEDITOR = \"hx\"\n");
+
+        ui.get_by_label("Remove EDITOR").click();
+        ui.run();
+
+        assert!(ui.query_by_label("Set by another file").is_none());
+        assert!(ui.query_by_label("No environment variables set.").is_some());
     }
 }
