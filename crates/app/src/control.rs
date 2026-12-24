@@ -154,6 +154,10 @@ pub enum Kind {
     Choices,
     /// Any number of texts.
     Texts,
+    /// One text or a list of texts (such as regex match patterns).
+    TextOrTexts,
+    /// Either a whole number or a text (such as a workspace index or name).
+    IntOrString,
     /// Any number of numbers with limits.
     Sliders,
     /// A fixed number of plain numbers.
@@ -189,6 +193,8 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("string", _) => Kind::Text,
         ("string_array" | "enum_or_array", _) if !opt.values.is_empty() => Kind::Choices,
         ("string_array", _) => Kind::Texts,
+        ("string_or_string_array", _) => Kind::TextOrTexts,
+        ("int_or_string", _) => Kind::IntOrString,
         ("float_array", _) if opt.min.is_some() => Kind::Sliders,
         ("float_array", _) if opt.path.ends_with(".calibration_matrix") => Kind::Numbers,
         ("int_or_string_array", _) if opt.path.ends_with(".workspaces") => Kind::Workspaces,
@@ -219,6 +225,7 @@ pub fn initial(opt: &Opt) -> Value {
             .to_vec()
             .into(),
         "string_array" | "enum_or_array" => Value::Array(Vec::new()),
+        "int_or_string" => Value::Integer(1),
         _ => Value::String(match opt.format.as_deref() {
             Some("curve") => "easeout".into(),
             Some("action") => "overview-open".into(),
@@ -288,6 +295,8 @@ impl Field<'_> {
             Kind::Text => self.line(ui, "", current.as_str()?).map(Value::String),
             Kind::Choices => self.choices(ui, current),
             Kind::Texts => self.texts(ui, current.as_array()?).map(Value::Array),
+            Kind::TextOrTexts => self.text_or_texts(ui, current),
+            Kind::IntOrString => self.int_or_string(ui, current),
             Kind::Sliders => self.sliders(ui, current.as_array()?).map(Value::Array),
             Kind::Numbers => {
                 let mut items = current.as_array()?.clone();
@@ -625,6 +634,75 @@ impl Field<'_> {
         ui.data_mut(|d| d.insert_temp(id, adding));
         new.retain(|item| item.as_str() != Some(""));
         (new != current).then_some(new)
+    }
+
+    fn text_or_texts(&self, ui: &mut egui::Ui, current: &Value) -> Option<Value> {
+        let items: Vec<String> = match current {
+            Value::String(one) => vec![one.clone()],
+            Value::Array(list) => list
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            _ => return None,
+        };
+        let mut new = items.clone();
+        let id = egui::Id::unique(("adding", self.key));
+        let mut adding = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+        ui.vertical(|ui| {
+            if new.is_empty() {
+                if let Some(text) = self.line(ui, "0", "") {
+                    new.push(text);
+                }
+            } else {
+                for (i, item) in items.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if let Some(text) = self.line(ui, &i.to_string(), item) {
+                            new[i] = text;
+                        }
+                        if items.len() > 1 && ui.small_button(self.text.get("remove")).clicked() {
+                            new.remove(i);
+                        }
+                    });
+                }
+            }
+            if adding {
+                if let Some(text) = self.line(ui, "new", "") {
+                    if !text.is_empty() {
+                        new.push(text);
+                    }
+                    adding = false;
+                }
+            } else if ui.small_button(self.text.get("add")).clicked() {
+                adding = true;
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, adding));
+        if new == items {
+            return None;
+        }
+        // Drop extra empty entries, but allow a single empty string while editing.
+        if new.len() > 1 {
+            new.retain(|item| !item.is_empty());
+        }
+        Some(match new.len() {
+            0 => Value::String(String::new()),
+            1 => Value::String(new.remove(0)),
+            _ => Value::Array(new.into_iter().map(Value::String).collect()),
+        })
+    }
+
+    fn int_or_string(&self, ui: &mut egui::Ui, current: &Value) -> Option<Value> {
+        let shown = match current {
+            Value::Integer(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            _ => return None,
+        };
+        let typed = self.line(ui, "", &shown)?;
+        let trimmed = typed.trim();
+        Some(match trimmed.parse::<i64>() {
+            Ok(n) => Value::Integer(n),
+            Err(_) => Value::String(typed),
+        })
     }
 
     fn sliders(&self, ui: &mut egui::Ui, current: &[Value]) -> Option<Vec<Value>> {

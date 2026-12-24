@@ -32,13 +32,37 @@ must, first milestone.
 | Several of a fixed set | Checkboxes, with "Move up" when the order matters |
 | Curve, effect, monitor, acceleration, resolution, color profile | Menu of what exists, and "Custom…" for typing |
 | List of texts or numbers | One row each, with "Add" and "Remove" |
+| One text or list of texts | Text field, with "Add" to add more values and "Remove" when more than one is set |
+| Number or text | Text field (saved as a number when it is a whole number, otherwise as text) |
+| List of entries with settings | Shared list editor (below) |
 | Action of a screen corner | Action picker (UI-004) |
 | Keyboard shortcuts | Shortcuts editor (UI-003) |
 | Monitor position | Draggable rectangles (UI-002) |
 | Other text | Text field |
 
-- Rules, devices, named workspaces, scratchpads, app shortcuts, effects, custom curves and
-  environment variables show "Needs its own editor, not built yet".
+- App shortcuts, effects, custom curves and environment variables show "Needs its own editor, not
+  built yet".
+
+### Shared editor for lists of entries
+Window rules, panel rules, input devices, named workspaces, scratchpads and sandboxed app rules
+(`array_of_tables` collections) share one list and entry editor:
+- **List view:** shows an "Add entry" button and one row per entry. When there are none, it shows
+  "No entries yet."
+- **Readable summary:** each row shows a one-line summary built from the entry's subject (its `name`
+  or `match` criteria, with outer `^…$` regex anchors stripped for display) and its configured
+  settings (for example, `Firefox: Default floating`, or `Empty entry` when nothing is set yet).
+  Extra settings beyond the first three are summarized as a count.
+- **Entry actions:** each row has "Edit" / "Hide" to expand or collapse its settings, "Move up" and
+  "Move down" to reorder it, "Copy" to duplicate it right after itself, and "Remove" to delete it.
+  Every button has an accessible name that includes the entry's summary.
+- **Entry view:** an expanded entry shows only the settings currently set on it, each using the
+  standard control for its schema type and a "Remove" button to unset it. Unknown keys from a newer
+  Umbriel are preserved.
+- **Adding settings:** a searchable "Add setting…" menu offers the remaining settings from the
+  schema for that collection (`<collection>[].*`), excluding those already present on the entry.
+- **Saving:** changes to list entries apply when the user saves (no live preview). Removing all
+  entries removes the collection key from the owned configuration. Unfinished edits inside an entry
+  are committed on section switch or window close.
 
 ## 4. Behavior
 - Until the configuration is Managed (CFG-001), controls are disabled and a banner offers setup.
@@ -72,6 +96,9 @@ must, first milestone.
 - [ ] Closing with unsaved changes asks whether to save, discard or stay; without changes it does not.
 - [ ] A failed save on closing keeps the window open and shows the reason.
 - [ ] After Save or Discard, no preview started by the app remains active.
+- [ ] In the shared list editor, entries can be added, copied, removed and reordered.
+- [ ] An expanded entry shows only the settings it has, and offers the others from the schema.
+- [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies
 CFG-001, I18N-001.

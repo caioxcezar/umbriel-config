@@ -3,6 +3,7 @@
 pub mod action;
 pub mod keybinds;
 pub mod layout;
+pub mod list;
 pub mod merge;
 pub mod monitors;
 pub mod schema;

@@ -98,7 +98,11 @@ impl Text {
     pub fn setting(&self, path: &str) -> (String, String) {
         let id = setting_id(path);
         let name = self.find(&id, None, &[]).unwrap_or_else(|| {
-            let rest = path.split_once('.').map_or(path, |(_, rest)| rest);
+            let rest = path
+                .split_once("[].")
+                .map(|(_, rest)| rest)
+                .or_else(|| path.split_once('.').map(|(_, rest)| rest))
+                .unwrap_or(path);
             humanize(&rest.replace('.', " "))
         });
         (
@@ -232,7 +236,9 @@ fn ids(file: &str) -> impl Iterator<Item = &str> {
 fn setting_id(path: &str) -> String {
     format!(
         "setting-{}",
-        path.replace("<name>", "any").replace('.', "-")
+        path.replace("<name>", "any")
+            .replace("[]", "")
+            .replace('.', "-")
     )
 }
 
@@ -430,6 +436,7 @@ pub mod tests {
             include_str!("app.rs"),
             include_str!("app/backups.rs"),
             include_str!("app/keybinds.rs"),
+            include_str!("app/list.rs"),
             include_str!("arrange.rs"),
             include_str!("control.rs"),
             include_str!("control/action.rs"),

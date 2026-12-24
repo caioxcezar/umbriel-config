@@ -61,6 +61,15 @@ impl Schema {
             .filter(|o| o.path.starts_with("output.<name>.") && o.kind != "table")
     }
 
+    /// Leaf settings an entry of an `array_of_tables` collection (such as `window_rule` or
+    /// `input.device`) can have.
+    pub fn per_entry<'a>(&'a self, collection: &str) -> impl Iterator<Item = &'a Opt> {
+        let prefix = format!("{collection}[].");
+        self.options
+            .iter()
+            .filter(move |o| o.path.starts_with(&prefix) && o.kind != "table")
+    }
+
     /// Top-level keys in alphabetical order, without `include`, which the app owns.
     pub fn sections(&self) -> Vec<String> {
         let names: std::collections::BTreeSet<_> = self
