@@ -558,3 +558,106 @@ fn key01_a_picked_action_is_previewed_and_a_refused_one_undone() {
     ui.run();
     session.assert_no_override(KEY);
 }
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe05_active_previews_are_recorded_and_cleared_on_clean_end() {
+    let session = Session::start();
+    let record = session.place.store.state_dir.join("previews.json");
+    assert!(!record.exists());
+
+    let mut ui = session.open();
+    type_gap(&mut ui, "17");
+    let expected: BTreeSet<Vec<String>> = [vec!["layout".into(), "gap".into()]].into();
+    assert!(record.exists());
+    assert_eq!(session.place.store.previews().unwrap(), expected);
+
+    ui.get_by_label("Discard").click();
+    ui.run();
+    assert!(!record.exists());
+    assert!(session.place.store.previews().unwrap().is_empty());
+
+    // Resetting a setting without a default withdraws and clears the record too.
+    find(&mut ui, "animation.border.curve");
+    ui.get_by_label("Set").click();
+    ui.run();
+    assert!(record.exists());
+    ui.get_by_label("Reset").click();
+    ui.run();
+    assert!(!record.exists());
+    assert!(session.place.store.previews().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe05_crash_recovery_ends_leftover_previews_and_keeps_others() {
+    let session = Session::start();
+    // Another program's or user's runtime override that the app must not touch.
+    session
+        .place
+        .config(&["set", "appearance.border_width", "7"])
+        .unwrap();
+    assert_eq!(session.get("appearance.border_width"), "7");
+
+    let mut ui = session.open();
+    type_gap(&mut ui, "17");
+    assert_eq!(session.get("layout.gap"), "17");
+    assert!(session.place.store.state_dir.join("previews.json").exists());
+
+    // Simulate a crash: drop the app without Save, Discard, or on_exit.
+    drop(ui);
+    assert_eq!(session.get("layout.gap"), "17");
+
+    // On start, the next run ends the crashed preview and leaves the other override active.
+    let ui = session.open();
+    assert_eq!(ui.state().message, "");
+    assert_eq!(session.get("layout.gap"), "3");
+    session.assert_no_override("layout.gap");
+    assert_eq!(session.get("appearance.border_width"), "7");
+    session
+        .place
+        .config(&["unset", "appearance.border_width"])
+        .unwrap();
+    assert!(!session.place.store.state_dir.join("previews.json").exists());
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe05_startup_handles_already_gone_previews_and_preview_off() {
+    let paths: BTreeSet<Vec<String>> = [vec!["layout".into(), "gap".into()]].into();
+
+    // Compositor running, but the recorded override is already gone (e.g. compositor restarted).
+    let session = Session::start();
+    session.place.store.save_previews(&paths).unwrap();
+    let ui = session.open();
+    assert_eq!(ui.state().message, "");
+    assert!(session.place.store.previews().unwrap().is_empty());
+    drop(ui);
+
+    // No compositor running at all: leftover record is cleared silently.
+    let place = Place::new();
+    place.store.save_previews(&paths).unwrap();
+    let app = App::new(
+        place.umbriel.clone(),
+        place.store.clone(),
+        true,
+        Text::new("en-US"),
+    )
+    .unwrap();
+    assert_eq!(app.message, "");
+    assert!(place.store.previews().unwrap().is_empty());
+
+    // With preview off (e.g. --config-dir), startup does not touch the compositor or record.
+    session.place.config(&["set", "layout.gap", "17"]).unwrap();
+    session.place.store.save_previews(&paths).unwrap();
+    let app = App::new(
+        session.place.umbriel.clone(),
+        session.place.store.clone(),
+        false,
+        Text::new("en-US"),
+    )
+    .unwrap();
+    assert_eq!(app.message, "");
+    assert_eq!(session.get("layout.gap"), "17");
+    assert_eq!(session.place.store.previews().unwrap(), paths);
+}
