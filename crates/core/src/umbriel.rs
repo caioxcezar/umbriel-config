@@ -11,6 +11,7 @@ use serde::Deserialize;
 use toml::Value;
 
 use crate::action::{self, Action};
+use crate::layers::OpenLayer;
 use crate::monitors::Monitor;
 use crate::schema::Schema;
 use crate::windows::OpenWindow;
@@ -144,6 +145,15 @@ impl Umbriel {
     /// Currently open windows.
     pub fn windows(&self) -> Result<Vec<OpenWindow>> {
         let output = self.run(self.command().args(["windows", "--json"]))?;
+        if !output.status.success() {
+            return succeed(output).map(|()| Vec::new());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| Error::UnexpectedReply(e.to_string()))
+    }
+
+    /// Currently open panels (layer-shell surfaces).
+    pub fn layers(&self) -> Result<Vec<OpenLayer>> {
+        let output = self.run(self.command().args(["layers", "--json"]))?;
         if !output.status.success() {
             return succeed(output).map(|()| Vec::new());
         }
@@ -438,5 +448,38 @@ mod tests {
         fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
         assert!(matches!(umbriel.windows(), Err(Error::Refused(_))));
+    }
+
+    #[test]
+    fn list03_layers_parses_umbriel_json_and_handles_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("fake-umbriel");
+        let payload = serde_json::json!([
+            {
+                "namespace": "noctalia-bar-default",
+                "layer": "top",
+                "output": "eDP-1",
+                "mapped": true
+            },
+            {
+                "namespace": "noctalia-wallpaper",
+                "layer": "background"
+            }
+        ]);
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        let umbriel = Umbriel::isolated(script.clone(), vec![("PATH".into(), path_env.clone())]);
+
+        let layers = umbriel.layers().unwrap();
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].namespace, "noctalia-bar-default");
+        assert_eq!(layers[0].layer, "top");
+        assert_eq!(layers[1].namespace, "noctalia-wallpaper");
+        assert_eq!(layers[1].layer, "background");
+
+        fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
+        let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
+        assert!(matches!(umbriel.layers(), Err(Error::Refused(_))));
     }
 }
