@@ -18,6 +18,7 @@ knows the folder's state and structure.
 | UI-008 | [Named workspaces](specs/UI-008-named-workspaces.md) |
 | UI-009 | [Scratchpads](specs/UI-009-scratchpads.md) |
 | UI-010 | [App shortcuts](specs/UI-010-app-shortcuts.md) |
+| UI-011 | [Environment variables](specs/UI-011-environment-variables.md) |
 | UI-015 | [Backups and restoring](specs/UI-015-backups.md) |
 | UI-016 | [App settings](specs/UI-016-app-settings.md) |
 | UI-017 | [About](specs/UI-017-about.md) |
@@ -27,7 +28,6 @@ Reserved for specs that are not written yet. The issue that builds one writes it
 
 | ID | Spec |
 | --- | --- |
-| UI-011 | Environment variables |
 | UI-012 | Rules for sandboxed apps |
 | UI-013 | Effects and effect groups |
 | UI-014 | Custom curves and springs |
