@@ -25,6 +25,8 @@ pub struct Loaded {
     pub absorbed: Vec<PathBuf>,
     /// Includes that belong to someone else: optional ones, and files outside the root's folder.
     pub external: Vec<External>,
+    /// Merged values for each external include file that exists on disk, paired with its entry.
+    pub external_entries: Vec<(External, Table)>,
     /// Bundled effect files included from `sections/effects.toml` (CFG-001, UI-013).
     pub effect_includes: Vec<PathBuf>,
     /// Required includes that do not exist.
@@ -46,6 +48,17 @@ pub fn load(root: &Path) -> Result<Loaded> {
         visited: BTreeSet::new(),
     }
     .file(root, 0)?;
+    for ext in &loaded.external {
+        if ext.path.exists() {
+            let table = Walk {
+                dir: &home_dir,
+                out: None,
+                visited: BTreeSet::new(),
+            }
+            .file(&ext.path, 0)?;
+            loaded.external_entries.push((ext.clone(), table));
+        }
+    }
     Ok(loaded)
 }
 

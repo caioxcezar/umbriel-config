@@ -121,8 +121,28 @@ impl App {
             &self.loaded.owned,
             &self.loaded.effect_includes,
             &self.loaded.external,
+            &self.loaded.external_entries,
             bundled,
         );
+        if state == BundledState::External {
+            let kind = effects::external_preset(
+                &self.loaded.external,
+                &self.loaded.external_entries,
+                &bundled.name,
+            )
+            .and_then(|t| t.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or(&bundled.kind);
+            let kind_label = self.text.choice("effects.preset.<name>.kind", kind);
+            ui.push_id(("bundled-effect", &bundled.name), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&bundled.name).strong());
+                    ui.weak(kind_label);
+                    ui.weak(self.text.get("set-elsewhere"));
+                });
+            });
+            return;
+        }
         let active = state != BundledState::Off;
         let expanded = active && self.effects.expanded_presets.contains(&bundled.name);
         let kind_label = self
@@ -198,6 +218,7 @@ impl App {
                     &self.loaded.owned,
                     &mut self.loaded.effect_includes,
                     &self.loaded.external,
+                    &self.loaded.external_entries,
                     bundled,
                 );
             } else {
@@ -217,6 +238,7 @@ impl App {
                 &mut self.loaded.owned,
                 &mut self.loaded.effect_includes,
                 &self.loaded.external,
+                &self.loaded.external_entries,
                 bundled,
             );
             self.message.clear();
@@ -332,6 +354,10 @@ impl App {
         known: &Known,
     ) {
         let opts: Vec<Opt> = self.schema.per_effect_preset().cloned().collect();
+        let kind = bundled
+            .map(|b| b.kind.as_str())
+            .or_else(|| current.get("kind").and_then(Value::as_str))
+            .unwrap_or("");
         let mut updates: Vec<(Vec<String>, Value)> = Vec::new();
         let mut removals: Vec<Vec<String>> = Vec::new();
         let mut to_add: Option<(Vec<String>, Value)> = None;
@@ -345,7 +371,9 @@ impl App {
                     continue;
                 }
                 let Some(cur_val) = value::get(current, &rel).cloned() else {
-                    available.push((opt, rel));
+                    if self.preset_fields.allows(kind, &rel) {
+                        available.push((opt, rel));
+                    }
                     continue;
                 };
                 let key = format!("effects.preset.{preset_name}.{}", rel.join("."));
@@ -430,6 +458,7 @@ impl App {
                 &self.loaded.owned,
                 &mut self.loaded.effect_includes,
                 &self.loaded.external,
+                &self.loaded.external_entries,
                 &self.bundled_effects,
                 &overlay,
             );
@@ -442,12 +471,25 @@ impl App {
                     &mut self.loaded.owned,
                     &mut self.loaded.effect_includes,
                     &mut self.loaded.external,
+                    &self.loaded.external_entries,
                     bundled,
                     &refs,
                     val,
                 );
             } else {
+                let new_kind = (rel == ["kind"])
+                    .then(|| val.as_str().map(str::to_owned))
+                    .flatten();
                 effects::set_preset_field(&mut self.loaded.owned, preset_name, &refs, val);
+                if let Some(new_kind) = new_kind {
+                    effects::prune_preset_fields(
+                        &mut self.loaded.owned,
+                        preset_name,
+                        &new_kind,
+                        &self.schema,
+                        &self.preset_fields,
+                    );
+                }
             }
             self.message.clear();
         }
@@ -458,6 +500,7 @@ impl App {
                     &mut self.loaded.owned,
                     &mut self.loaded.effect_includes,
                     &mut self.loaded.external,
+                    &self.loaded.external_entries,
                     bundled,
                     &refs,
                 );
@@ -506,6 +549,7 @@ impl App {
                 &self.loaded.effective,
                 &self.loaded.effect_includes,
                 &self.loaded.external,
+                &self.loaded.external_entries,
                 &self.bundled_effects,
                 &draft.name,
             );
@@ -640,6 +684,7 @@ impl App {
                 &self.loaded.effective,
                 &self.loaded.effect_includes,
                 &self.loaded.external,
+                &self.loaded.external_entries,
                 &self.bundled_effects,
                 &draft.name,
             );
@@ -903,6 +948,7 @@ impl App {
                 &mut self.loaded.owned,
                 &mut self.loaded.effect_includes,
                 &self.loaded.external,
+                &self.loaded.external_entries,
                 &self.bundled_effects,
                 pool_name,
                 &member,
@@ -1322,5 +1368,166 @@ mod tests {
             .click();
         ui.run();
         assert!(ui.query_by_label("Future order").is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look01_external_bundled_effect_is_shown_as_external_and_saves_without_duplicate() {
+        let external_dir = tempfile::tempdir().unwrap();
+        let shader = external_dir.path().join("theme.glsl");
+        std::fs::write(&shader, "// theme shader\n").unwrap();
+        let theme = external_dir.path().join("theme.toml");
+        std::fs::write(
+            &theme,
+            format!(
+                "[effects.preset.pulse]\nkind = \"border\"\nshader = \"{}\"\n",
+                shader.display()
+            ),
+        )
+        .unwrap();
+
+        let bundled_pulse = effects::discover()
+            .into_iter()
+            .find(|b| b.name == "pulse")
+            .expect("bundled pulse")
+            .include_path;
+
+        let cases = [
+            format!(
+                "[include.optional]\nfiles = [\"{}\"]\n\n[appearance]\nprefer_no_csd = false\n",
+                bundled_pulse.display()
+            ),
+            format!(
+                "[include.optional]\nfiles = [\"{}\"]\n\n[appearance]\nprefer_no_csd = false\n",
+                theme.display()
+            ),
+            format!(
+                "[include]\nfiles = [\"{}\"]\n\n[appearance]\nprefer_no_csd = false\n",
+                theme.display()
+            ),
+        ];
+
+        for config in cases {
+            let (_temp, _store, mut ui) = open_effects(&config);
+
+            // Shown as "Set by another file", not as an off built-in toggle.
+            assert!(ui.query_by_label("Set by another file").is_some());
+            assert!(ui.query_by_label("Enable pulse").is_none());
+
+            // Choosing `pulse` under Border effect does not add a duplicate include and saves.
+            ui.get(By::new().label("Border effect").role(Role::ComboBox))
+                .click();
+            ui.run();
+            ui.get(By::new().label("pulse").role(Role::Button)).click();
+            ui.run();
+            assert!(
+                ui.state().loaded.effect_includes.is_empty(),
+                "expected no duplicate include for external pulse"
+            );
+
+            ui.get_by_label("Save").click();
+            settle(&mut ui);
+            assert!(
+                ui.query_by_label("Saved.").is_some(),
+                "save failed: {}",
+                ui.state().message
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look01_add_setting_offers_only_kind_supported_keys_and_saves_non_border_effect() {
+        let (_temp, store, mut ui) = open_effects("[appearance]\nprefer_no_csd = false\n");
+
+        // Enable `reveal` (an animation effect) and expand it.
+        ui.get_by_label("Enable reveal").click();
+        ui.run();
+        ui.get_by_label("Edit reveal").click();
+        ui.run();
+
+        // Open "Add setting…": border-only settings like Speed must not be offered, while
+        // Use theme colors (`palette`) is accepted for animation effects.
+        ui.get_by_label("Add setting to reveal").click();
+        ui.run();
+        assert!(
+            ui.query(By::new().label("Speed").role(Role::Button))
+                .is_none()
+        );
+        assert!(
+            ui.query(By::new().label("Light intensity").role(Role::Button))
+                .is_none()
+        );
+        ui.get(By::new().label("Use theme colors").role(Role::Button))
+            .click();
+        ui.run();
+
+        assert_eq!(
+            effects::owned_preset(&ui.state().loaded.owned, "reveal")
+                .and_then(|p| p.get("palette"))
+                .and_then(Value::as_bool),
+            Some(false)
+        );
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(
+            ui.query_by_label("Saved.").is_some(),
+            "save failed: {}",
+            ui.state().message
+        );
+        let reloaded = store.load().unwrap();
+        assert_eq!(
+            effects::owned_preset(&reloaded.owned, "reveal")
+                .and_then(|p| p.get("palette"))
+                .and_then(Value::as_bool),
+            Some(false)
+        );
+
+        // Changing a custom border preset's kind to animation prunes border-only settings so Save
+        // still succeeds.
+        let shader_file = store.config_dir.join("custom.glsl");
+        std::fs::write(&shader_file, "// custom\n").unwrap();
+        ui.get_by_label("Add custom effect").click();
+        ui.run();
+        type_into(&mut ui, "Name", "my_custom");
+        ui.get(By::new().label("Kind").role(Role::ComboBox)).click();
+        ui.run();
+        ui.get(By::new().label("Border").role(Role::Button)).click();
+        ui.run();
+        type_into(&mut ui, "Shader file", &shader_file.to_string_lossy());
+        ui.get(By::new().label("Add").role(Role::Button)).click();
+        ui.run();
+
+        ui.get_by_label("Add setting to my_custom").click();
+        ui.run();
+        ui.get(By::new().label("Speed").role(Role::Button)).click();
+        ui.run();
+        assert!(
+            effects::owned_preset(&ui.state().loaded.owned, "my_custom")
+                .and_then(|p| p.get("speed"))
+                .is_some()
+        );
+
+        // Switch my_custom from Border to Animation -> Speed is pruned and Save succeeds.
+        ui.get(By::new().label("Effect kind").role(Role::ComboBox))
+            .click();
+        ui.run();
+        ui.get(By::new().label("Animation").role(Role::Button))
+            .click();
+        ui.run();
+        assert!(
+            effects::owned_preset(&ui.state().loaded.owned, "my_custom")
+                .and_then(|p| p.get("speed"))
+                .is_none()
+        );
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(
+            ui.query_by_label("Saved.").is_some(),
+            "save failed after kind change: {}",
+            ui.state().message
+        );
     }
 }

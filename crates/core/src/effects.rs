@@ -1,13 +1,15 @@
 //! Bundled Umbriel effects, custom presets (`effects.preset.*`), and effect groups
 //! (`effects.pool.*`) for UI-013.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml::{Table, Value};
 
 use crate::merge::External;
-use crate::schema::Schema;
+use crate::schema::{Opt, Schema};
+use crate::umbriel::Validator;
 use crate::value;
 
 /// Where Umbriel installs its bundled effects.
@@ -73,6 +75,147 @@ pub enum BundledState {
     Off,
     Included,
     Customized,
+    /// Provided by an external include (either an optional include of the bundled file or another
+    /// external file defining a preset with the same name).
+    External,
+}
+
+/// Optional preset settings accepted per effect kind, probed from `umbriel config validate --json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PresetFields {
+    /// Dotted relative field prefixes (such as `"speed"` or `"light"`) rejected per kind.
+    rejected: BTreeMap<String, BTreeSet<String>>,
+}
+
+static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl PresetFields {
+    /// Probes the installed validator once with a temporary config covering every schema kind and
+    /// optional preset setting to learn which keys each kind refuses.
+    ///
+    /// Falls back to allowing every schema field if validation cannot be run.
+    pub fn probe(schema: &Schema, validator: &dyn Validator) -> Self {
+        let kinds = SchemaOptions::from_schema(schema).preset_kinds;
+        let fields: Vec<(&Opt, Vec<String>)> = schema
+            .per_effect_preset()
+            .filter_map(|opt| {
+                let rel: Vec<String> = opt.segments().into_iter().skip(3).collect();
+                (rel != ["kind"] && rel != ["shader"]).then_some((opt, rel))
+            })
+            .collect();
+        if kinds.is_empty() || fields.is_empty() {
+            return Self::default();
+        }
+
+        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "umbriel-config-preset-probe-{}-{seq}",
+            std::process::id()
+        ));
+        let diagnostics = (|| {
+            std::fs::create_dir_all(&dir).ok()?;
+            let shader = dir.join("shader.glsl");
+            std::fs::write(&shader, "// probe\n").ok()?;
+            let shader_str = shader.to_string_lossy().into_owned();
+
+            let mut root = Table::new();
+            for (idx, kind) in kinds.iter().enumerate() {
+                let preset_name = format!("probe_{idx}");
+                let base = ["effects".to_owned(), "preset".to_owned(), preset_name];
+                let mut kind_path = base.to_vec();
+                kind_path.push("kind".into());
+                value::set(&mut root, &kind_path, Value::String(kind.clone()));
+
+                let mut shader_path = base.to_vec();
+                shader_path.push("shader".into());
+                value::set(&mut root, &shader_path, Value::String(shader_str.clone()));
+
+                for (opt, rel) in &fields {
+                    let Some(val) = probe_value(opt) else {
+                        continue;
+                    };
+                    let mut path = base.to_vec();
+                    path.extend(rel.iter().cloned());
+                    value::set(&mut root, &path, val);
+                }
+            }
+            let cfg = dir.join("config.toml");
+            let text = toml::to_string(&root).ok()?;
+            std::fs::write(&cfg, text).ok()?;
+            validator.validate(&cfg).ok()
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let Some(diagnostics) = diagnostics else {
+            return Self::default();
+        };
+
+        let mut rejected: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for diag in diagnostics {
+            if let Some(rest) = diag
+                .message
+                .strip_prefix("unknown key effects.preset.probe_")
+                && let Some((idx_str, field)) = rest.split_once('.')
+                && let Ok(idx) = idx_str.parse::<usize>()
+                && let Some(kind) = kinds.get(idx)
+            {
+                rejected
+                    .entry(kind.clone())
+                    .or_default()
+                    .insert(field.trim().to_owned());
+            }
+        }
+        Self { rejected }
+    }
+
+    /// Whether Umbriel accepts `rel` (e.g. `["speed"]` or `["light", "intensity"]`) on a preset of
+    /// the given `kind`.
+    pub fn allows(&self, kind: &str, rel: &[String]) -> bool {
+        let Some(rejected) = self.rejected.get(kind) else {
+            return true;
+        };
+        let dot = rel.join(".");
+        !rejected.iter().any(|bad| {
+            dot == *bad
+                || dot
+                    .strip_prefix(bad.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+    }
+}
+
+fn probe_value(opt: &Opt) -> Option<Value> {
+    match opt.kind.as_str() {
+        "bool" => Some(Value::Boolean(false)),
+        "int" => Some(Value::Integer(opt.min.map(|m| m as i64).unwrap_or(0))),
+        "float" => Some(Value::Float(opt.min.unwrap_or(0.0))),
+        "string" | "enum" => Some(Value::String(
+            opt.values.first().cloned().unwrap_or_default(),
+        )),
+        _ => None,
+    }
+}
+
+/// Removes any optional settings on `owned[effects.preset.<name>]` that `allowed` says `kind` does
+/// not accept.
+pub fn prune_preset_fields(
+    owned: &mut Table,
+    name: &str,
+    kind: &str,
+    schema: &Schema,
+    allowed: &PresetFields,
+) {
+    let to_remove: Vec<Vec<String>> = schema
+        .per_effect_preset()
+        .filter_map(|opt| {
+            let rel: Vec<String> = opt.segments().into_iter().skip(3).collect();
+            (rel != ["kind"] && rel != ["shader"] && !allowed.allows(kind, &rel)).then_some(rel)
+        })
+        .collect();
+    for rel in to_remove {
+        let refs: Vec<&str> = rel.iter().map(String::as_str).collect();
+        unset_preset_field(owned, name, &refs);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,14 +342,49 @@ pub fn is_included(effect_includes: &[PathBuf], external: &[External], path: &Pa
             .any(|e| !e.optional && same_path(&e.path, path))
 }
 
+/// Returns the external definition of `effects.preset.<name>`, if any active external entry
+/// defines it.
+pub fn external_preset<'a>(
+    external: &[External],
+    external_entries: &'a [(External, Table)],
+    name: &str,
+) -> Option<&'a Table> {
+    external_entries
+        .iter()
+        .rev()
+        .filter(|(ext, _)| external.contains(ext))
+        .find_map(|(_, table)| owned_preset(table, name))
+}
+
+fn is_externally_defined(
+    external: &[External],
+    external_entries: &[(External, Table)],
+    bundled: &BundledEffect,
+) -> bool {
+    if external
+        .iter()
+        .any(|e| e.optional && same_path(&e.path, &bundled.include_path))
+    {
+        return true;
+    }
+    external_entries.iter().any(|(ext, table)| {
+        external.contains(ext)
+            && (ext.optional || !same_path(&ext.path, &bundled.include_path))
+            && owned_preset(table, &bundled.name).is_some()
+    })
+}
+
 pub fn bundled_state(
     owned: &Table,
     effect_includes: &[PathBuf],
     external: &[External],
+    external_entries: &[(External, Table)],
     bundled: &BundledEffect,
 ) -> BundledState {
     if owned_preset(owned, &bundled.name).is_some() {
         BundledState::Customized
+    } else if is_externally_defined(external, external_entries, bundled) {
+        BundledState::External
     } else if is_included(effect_includes, external, &bundled.include_path) {
         BundledState::Included
     } else {
@@ -220,9 +398,12 @@ pub fn include_bundled(
     owned: &Table,
     effect_includes: &mut Vec<PathBuf>,
     external: &[External],
+    external_entries: &[(External, Table)],
     bundled: &BundledEffect,
 ) -> bool {
-    if bundled_state(owned, effect_includes, external, bundled) != BundledState::Off {
+    if bundled_state(owned, effect_includes, external, external_entries, bundled)
+        != BundledState::Off
+    {
         return false;
     }
     effect_includes.push(bundled.include_path.clone());
@@ -237,13 +418,14 @@ pub fn ensure_bundled_included(
     owned: &Table,
     effect_includes: &mut Vec<PathBuf>,
     external: &[External],
+    external_entries: &[(External, Table)],
     bundled_list: &[BundledEffect],
     name: &str,
 ) -> bool {
     let Some(bundled) = bundled_list.iter().find(|b| b.name == name) else {
         return false;
     };
-    include_bundled(owned, effect_includes, external, bundled)
+    include_bundled(owned, effect_includes, external, external_entries, bundled)
 }
 
 /// Turns off a bundled effect by removing its include and any owned override table.
@@ -264,6 +446,7 @@ pub fn set_bundled_field(
     owned: &mut Table,
     effect_includes: &mut Vec<PathBuf>,
     external: &mut Vec<External>,
+    external_entries: &[(External, Table)],
     bundled: &BundledEffect,
     sub_path: &[&str],
     val: Value,
@@ -271,7 +454,7 @@ pub fn set_bundled_field(
     materialize_bundled(owned, effect_includes, external, bundled);
     set_preset_field(owned, &bundled.name, sub_path, val);
     if owned_preset(owned, &bundled.name) == Some(&bundled.defaults) {
-        reset_bundled_to_defaults(owned, effect_includes, external, bundled);
+        reset_bundled_to_defaults(owned, effect_includes, external, external_entries, bundled);
     }
 }
 
@@ -280,13 +463,14 @@ pub fn unset_bundled_field(
     owned: &mut Table,
     effect_includes: &mut Vec<PathBuf>,
     external: &mut Vec<External>,
+    external_entries: &[(External, Table)],
     bundled: &BundledEffect,
     sub_path: &[&str],
 ) {
     materialize_bundled(owned, effect_includes, external, bundled);
     unset_preset_field(owned, &bundled.name, sub_path);
     if owned_preset(owned, &bundled.name) == Some(&bundled.defaults) {
-        reset_bundled_to_defaults(owned, effect_includes, external, bundled);
+        reset_bundled_to_defaults(owned, effect_includes, external, external_entries, bundled);
     }
 }
 
@@ -295,10 +479,11 @@ pub fn reset_bundled_to_defaults(
     owned: &mut Table,
     effect_includes: &mut Vec<PathBuf>,
     external: &[External],
+    external_entries: &[(External, Table)],
     bundled: &BundledEffect,
 ) {
     remove_preset(owned, &bundled.name);
-    include_bundled(owned, effect_includes, external, bundled);
+    include_bundled(owned, effect_includes, external, external_entries, bundled);
 }
 
 fn materialize_bundled(
@@ -467,11 +652,19 @@ pub fn add_pool_member(
     owned: &mut Table,
     effect_includes: &mut Vec<PathBuf>,
     external: &[External],
+    external_entries: &[(External, Table)],
     bundled_list: &[BundledEffect],
     pool_name: &str,
     preset_name: &str,
 ) {
-    ensure_bundled_included(owned, effect_includes, external, bundled_list, preset_name);
+    ensure_bundled_included(
+        owned,
+        effect_includes,
+        external,
+        external_entries,
+        bundled_list,
+        preset_name,
+    );
     let mut members = owned_pool(owned, pool_name)
         .map(pool_members)
         .unwrap_or_default();
@@ -519,6 +712,7 @@ pub fn active_presets(
     effective: &Table,
     effect_includes: &[PathBuf],
     external: &[External],
+    external_entries: &[(External, Table)],
     bundled_list: &[BundledEffect],
 ) -> Vec<(String, String)> {
     let mut seen = BTreeSet::new();
@@ -540,8 +734,18 @@ pub fn active_presets(
         }
     }
     for bundled in bundled_list {
-        if bundled_state(owned, effect_includes, external, bundled) == BundledState::Included {
-            push(bundled.kind.clone(), bundled.name.clone());
+        match bundled_state(owned, effect_includes, external, external_entries, bundled) {
+            BundledState::Included => {
+                push(bundled.kind.clone(), bundled.name.clone());
+            }
+            BundledState::External => {
+                let kind = external_preset(external, external_entries, &bundled.name)
+                    .and_then(|t| t.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&bundled.kind);
+                push(kind.to_owned(), bundled.name.clone());
+            }
+            BundledState::Off | BundledState::Customized => {}
         }
     }
     for (name, table) in external_presets(owned, saved, effective, bundled_list) {
@@ -575,12 +779,14 @@ pub fn active_pools(owned: &Table, saved: &Table, effective: &Table) -> Vec<(Str
 }
 
 /// Validates a new preset or pool name against all existing preset and pool names.
+#[allow(clippy::too_many_arguments)]
 pub fn validate_new_name(
     owned: &Table,
     saved: &Table,
     effective: &Table,
     effect_includes: &[PathBuf],
     external: &[External],
+    external_entries: &[(External, Table)],
     bundled_list: &[BundledEffect],
     name: &str,
 ) -> Result<(), NameError> {
@@ -594,6 +800,7 @@ pub fn validate_new_name(
         effective,
         effect_includes,
         external,
+        external_entries,
         bundled_list,
     )
     .into_iter()
@@ -686,15 +893,21 @@ mod tests {
         let mut external = Vec::new();
 
         assert_eq!(
-            bundled_state(&owned, &includes, &external, pulse),
+            bundled_state(&owned, &includes, &external, &[], pulse),
             BundledState::Off
         );
 
         // Including adds effect.toml to includes.
-        assert!(include_bundled(&owned, &mut includes, &external, pulse));
+        assert!(include_bundled(
+            &owned,
+            &mut includes,
+            &external,
+            &[],
+            pulse
+        ));
         assert_eq!(includes, vec![pulse.include_path.clone()]);
         assert_eq!(
-            bundled_state(&owned, &includes, &external, pulse),
+            bundled_state(&owned, &includes, &external, &[], pulse),
             BundledState::Included
         );
 
@@ -704,13 +917,14 @@ mod tests {
             &mut owned,
             &mut includes,
             &mut external,
+            &[],
             pulse,
             &["speed"],
             Value::Float(2.5),
         );
         assert!(includes.is_empty());
         assert_eq!(
-            bundled_state(&owned, &includes, &external, pulse),
+            bundled_state(&owned, &includes, &external, &[], pulse),
             BundledState::Customized
         );
         assert_eq!(
@@ -725,6 +939,7 @@ mod tests {
             &mut owned,
             &mut includes,
             &mut external,
+            &[],
             pulse,
             &["speed"],
             Value::Float(1.0),
@@ -732,7 +947,7 @@ mod tests {
         assert!(owned_preset(&owned, "pulse").is_none());
         assert_eq!(includes, vec![pulse.include_path.clone()]);
         assert_eq!(
-            bundled_state(&owned, &includes, &external, pulse),
+            bundled_state(&owned, &includes, &external, &[], pulse),
             BundledState::Included
         );
 
@@ -740,7 +955,7 @@ mod tests {
         exclude_bundled(&mut owned, &mut includes, &mut external, pulse);
         assert!(includes.is_empty());
         assert_eq!(
-            bundled_state(&owned, &includes, &external, pulse),
+            bundled_state(&owned, &includes, &external, &[], pulse),
             BundledState::Off
         );
     }
@@ -760,6 +975,7 @@ mod tests {
             &mut owned,
             &mut includes,
             &external,
+            &[],
             &bundled,
             "my_borders",
             "pulse",
@@ -790,14 +1006,28 @@ mod tests {
 
         assert_eq!(
             validate_new_name(
-                &owned, &saved, &effective, &includes, &external, &bundled, "  "
+                &owned,
+                &saved,
+                &effective,
+                &includes,
+                &external,
+                &[],
+                &bundled,
+                "  "
             ),
             Err(NameError::Empty)
         );
         // Collides with bundled effect name.
         assert_eq!(
             validate_new_name(
-                &owned, &saved, &effective, &includes, &external, &bundled, "pulse"
+                &owned,
+                &saved,
+                &effective,
+                &includes,
+                &external,
+                &[],
+                &bundled,
+                "pulse"
             ),
             Err(NameError::Duplicate)
         );
@@ -805,7 +1035,14 @@ mod tests {
         add_pool(&mut owned, "my_group", "border", Some("unused_first"));
         assert_eq!(
             validate_new_name(
-                &owned, &saved, &effective, &includes, &external, &bundled, "my_group"
+                &owned,
+                &saved,
+                &effective,
+                &includes,
+                &external,
+                &[],
+                &bundled,
+                "my_group"
             ),
             Err(NameError::Duplicate)
         );
@@ -816,6 +1053,7 @@ mod tests {
                 &effective,
                 &includes,
                 &external,
+                &[],
                 &bundled,
                 "other_group"
             ),
@@ -846,5 +1084,139 @@ mod tests {
         assert_eq!(opts.default_pool_selection(), "weighted");
         assert_eq!(opts.default_preset_kind(), "animation");
         assert_eq!(opts.default_pool_kind(), "border");
+    }
+
+    #[test]
+    fn look01_external_bundled_effects_are_not_re_included() {
+        let dir = sample_bundled_dir();
+        let bundled = discover_in(dir.path());
+        let pulse = bundled.iter().find(|b| b.name == "pulse").unwrap();
+
+        // 1. Optional include of the bundled file itself.
+        let owned = Table::new();
+        let mut includes = Vec::new();
+        let opt_ext = External {
+            path: pulse.include_path.clone(),
+            optional: true,
+        };
+        let external = vec![opt_ext.clone()];
+        let external_entries = vec![(
+            opt_ext,
+            "[effects.preset.pulse]\nkind = \"border\"\nshader = \"/tmp/s.glsl\"\n"
+                .parse::<Table>()
+                .unwrap(),
+        )];
+        assert_eq!(
+            bundled_state(&owned, &includes, &external, &external_entries, pulse),
+            BundledState::External
+        );
+        assert!(!include_bundled(
+            &owned,
+            &mut includes,
+            &external,
+            &external_entries,
+            pulse
+        ));
+        assert!(includes.is_empty());
+
+        // 2. Another external file (required or optional) defining `[effects.preset.pulse]`.
+        for optional in [false, true] {
+            let mut includes = Vec::new();
+            let theme_ext = External {
+                path: dir.path().join("theme.toml"),
+                optional,
+            };
+            let external = vec![theme_ext.clone()];
+            let external_entries = vec![(
+                theme_ext,
+                "[effects.preset.pulse]\nkind = \"border\"\nshader = \"/tmp/theme.glsl\"\n"
+                    .parse::<Table>()
+                    .unwrap(),
+            )];
+            assert_eq!(
+                bundled_state(&owned, &includes, &external, &external_entries, pulse),
+                BundledState::External
+            );
+            assert!(!ensure_bundled_included(
+                &owned,
+                &mut includes,
+                &external,
+                &external_entries,
+                &bundled,
+                "pulse"
+            ));
+            assert!(includes.is_empty());
+        }
+    }
+
+    #[test]
+    fn look01_preset_fields_probe_and_prune() {
+        use crate::umbriel::Diagnostic;
+
+        struct MockValidator;
+        impl Validator for MockValidator {
+            fn validate(&self, _root: &Path) -> crate::Result<Vec<Diagnostic>> {
+                let warn = |message: &str| Diagnostic {
+                    severity: "warning".into(),
+                    message: message.into(),
+                    file: None,
+                    line: None,
+                };
+                Ok(vec![
+                    warn("unknown key effects.preset.probe_0.speed"),
+                    warn("unknown key effects.preset.probe_0.light"),
+                    warn("unknown key effects.preset.probe_0.radius"),
+                    warn("unknown key effects.preset.probe_1.radius"),
+                ])
+            }
+        }
+
+        let schema = Schema::parse(
+            r#"{
+                "version": "1.1.0",
+                "options": [
+                    {"path": "effects.preset.<name>.kind", "type": "enum", "values": ["animation", "border"]},
+                    {"path": "effects.preset.<name>.shader", "type": "string", "format": "path"},
+                    {"path": "effects.preset.<name>.palette", "type": "bool"},
+                    {"path": "effects.preset.<name>.speed", "type": "float", "min": 0.0, "max": 10.0},
+                    {"path": "effects.preset.<name>.radius", "type": "int", "min": 0, "max": 4096},
+                    {"path": "effects.preset.<name>.light.intensity", "type": "float", "min": 0.0, "max": 4.0}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let fields = PresetFields::probe(&schema, &MockValidator);
+        assert!(fields.allows("animation", &["palette".into()]));
+        assert!(!fields.allows("animation", &["speed".into()]));
+        assert!(!fields.allows("animation", &["light".into(), "intensity".into()]));
+        assert!(!fields.allows("animation", &["radius".into()]));
+        assert!(fields.allows("border", &["speed".into()]));
+        assert!(fields.allows("border", &["light".into(), "intensity".into()]));
+        assert!(!fields.allows("border", &["radius".into()]));
+
+        let mut owned = Table::new();
+        add_preset(&mut owned, "my_fx", "border", "/tmp/fx.glsl");
+        set_preset_field(&mut owned, "my_fx", &["palette"], Value::Boolean(true));
+        set_preset_field(&mut owned, "my_fx", &["speed"], Value::Float(2.0));
+        set_preset_field(
+            &mut owned,
+            "my_fx",
+            &["light", "intensity"],
+            Value::Float(1.5),
+        );
+
+        // Changing kind from border to animation prunes speed and light.*, keeping palette.
+        set_preset_field(
+            &mut owned,
+            "my_fx",
+            &["kind"],
+            Value::String("animation".into()),
+        );
+        prune_preset_fields(&mut owned, "my_fx", "animation", &schema, &fields);
+        let preset = owned_preset(&owned, "my_fx").unwrap();
+        assert_eq!(preset.get("palette").and_then(Value::as_bool), Some(true));
+        assert!(preset.get("speed").is_none());
+        assert!(preset.get("light").is_none());
     }
 }

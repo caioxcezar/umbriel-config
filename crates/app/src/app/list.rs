@@ -564,6 +564,7 @@ impl App {
                     &self.loaded.owned,
                     &mut self.loaded.effect_includes,
                     &self.loaded.external,
+                    &self.loaded.external_entries,
                     &self.bundled_effects,
                     &effect_name,
                 );

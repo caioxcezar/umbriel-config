@@ -57,6 +57,8 @@ pub struct App {
     saved_effect_includes: Vec<PathBuf>,
     /// Bundled effects installed with Umbriel.
     bundled_effects: Vec<BundledEffect>,
+    /// Preset settings accepted per effect kind, probed from the installed validator.
+    preset_fields: core_effects::PresetFields,
     preview: bool,
     monitors: Vec<Monitor>,
     /// Currently open windows reported by Umbriel, for window rules.
@@ -149,6 +151,7 @@ impl App {
             monitors.clone(),
             watch::DEFAULT_INTERVAL,
         );
+        let preset_fields = core_effects::PresetFields::probe(&schema, &umbriel);
         let app = Self {
             sections,
             text,
@@ -157,6 +160,7 @@ impl App {
             saved_external: loaded.external.clone(),
             saved_effect_includes: loaded.effect_includes.clone(),
             bundled_effects: core_effects::discover(),
+            preset_fields,
             section: "appearance".into(),
             search: String::new(),
             message,
@@ -368,6 +372,7 @@ impl App {
                 &self.loaded.owned,
                 &mut self.loaded.effect_includes,
                 &self.loaded.external,
+                &self.loaded.external_entries,
                 &self.bundled_effects,
                 &effect_name,
             );
@@ -403,6 +408,7 @@ impl App {
                         &self.loaded.owned,
                         &mut self.loaded.effect_includes,
                         &self.loaded.external,
+                        &self.loaded.external_entries,
                         &self.bundled_effects,
                         effect_name,
                     );
@@ -984,6 +990,7 @@ impl App {
             &self.saved,
             &self.loaded.effect_includes,
             &self.loaded.external,
+            &self.loaded.external_entries,
             &self.bundled_effects,
             self.monitors.clone(),
             self.actions.clone(),

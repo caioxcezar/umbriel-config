@@ -68,6 +68,7 @@ impl Known {
         saved: &Table,
         effect_includes: &[PathBuf],
         external: &[External],
+        external_entries: &[(External, Table)],
         bundled_effects: &[BundledEffect],
         monitors: Vec<Monitor>,
         actions: Rc<Vec<Action>>,
@@ -110,6 +111,7 @@ impl Known {
             config,
             effect_includes,
             external,
+            external_entries,
             bundled_effects,
         )
         .into_iter()
@@ -119,7 +121,7 @@ impl Known {
                 .iter()
                 .map(|b| (b.kind.clone(), b.name.clone())),
         ) {
-            if seen_effects.insert((kind.clone(), name.clone())) {
+            if seen_effects.insert(name.clone()) {
                 all_effects.push((kind, name));
             }
         }

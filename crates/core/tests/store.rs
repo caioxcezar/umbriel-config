@@ -805,6 +805,7 @@ fn look01_bundled_effect_includes_live_in_sections_effects_toml() {
         &loaded.owned,
         &mut loaded.effect_includes,
         &loaded.external,
+        &loaded.external_entries,
         pulse,
     );
     value::set(
@@ -884,6 +885,7 @@ fn look01_bundled_effects_and_pools_validate_with_umbriel() {
         &mut loaded.owned,
         &mut loaded.effect_includes,
         &loaded.external,
+        &loaded.external_entries,
         &bundled,
         "my_borders",
         &pulse.name,
@@ -892,6 +894,7 @@ fn look01_bundled_effects_and_pools_validate_with_umbriel() {
         &mut loaded.owned,
         &mut loaded.effect_includes,
         &loaded.external,
+        &loaded.external_entries,
         &bundled,
         "my_borders",
         &audio.name,
@@ -918,6 +921,7 @@ fn look01_bundled_effects_and_pools_validate_with_umbriel() {
         &mut loaded.owned,
         &mut loaded.effect_includes,
         &mut loaded.external,
+        &loaded.external_entries,
         pulse,
         &["speed"],
         Value::Float(2.5),
