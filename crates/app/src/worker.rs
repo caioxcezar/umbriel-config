@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use eframe::egui;
+use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::merge::External;
 use umbriel_config_core::store::{Plan, Saved, Store};
 use umbriel_config_core::umbriel::{self, Umbriel};
@@ -37,6 +38,7 @@ pub enum Job {
         monitors_changed: bool,
     },
     RefreshWindows,
+    RefreshLayers,
 }
 
 pub enum Event {
@@ -68,6 +70,7 @@ pub enum Event {
         previewed: BTreeSet<Vec<String>>,
     },
     WindowsRefreshed(Result<Vec<OpenWindow>>),
+    LayersRefreshed(Result<Vec<OpenLayer>>),
 }
 
 /// A single background thread so previews, saves, and cleanups never race or reorder.
@@ -223,6 +226,7 @@ impl State {
                 }
             }
             Job::RefreshWindows => Event::WindowsRefreshed(self.umbriel.windows()),
+            Job::RefreshLayers => Event::LayersRefreshed(self.umbriel.layers()),
         }
     }
 

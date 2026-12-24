@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, RichText};
+use umbriel_config_core::layers::{self, OpenLayer};
 use umbriel_config_core::list::{self, SummarySubject};
 use umbriel_config_core::schema::Opt;
 use umbriel_config_core::windows::{self, OpenWindow};
@@ -107,14 +108,17 @@ impl App {
         let mut changed = false;
 
         let is_window_rule = opt.path == "window_rule";
-        let mut request_refresh = false;
+        let is_layer_rule = opt.path == "layer_rule";
+        let is_ordered_rule = is_window_rule || is_layer_rule;
+        let mut request_refresh_windows = false;
+        let mut request_refresh_layers = false;
 
         let (title, description) = self.text.setting(&opt.path);
         ui.label(RichText::new(title).strong().size(15.0));
         if !description.is_empty() {
             ui.label(description);
         }
-        ui.weak(self.text.get(if is_window_rule {
+        ui.weak(self.text.get(if is_ordered_rule {
             "window-rule-help"
         } else {
             "list-help"
@@ -142,12 +146,34 @@ impl App {
                             &label,
                             &self.open_windows,
                             self.refreshing_windows,
-                            &mut request_refresh,
+                            &mut request_refresh_windows,
                         )
                     })
                     .inner;
                 if let Some(app_id) = picked {
                     let index = list::add(&mut entries, windows::rule_for_app(&app_id));
+                    self.lists.on_add(&opt.path, index);
+                    changed = true;
+                }
+            }
+            if is_layer_rule {
+                let label = self.text.get("layer-rule-add-open");
+                let picked = ui
+                    .add_enabled_ui(editable, |ui| {
+                        pick_open_panel(
+                            ui,
+                            &self.text,
+                            ("layer rule add open", &opt.path),
+                            &label,
+                            &label,
+                            &self.open_layers,
+                            self.refreshing_layers,
+                            &mut request_refresh_layers,
+                        )
+                    })
+                    .inner;
+                if let Some(namespace) = picked {
+                    let index = list::add(&mut entries, layers::rule_for_panel(&namespace));
                     self.lists.on_add(&opt.path, index);
                     changed = true;
                 }
@@ -185,7 +211,7 @@ impl App {
                             self.lists.toggle(&opt.path, i);
                         }
 
-                        if is_window_rule {
+                        if is_ordered_rule {
                             ui.weak(
                                 self.text
                                     .with("window-rule-order", &[("number", &(i + 1).to_string())]),
@@ -256,7 +282,8 @@ impl App {
                                 &options,
                                 known,
                                 editable,
-                                &mut request_refresh,
+                                &mut request_refresh_windows,
+                                &mut request_refresh_layers,
                             ) {
                                 changed = true;
                             }
@@ -300,8 +327,11 @@ impl App {
             list::set_entries(&mut self.loaded.owned, &path, entries);
             self.message.clear();
         }
-        if request_refresh {
+        if request_refresh_windows {
             self.refresh_windows(ui.ctx());
+        }
+        if request_refresh_layers {
+            self.refresh_layers(ui.ctx());
         }
     }
 
@@ -316,7 +346,8 @@ impl App {
         options: &[Opt],
         known: &Known,
         editable: bool,
-        request_refresh: &mut bool,
+        request_refresh_windows: &mut bool,
+        request_refresh_layers: &mut bool,
     ) -> bool {
         let mut changed = false;
         let present = list::present_options(entry, collection, options);
@@ -380,9 +411,33 @@ impl App {
                                     &pick_name,
                                     &self.open_windows,
                                     self.refreshing_windows,
-                                    request_refresh,
+                                    request_refresh_windows,
                                 ) {
                                     let updated = windows::apply_app_id(Some(&current), &app_id);
+                                    to_update = Some((rel.clone(), updated));
+                                }
+                            });
+                        } else if child.path == "layer_rule[].match.namespace" {
+                            ui.vertical(|ui| {
+                                if let Some(new) = field.show(ui, &current) {
+                                    to_update = Some((rel.clone(), new));
+                                }
+                                let pick_label = self.text.get("layer-rule-pick-open");
+                                let pick_name = self
+                                    .text
+                                    .with("layer-rule-pick-open-name", &[("summary", summary)]);
+                                if let Some(namespace) = pick_open_panel(
+                                    ui,
+                                    &self.text,
+                                    ("layer rule pick open", collection, index),
+                                    &pick_label,
+                                    &pick_name,
+                                    &self.open_layers,
+                                    self.refreshing_layers,
+                                    request_refresh_layers,
+                                ) {
+                                    let updated =
+                                        layers::apply_namespace(Some(&current), &namespace);
                                     to_update = Some((rel.clone(), updated));
                                 }
                             });
@@ -488,6 +543,75 @@ fn pick_open_window(
                                 .min_size(egui::vec2(width, 0.0));
                             if ui.add(button).clicked() {
                                 picked = Some(app.app_id.clone());
+                            }
+                        }
+                    });
+            }
+            if picked.is_some() {
+                ui.close();
+            }
+            picked
+        });
+    ui.ctx()
+        .accesskit_node_builder(menu.response.id, |node| node.set_label(accessible_name));
+    menu.inner.flatten()
+}
+
+/// Menu of currently open panels reported by Umbriel, with a refresh button.
+#[allow(clippy::too_many_arguments)]
+fn pick_open_panel(
+    ui: &mut egui::Ui,
+    text: &Text,
+    id_salt: impl egui::AsIdSalt,
+    button_text: &str,
+    accessible_name: &str,
+    open_layers: &[OpenLayer],
+    refreshing: bool,
+    request_refresh: &mut bool,
+) -> Option<String> {
+    let panels = layers::unique_panels(open_layers);
+    let menu = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(button_text)
+        .width(220.0)
+        .height(320.0)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_width(340.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            if ui
+                .add_enabled(
+                    !refreshing,
+                    egui::Button::new(text.get("window-rule-open-refresh")).small(),
+                )
+                .clicked()
+            {
+                *request_refresh = true;
+            }
+            ui.separator();
+            let mut picked = None;
+            if panels.is_empty() {
+                ui.weak(text.get("layer-rule-open-empty"));
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for panel in &panels {
+                            let label = if panel.layer.is_empty() {
+                                panel.namespace.clone()
+                            } else {
+                                let layer = text.choice("layer_rule[].match.layer", &panel.layer);
+                                text.with(
+                                    "layer-rule-open-item",
+                                    &[("panel", &panel.namespace), ("layer", &layer)],
+                                )
+                            };
+                            let width = ui.available_width();
+                            let button = egui::Button::selectable(false, label)
+                                .min_size(egui::vec2(width, 0.0));
+                            if ui.add(button).clicked() {
+                                picked = Some(panel.namespace.clone());
                             }
                         }
                     });
@@ -1333,5 +1457,145 @@ title_bar_button_size = -1
             fs::read_to_string(store.config_dir.join("sections/window_rule.toml")).unwrap();
         assert!(saved_toml.contains("title_bar_button_size = -1"));
         assert!(saved_toml.contains("title_bar_button_corner_radius = 8"));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list03_choose_panel_from_open_panels_without_writing_pattern() {
+        let (_temp, store, mut ui) = open_section("layer_rule", "");
+
+        // When no panels are open, the picker shows an empty state.
+        ui.state_mut().open_layers.clear();
+        ui.run();
+        ui.get_by_label("Add from open panel…").click();
+        ui.run();
+        ui.get_by_label("No open panels found.");
+        // Close popup by clicking the button again.
+        ui.get_by_label("Add from open panel…").click();
+        ui.run();
+
+        // Populate open panels (including duplicates and regex metacharacters in namespace).
+        ui.state_mut().open_layers = vec![
+            OpenLayer {
+                namespace: "noctalia.bar+1".into(),
+                layer: "top".into(),
+            },
+            OpenLayer {
+                namespace: "noctalia.bar+1".into(),
+                layer: "overlay".into(),
+            },
+            OpenLayer {
+                namespace: "noctalia-wallpaper".into(),
+                layer: "background".into(),
+            },
+        ];
+        ui.run();
+
+        // Pick a panel from "Add from open panel…".
+        ui.get_by_label("Add from open panel…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "noctalia.bar+1 — Top")
+            .click();
+        ui.run();
+
+        let rules = list::entries(&ui.state().loaded.owned, &["layer_rule".into()]);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "namespace".into()]).and_then(Value::as_str),
+            Some(r"^noctalia\.bar\+1$")
+        );
+        // Rule order number and unescaped summary are visible.
+        ui.get_by_label("#1");
+        ui.get_by_label("noctalia.bar+1");
+
+        // Switch the same rule's panel using the per-rule "Choose from open panels…" picker.
+        ui.get_by_label("Choose an open panel for noctalia.bar+1")
+            .click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "noctalia-wallpaper — Background")
+            .click();
+        ui.run();
+        let rules = list::entries(&ui.state().loaded.owned, &["layer_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "namespace".into()]).and_then(Value::as_str),
+            Some("^noctalia-wallpaper$")
+        );
+
+        // Save and verify Umbriel accepts the generated pattern.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/layer_rule.toml")).unwrap();
+        assert!(saved_toml.contains(r#"namespace = "^noctalia-wallpaper$""#));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list03_existing_panel_patterns_and_all_settings_work_in_editor() {
+        let config = r#"
+[[layer_rule]]
+match.namespace = ["^waybar$", "^mako$"]
+match.layer = "top"
+blur = true
+dim_behind = 0.25
+"#;
+        let (_temp, store, mut ui) = open_section("layer_rule", config);
+        ui.state_mut().open_layers = vec![OpenLayer {
+            namespace: "rofi".into(),
+            layer: "overlay".into(),
+        }];
+        ui.run();
+
+        // Expand the rule and check that plain names and descriptions are shown.
+        ui.get_by_label("Edit waybar, mako, Layer: Top: Blur, Dim behind panel: 0.25")
+            .click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Label, "Panel");
+        ui.get_by_label(
+            "Matches panels by their name (namespace). Regular expressions are supported.",
+        );
+        ui.get_by_role_and_label(Role::Label, "Layer");
+        ui.get_by_role_and_label(Role::Label, "Blur");
+        ui.get_by_role_and_label(Role::Label, "Dim behind panel");
+
+        // On an array rule, picking an open panel appends without dropping existing patterns.
+        ui.get_by_label(
+            "Choose an open panel for waybar, mako, Layer: Top: Blur, Dim behind panel: 0.25",
+        )
+        .click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "rofi — Overlay")
+            .click();
+        ui.run();
+
+        let rules = list::entries(&ui.state().loaded.owned, &["layer_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "namespace".into()]),
+            Some(&Value::Array(vec![
+                Value::String("^waybar$".into()),
+                Value::String("^mako$".into()),
+                Value::String("^rofi$".into()),
+            ]))
+        );
+
+        // Add another setting from the schema (Hide from screen sharing).
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Hide from screen sharing")
+            .click();
+        ui.run();
+
+        let rules = list::entries(&ui.state().loaded.owned, &["layer_rule".into()]);
+        assert!(value::get(&rules[0], &["block_capture".into()]).is_some());
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/layer_rule.toml")).unwrap();
+        assert!(saved_toml.contains("^waybar$"));
+        assert!(saved_toml.contains("^rofi$"));
+        assert!(saved_toml.contains("block_capture ="));
     }
 }

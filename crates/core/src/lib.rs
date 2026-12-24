@@ -2,6 +2,7 @@
 
 pub mod action;
 pub mod keybinds;
+pub mod layers;
 pub mod layout;
 pub mod list;
 pub mod merge;

@@ -109,3 +109,5 @@ choice-bottom_right = Bottom right
 choice-photo = Photo
 choice-video = Video
 choice-game = Game
+choice-background = Background
+choice-overlay = Overlay
