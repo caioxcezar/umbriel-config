@@ -108,11 +108,21 @@ impl App {
         self.confirmed.clear();
         self.message = match self.store.restore(&backup.path) {
             Ok(replaced) => match (self.reload(), replaced) {
-                (Ok(()), Some(replaced)) => self.text.with(
-                    "restore-done-backup",
-                    &[("folder", &replaced.to_string_lossy())],
-                ),
-                (Ok(()), None) => self.text.get("restore-done"),
+                (Ok(changed), Some(replaced)) => {
+                    if changed {
+                        self.refresh_global_shortcuts(ctx);
+                    }
+                    self.text.with(
+                        "restore-done-backup",
+                        &[("folder", &replaced.to_string_lossy())],
+                    )
+                }
+                (Ok(changed), None) => {
+                    if changed {
+                        self.refresh_global_shortcuts(ctx);
+                    }
+                    self.text.get("restore-done")
+                }
                 (Err(error), _) => {
                     // What was not saved belonged to files that are gone.
                     self.loaded.owned = self.saved.clone();

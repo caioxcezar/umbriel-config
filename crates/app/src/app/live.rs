@@ -110,7 +110,10 @@ impl Drop for Session {
 
 impl Session {
     fn start() -> Self {
-        let place = Place::new();
+        Self::start_in(Place::new())
+    }
+
+    fn start_in(place: Place) -> Self {
         let log = place.temp.path().join("log");
         let file = fs::File::create(&log).unwrap();
         let compositor = place
@@ -745,4 +748,89 @@ fn safe07_live_monitor_connect_and_disconnect_updates_arrangement() {
         ui.state().loaded.owned["output"]["HEADLESS-1"]["scale"],
         1.5.into()
     );
+}
+
+/// Two remembered approvals of one app for the same shortcut, as Umbriel stores them.
+fn remember_shortcuts(place: &Place) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let grant = |digit: &str, key: char| {
+        const CTRL: u32 = 4;
+        let shortcuts = serde_json::json!([{
+            "id": "push-to-talk",
+            "description": "Push to talk",
+            "trigger": {"modifiers": CTRL, "keysym": u32::from(key)},
+        }]);
+        serde_json::json!({
+            "id": digit.repeat(32),
+            "application": "org.example.App",
+            "token": digit.repeat(64),
+            "approved": shortcuts,
+            "previous": [],
+        })
+    };
+    let folder = place.temp.path().join("state/umbriel");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = folder.join("global-shortcuts.json");
+    let grants = serde_json::json!({"version": 1, "grants": [grant("a", 'm'), grant("b", 'j')]});
+    fs::write(&file, grants.to_string()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn list07_real_replies_are_shown_before_and_after_saving_an_override() {
+    fn settle_until(ui: &mut Harness<'static, App>, done: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !done(ui.state()) {
+            assert!(start.elapsed() < PATIENCE, "Umbriel reported no change");
+            std::thread::sleep(Duration::from_millis(20));
+            settle(ui);
+        }
+    }
+    let has_chord = |ui: &Harness<'static, App>, chord: &str| {
+        ui.get_all_by_role(Role::TextInput)
+            .any(|node| node.value().as_deref() == Some(chord))
+    };
+
+    let place = Place::new();
+    remember_shortcuts(&place);
+    let session = Session::start_in(place);
+    let mut ui = session.open();
+    ui.state_mut().section = "global_shortcuts".into();
+    ui.run();
+
+    ui.get_by_label("Remembered");
+    ui.get_by_label("Enable Push to talk");
+    assert!(has_chord(&ui, "Ctrl+M"));
+    ui.get_by_label("Other keys for this shortcut: Ctrl+J");
+    assert!(ui.query_by_label_contains("Conflict").is_none());
+    assert!(ui.query_by_label("Not assigned").is_none());
+
+    ui.get_by_label("Record shortcut for Push to talk").click();
+    ui.run();
+    ui.key_press_modifiers(egui::Modifiers::ALT, egui::Key::K);
+    ui.run();
+    ui.get_by_label("Save").click();
+    settle(&mut ui);
+    settle_until(&mut ui, |app| {
+        app.reported_global_shortcuts[0]
+            .shortcuts
+            .iter()
+            .all(|s| s.candidate_chord() == Some("Alt+K"))
+    });
+    assert!(has_chord(&ui, "Alt+K"));
+    assert!(ui.query_by_label_contains("Conflict").is_none());
+
+    // Without the override, the approved keys are back.
+    ui.get_by_label("Reset Push to talk").click();
+    ui.run();
+    assert!(!has_chord(&ui, "Alt+K"));
+    ui.get_by_label("Save").click();
+    settle(&mut ui);
+    settle_until(&mut ui, |app| {
+        app.reported_global_shortcuts[0].shortcuts[0].candidate_chord() == Some("Ctrl+M")
+    });
+    assert!(has_chord(&ui, "Ctrl+M"));
 }

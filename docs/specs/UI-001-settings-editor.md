@@ -37,11 +37,11 @@ must, first milestone.
 | List of entries with settings | Shared list editor (below) |
 | Action of a screen corner | Action picker (UI-004) |
 | Keyboard shortcuts | Shortcuts editor (UI-003) |
+| App shortcuts | App shortcuts editor (UI-010) |
 | Monitor position | Draggable rectangles (UI-002) |
 | Other text | Text field |
 
-- App shortcuts, effects, custom curves and environment variables show "Needs its own editor, not
-  built yet".
+- Effects, custom curves and environment variables show "Needs its own editor, not built yet".
 
 ### Shared editor for lists of entries
 Window rules, panel rules, input devices, named workspaces, scratchpads and sandboxed app rules
