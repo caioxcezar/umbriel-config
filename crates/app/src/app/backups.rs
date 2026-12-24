@@ -124,7 +124,7 @@ impl App {
             },
             Err(error) => {
                 if let Ok(status) = self.store.status() {
-                    self.status = status;
+                    self.set_status(status);
                 }
                 self.text
                     .with("restore-failed", &[("reason", &self.text.error(&error))])

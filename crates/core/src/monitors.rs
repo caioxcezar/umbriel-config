@@ -2,18 +2,23 @@
 //!
 //! Positions and sizes are in logical pixels: the resolution after scaling and rotation.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use toml::{Table, Value};
 
-#[derive(Debug, Clone, Deserialize)]
+fn string_or_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Monitor {
     /// Connector, such as `DP-1`.
     pub name: String,
     /// Make, model and serial. Also accepted as a section name.
+    #[serde(default, deserialize_with = "string_or_null")]
     pub config_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_null")]
     pub make: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_null")]
     pub model: String,
     #[serde(default)]
     pub modes: Vec<Mode>,
@@ -22,7 +27,7 @@ pub struct Monitor {
     pub position: Position,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Position {
     pub x: i64,
     pub y: i64,
@@ -83,10 +88,12 @@ impl Monitor {
     /// the identity winning over the connector as in Umbriel, or else the connector.
     pub fn key(&self, outputs: Option<&Table>) -> String {
         let find = |name: &str| {
-            outputs?
-                .keys()
-                .find(|key| key.eq_ignore_ascii_case(name))
-                .cloned()
+            (!name.is_empty()).then(|| {
+                outputs?
+                    .keys()
+                    .find(|key| key.eq_ignore_ascii_case(name))
+                    .cloned()
+            })?
         };
         find(&self.config_name)
             .or_else(|| find(&self.name))
@@ -338,6 +345,25 @@ mod tests {
             snap(area(2500, 300, 1280, 720), &other, 50),
             area(2500, 300, 1280, 720)
         );
+    }
+
+    #[test]
+    fn null_identity_fields_deserialize_as_empty() {
+        let monitor: Monitor = serde_json::from_value(serde_json::json!({
+            "name": "HEADLESS-1",
+            "config_name": null,
+            "make": null,
+            "model": null,
+            "modes": [],
+            "scale": 1.0,
+            "transform": "normal",
+            "position": { "x": 0, "y": 0 },
+        }))
+        .unwrap();
+        assert_eq!(monitor.config_name, "");
+        assert_eq!(monitor.make, "");
+        assert_eq!(monitor.model, "");
+        assert_eq!(monitor.key(Some(&table("[HEADLESS-1]"))), "HEADLESS-1");
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub struct Store {
     pub state_dir: PathBuf,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// There is no user configuration. Taking over starts from the packaged one.
     Missing,

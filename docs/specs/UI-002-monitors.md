@@ -33,7 +33,8 @@ must, first milestone.
 - Without a running compositor, only configured monitors are listed, without the drag space.
 
 ## 5. Data and external calls
-`umbriel outputs --json`, read once at start.
+`umbriel outputs --json` at start, and `umbriel subscribe outputs` while open to update the
+arrangement when monitors are connected or removed without losing unsaved changes.
 
 ## 6. Acceptance criteria
 - [ ] Dragging a monitor and saving writes the new positions.

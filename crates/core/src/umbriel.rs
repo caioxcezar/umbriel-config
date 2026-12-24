@@ -1,9 +1,10 @@
 //! Calls to the installed `umbriel` binary.
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -139,6 +140,33 @@ impl Umbriel {
         serde_json::from_slice(&output.stdout).map_err(|e| Error::UnexpectedReply(e.to_string()))
     }
 
+    /// Streams changes to connected monitors from `umbriel subscribe outputs`.
+    /// Returns the reader and a handle that ends the child process from another thread.
+    pub fn subscribe_outputs(&self) -> Result<(OutputSubscription, OutputKiller)> {
+        let mut child = self
+            .command()
+            .args(["subscribe", "outputs"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(Error::CannotRunUmbriel)?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| Error::Internal("subscribe stdout was not piped".into()))?;
+        let child = Arc::new(Mutex::new(Some(child)));
+        let killer = OutputKiller {
+            child: Arc::clone(&child),
+        };
+        let subscription = OutputSubscription {
+            reader: BufReader::new(stdout),
+            line: String::new(),
+            child,
+        };
+        Ok((subscription, killer))
+    }
+
     /// Tries a value in the running compositor without saving it.
     pub fn preview(&self, path: &[String], new: &Value) -> Result<()> {
         succeed(self.config(&["set", &value::dotted(path), &new.to_string()])?)
@@ -155,6 +183,76 @@ impl Umbriel {
             Ok(()) => Ok(()),
             Err(error) if is_gone(&error) => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+}
+
+/// Ends an active [`OutputSubscription`] so a blocked read wakes up and exits.
+pub struct OutputKiller {
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl OutputKiller {
+    pub fn kill(&self) {
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(child) = guard.as_mut()
+        {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// Reads monitor snapshots from a running `umbriel subscribe outputs` process.
+pub struct OutputSubscription {
+    reader: BufReader<ChildStdout>,
+    line: String,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl Iterator for OutputSubscription {
+    type Item = Result<Vec<Monitor>>;
+
+    /// Returns the next monitor list, or `None` once the stream ends.
+    fn next(&mut self) -> Option<Self::Item> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            event: String,
+            data: serde_json::Value,
+        }
+        loop {
+            self.line.clear();
+            match self.reader.read_line(&mut self.line) {
+                Ok(0) => return None,
+                Ok(_) => {
+                    let trimmed = self.line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let envelope: Envelope = match serde_json::from_str(trimmed) {
+                        Ok(envelope) => envelope,
+                        Err(e) => return Some(Err(Error::UnexpectedReply(e.to_string()))),
+                    };
+                    if envelope.event != "outputs" {
+                        continue;
+                    }
+                    return Some(
+                        serde_json::from_value(envelope.data)
+                            .map_err(|e| Error::UnexpectedReply(e.to_string())),
+                    );
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for OutputSubscription {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(mut child) = guard.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -229,6 +327,75 @@ mod tests {
             .preview(&["layout".into(), "gap".into()], &Value::Integer(10))
             .unwrap_err();
         assert!(matches!(error, Error::TimedOut), "{error:?}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn safe07_subscribe_outputs_reads_updates_and_stops_cleanly() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("fake-umbriel");
+        let first = serde_json::json!({
+            "event": "outputs",
+            "data": [{
+                "name": "DP-1",
+                "config_name": null,
+                "make": "",
+                "model": "",
+                "modes": [],
+                "scale": 1.0,
+                "transform": "normal",
+                "position": { "x": 0, "y": 0 },
+            }]
+        });
+        let other = serde_json::json!({ "event": "windows", "data": [] });
+        let second = serde_json::json!({
+            "event": "outputs",
+            "data": [
+                {
+                    "name": "DP-1",
+                    "config_name": "Acme DP-1",
+                    "make": "Acme",
+                    "model": "One",
+                    "modes": [],
+                    "scale": 1.0,
+                    "transform": "normal",
+                    "position": { "x": 0, "y": 0 },
+                },
+                {
+                    "name": "DP-2",
+                    "config_name": "Acme DP-2",
+                    "make": "Acme",
+                    "model": "Two",
+                    "modes": [],
+                    "scale": 1.0,
+                    "transform": "normal",
+                    "position": { "x": 1920, "y": 0 },
+                }
+            ]
+        });
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' '{first}'\nprintf '%s\\n' '{other}'\nprintf '%s\\n' '{second}'\nexec sleep 30\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
+
+        let (mut sub, killer) = umbriel.subscribe_outputs().unwrap();
+        let list1 = sub.next().unwrap().unwrap();
+        assert_eq!(list1.len(), 1);
+        assert_eq!(list1[0].name, "DP-1");
+        let list2 = sub.next().unwrap().unwrap();
+        assert_eq!(list2.len(), 2);
+        assert_eq!(list2[1].name, "DP-2");
+
+        let start = Instant::now();
+        killer.kill();
+        assert!(sub.next().is_none());
+        drop(sub);
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

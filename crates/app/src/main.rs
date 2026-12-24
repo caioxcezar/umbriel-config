@@ -4,6 +4,7 @@ mod control;
 mod sidebar;
 mod text;
 mod trial;
+mod watch;
 mod worker;
 
 use std::path::PathBuf;
