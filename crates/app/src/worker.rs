@@ -42,7 +42,9 @@ pub enum Job {
     RefreshWindows,
     RefreshLayers,
     RefreshInputDevices,
-    RefreshGlobalShortcuts,
+    RefreshGlobalShortcuts {
+        generation: u64,
+    },
 }
 
 pub enum Event {
@@ -76,7 +78,10 @@ pub enum Event {
     WindowsRefreshed(Result<Vec<OpenWindow>>),
     LayersRefreshed(Result<Vec<OpenLayer>>),
     InputDevicesRefreshed(Vec<InputDevice>),
-    GlobalShortcutsRefreshed(Result<Vec<ReportedApp>>),
+    GlobalShortcutsRefreshed {
+        generation: u64,
+        result: Result<Vec<ReportedApp>>,
+    },
 }
 
 /// A single background thread so previews, saves, and cleanups never race or reorder.
@@ -234,9 +239,10 @@ impl State {
             Job::RefreshWindows => Event::WindowsRefreshed(self.umbriel.windows()),
             Job::RefreshLayers => Event::LayersRefreshed(self.umbriel.layers()),
             Job::RefreshInputDevices => Event::InputDevicesRefreshed(input_devices::connected()),
-            Job::RefreshGlobalShortcuts => {
-                Event::GlobalShortcutsRefreshed(self.umbriel.global_shortcuts())
-            }
+            Job::RefreshGlobalShortcuts { generation } => Event::GlobalShortcutsRefreshed {
+                generation,
+                result: self.umbriel.global_shortcuts(),
+            },
         }
     }
 

@@ -2,18 +2,34 @@
 //! in `[global_shortcuts.<application>]`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use umbriel_config_core::Value;
 use umbriel_config_core::global_shortcuts::{
-    self, AppEntry, AppSource, ReportedShortcut, ShortcutEntry,
+    self, AppEntry, AppSource, ReportedApp, ReportedShortcut, ShortcutEntry,
 };
+use umbriel_config_core::keybinds::{self, Modifier};
 use umbriel_config_core::schema::Opt;
+use umbriel_config_core::{Table, Value};
 
 use crate::control::{Field, Known};
 
 use super::App;
 use super::recorder::{self, Outcome, Recording};
+
+/// Retry delays when an early post-save query returns Umbriel's pre-reload state.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(150),
+    Duration::from_millis(300),
+    Duration::from_millis(500),
+];
+
+struct StaleReport {
+    /// What Umbriel reported for this shortcut before the configuration change.
+    previous: Option<ReportedShortcut>,
+    /// The new effective override after the configuration change (`None` if removed).
+    expected: Option<String>,
+}
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -26,6 +42,21 @@ pub(crate) struct State {
     /// Config-only shortcuts that were re-enabled from `""` without a remembered chord, kept
     /// editable until the user enters or records a chord.
     editing_enabled: BTreeSet<(String, String)>,
+    /// Incremented whenever saved or effective `[global_shortcuts]` changes on disk so in-flight
+    /// refreshes started before the change cannot clear post-change staleness.
+    report_generation: u64,
+    /// Shortcuts whose saved override changed and whose pre-change reported status must not be
+    /// shown as current until Umbriel reports the updated state.
+    stale: BTreeMap<(String, String), StaleReport>,
+    /// Whether a refresh was requested while another refresh was already in flight.
+    refresh_queued: bool,
+    /// Whether the active or queued refresh was explicitly requested by the user (Refresh button
+    /// or opening the section).
+    manual_refresh: bool,
+    /// Next scheduled follow-up refresh when an early reply still reflects pre-reload state.
+    retry_at: Option<Instant>,
+    retry_count: usize,
+    retry_delays: Option<Vec<Duration>>,
 }
 
 impl State {
@@ -38,6 +69,206 @@ impl State {
     pub(crate) fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
+
+    pub(crate) fn report_generation(&self) -> u64 {
+        self.report_generation
+    }
+
+    /// Records any `[global_shortcuts]` entries that changed across a config reload (save,
+    /// restore, take-over, or undo). Returns `true` when `[global_shortcuts]` changed and
+    /// Umbriel should be queried again.
+    pub(crate) fn on_config_reloaded(
+        &mut self,
+        previous_saved: &Table,
+        previous_effective: &Table,
+        new_saved: &Table,
+        new_effective: &Table,
+        reported: &[ReportedApp],
+    ) -> bool {
+        let mut changed = global_shortcuts::changed_keys(previous_saved, new_saved);
+        changed.extend(global_shortcuts::changed_keys(
+            previous_effective,
+            new_effective,
+        ));
+        if changed.is_empty() {
+            return false;
+        }
+        self.report_generation += 1;
+        self.retry_at = None;
+        self.retry_count = 0;
+        self.manual_refresh = false;
+        for (app_id, id) in changed {
+            let expected = read_override(new_saved, &app_id, &id)
+                .or_else(|| read_override(new_effective, &app_id, &id))
+                .map(str::to_owned);
+            if expected.as_deref() == Some("") {
+                // Turning a shortcut off never shows reported conflict/pending statuses.
+                self.stale.remove(&(app_id, id));
+                continue;
+            }
+            let previous = find_reported(reported, &app_id, &id).cloned();
+            self.stale
+                .insert((app_id, id), StaleReport { previous, expected });
+        }
+        true
+    }
+
+    pub(crate) fn mark_refresh_started(&mut self, manual: bool) {
+        self.retry_at = None;
+        if manual {
+            self.manual_refresh = true;
+            self.retry_count = 0;
+        }
+    }
+
+    pub(crate) fn queue_refresh(&mut self, manual: bool) {
+        self.refresh_queued = true;
+        if manual {
+            self.manual_refresh = true;
+            self.retry_count = 0;
+        }
+    }
+
+    pub(crate) fn take_queued_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.refresh_queued)
+    }
+
+    pub(crate) fn take_manual_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.manual_refresh)
+    }
+
+    pub(crate) fn clear_stale(&mut self) {
+        self.stale.clear();
+        self.retry_at = None;
+        self.retry_count = 0;
+    }
+
+    /// Updates `stale` after a `global-shortcuts --json` reply for the current generation.
+    pub(crate) fn reconcile_report(
+        &mut self,
+        reported: &[ReportedApp],
+        mod_key: Modifier,
+        manual: bool,
+    ) {
+        self.stale.retain(|(app_id, id), stale| {
+            let current = find_reported(reported, app_id, id);
+            !is_report_current(stale, current, mod_key, manual)
+        });
+        if self.stale.is_empty() {
+            self.retry_at = None;
+            self.retry_count = 0;
+        }
+    }
+
+    /// Schedules a follow-up refresh if any shortcuts are still awaiting Umbriel's async reload.
+    pub(crate) fn schedule_retry(&mut self) -> Option<Duration> {
+        if self.stale.is_empty() {
+            self.retry_at = None;
+            return None;
+        }
+        let delay = self.next_retry_delay()?;
+        self.retry_count += 1;
+        self.retry_at = Some(Instant::now() + delay);
+        Some(delay)
+    }
+
+    fn next_retry_delay(&self) -> Option<Duration> {
+        if let Some(delays) = &self.retry_delays {
+            return delays.get(self.retry_count).copied();
+        }
+        RETRY_DELAYS.get(self.retry_count).copied()
+    }
+
+    pub(crate) fn retry_remaining(&self) -> Option<Duration> {
+        let at = self.retry_at?;
+        Some(at.saturating_duration_since(Instant::now()))
+    }
+
+    fn is_stale(&self, app_id: &str, id: &str) -> bool {
+        self.stale.contains_key(&(app_id.to_owned(), id.to_owned()))
+    }
+}
+
+fn read_override<'a>(root: &'a Table, app_id: &str, id: &str) -> Option<&'a str> {
+    root.get("global_shortcuts")
+        .and_then(Value::as_table)
+        .and_then(|apps| apps.get(app_id))
+        .and_then(Value::as_table)
+        .and_then(|shortcuts| shortcuts.get(id))
+        .and_then(Value::as_str)
+}
+
+fn find_reported<'a>(
+    reported: &'a [ReportedApp],
+    app_id: &str,
+    id: &str,
+) -> Option<&'a ReportedShortcut> {
+    reported
+        .iter()
+        .find(|app| app.application.trim() == app_id)
+        .and_then(|app| app.shortcuts.iter().find(|s| s.id.trim() == id))
+}
+
+fn chords_match(a: &str, b: &str, mod_key: Modifier) -> bool {
+    match (
+        keybinds::canonical(a, mod_key),
+        keybinds::canonical(b, mod_key),
+    ) {
+        (Some(ca), Some(cb)) => ca == cb,
+        _ => a.trim().eq_ignore_ascii_case(b.trim()),
+    }
+}
+
+fn report_contradicts_override(
+    rep: &ReportedShortcut,
+    expected_chord: &str,
+    mod_key: Modifier,
+) -> bool {
+    if rep
+        .assigned_chord()
+        .is_some_and(|c| chords_match(c, expected_chord, mod_key))
+    {
+        return false;
+    }
+    if rep
+        .candidate_chord()
+        .is_some_and(|c| chords_match(c, expected_chord, mod_key))
+    {
+        return false;
+    }
+    rep.assigned_chord().is_some() || rep.candidate_chord().is_some()
+}
+
+fn is_report_current(
+    stale: &StaleReport,
+    current: Option<&ReportedShortcut>,
+    mod_key: Modifier,
+    manual: bool,
+) -> bool {
+    let Some(rep) = current else {
+        return true;
+    };
+    if let Some(expected_chord) = stale
+        .expected
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if rep
+            .assigned_chord()
+            .is_some_and(|c| chords_match(c, expected_chord, mod_key))
+            || rep
+                .candidate_chord()
+                .is_some_and(|c| chords_match(c, expected_chord, mod_key))
+        {
+            return true;
+        }
+        if rep.assigned_chord().is_some() || rep.candidate_chord().is_some() {
+            return false;
+        }
+        return manual || stale.previous.as_ref() != Some(rep);
+    }
+    manual || stale.previous.as_ref() != Some(rep)
 }
 
 struct NewOverride {
@@ -69,7 +300,7 @@ impl App {
                 egui::Button::new(self.text.get("app-shortcuts-refresh")),
             );
             if refresh.clicked() {
-                self.refresh_global_shortcuts(ui.ctx());
+                self.refresh_global_shortcuts_manual(ui.ctx());
             }
 
             ui.add_enabled_ui(editable && self.global_shortcuts.adding.is_none(), |ui| {
@@ -574,21 +805,32 @@ impl App {
         }
         let matches_saved =
             shortcut.configured.as_deref() == self.saved_global_shortcut(app_id, &shortcut.id);
-        if matches_saved && let Some(rep) = &shortcut.reported {
-            if rep.pending {
-                statuses.push(self.text.get("app-shortcut-status-pending"));
-            }
-            if let Some(conflict) = rep.conflict_kind() {
-                statuses.push(match conflict {
-                    "reserved" => self.text.get("app-shortcut-conflict-reserved"),
-                    "in_use" => self.text.get("app-shortcut-conflict-in-use"),
-                    "unassigned" => self.text.get("app-shortcut-status-unassigned"),
-                    other => self
-                        .text
-                        .with("app-shortcut-conflict-other", &[("reason", other)]),
-                });
-            } else if !rep.pending && rep.assigned_chord().is_none() {
-                statuses.push(self.text.get("app-shortcut-status-unassigned"));
+        if matches_saved
+            && !self.global_shortcuts.is_stale(app_id, &shortcut.id)
+            && let Some(rep) = &shortcut.reported
+        {
+            let mod_key =
+                keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);
+            let effective = shortcut
+                .effective_override()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if !effective.is_some_and(|chord| report_contradicts_override(rep, chord, mod_key)) {
+                if rep.pending {
+                    statuses.push(self.text.get("app-shortcut-status-pending"));
+                }
+                if let Some(conflict) = rep.conflict_kind() {
+                    statuses.push(match conflict {
+                        "reserved" => self.text.get("app-shortcut-conflict-reserved"),
+                        "in_use" => self.text.get("app-shortcut-conflict-in-use"),
+                        "unassigned" => self.text.get("app-shortcut-status-unassigned"),
+                        other => self
+                            .text
+                            .with("app-shortcut-conflict-other", &[("reason", other)]),
+                    });
+                } else if !rep.pending && rep.assigned_chord().is_none() {
+                    statuses.push(self.text.get("app-shortcut-status-unassigned"));
+                }
             }
         }
         statuses
@@ -659,19 +901,60 @@ mod tests {
     use umbriel_config_core::store::Store;
 
     use super::*;
-    use crate::app::tests::{managed, settle};
+    use crate::app::tests::{managed_with, settle, wrapped_umbriel};
 
     type Window = Harness<'static, App>;
+
+    struct FakeGlobalShortcuts {
+        reply_file: std::path::PathBuf,
+        calls_file: std::path::PathBuf,
+    }
+
+    impl FakeGlobalShortcuts {
+        fn set_reported(&self, reported: &[ReportedApp]) {
+            std::fs::write(&self.reply_file, serde_json::to_string(reported).unwrap()).unwrap();
+        }
+
+        fn calls(&self) -> usize {
+            std::fs::read_to_string(&self.calls_file)
+                .map(|s| s.lines().count())
+                .unwrap_or(0)
+        }
+    }
+
+    fn open_global_shortcuts_with_fake(
+        config: &str,
+        reported: Vec<ReportedApp>,
+    ) -> (tempfile::TempDir, Store, Window, FakeGlobalShortcuts) {
+        let temp = tempfile::tempdir().unwrap();
+        let reply_file = temp.path().join("global-shortcuts.json");
+        let calls_file = temp.path().join("global-shortcuts.calls");
+        let fake = FakeGlobalShortcuts {
+            reply_file: reply_file.clone(),
+            calls_file: calls_file.clone(),
+        };
+        fake.set_reported(&reported);
+        let body = format!(
+            "if [ \"$1\" = global-shortcuts ] && [ \"$2\" = --json ]; then\n\
+               echo call >> \"{}\"\n\
+               cat \"{}\"\n\
+               exit 0\n\
+             fi",
+            calls_file.display(),
+            reply_file.display(),
+        );
+        let umbriel = wrapped_umbriel(&temp, &body, Duration::from_secs(5));
+        let (store, mut ui) = managed_with(&temp, config, umbriel, false);
+        ui.state_mut().section = "global_shortcuts".into();
+        ui.run();
+        (temp, store, ui, fake)
+    }
 
     fn open_global_shortcuts(
         config: &str,
         reported: Vec<ReportedApp>,
     ) -> (tempfile::TempDir, Store, Window) {
-        let (temp, store, mut ui) = managed(config);
-        ui.state_mut().reported_global_shortcuts = reported;
-        ui.state_mut().global_shortcuts_unavailable = false;
-        ui.state_mut().section = "global_shortcuts".into();
-        ui.run();
+        let (temp, store, ui, _fake) = open_global_shortcuts_with_fake(config, reported);
         (temp, store, ui)
     }
 
@@ -948,9 +1231,8 @@ mod tests {
     #[test]
     #[ignore = "needs the umbriel binary"]
     fn list07_add_override_form_search_and_recording_cleanup() {
-        let (_temp, store, mut ui) = managed("");
-        ui.state_mut().reported_global_shortcuts = sample_reported();
-        ui.state_mut().global_shortcuts_unavailable = false;
+        let (_temp, store, mut ui) = open_global_shortcuts("", sample_reported());
+        ui.state_mut().section = "appearance".into();
         // Open via top-bar search instead of sidebar click.
         ui.state_mut().search = "App shortcuts".into();
         ui.run();
@@ -1211,5 +1493,145 @@ mod tests {
         );
         assert!(ui.query_by_label("Reserved by Umbriel").is_none());
         ui.get_by_label("Waiting for approval in Umbriel");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list07_saving_new_chord_hides_stale_conflict_and_refreshes_async() {
+        let initial_reported = vec![ReportedApp {
+            application: "org.example.App".into(),
+            live: true,
+            shortcuts: vec![
+                ReportedShortcut {
+                    id: "push-to-talk".into(),
+                    description: "Push to talk".into(),
+                    chord: None,
+                    candidate: Some("Mod+Q".into()),
+                    pending: false,
+                    conflict: Some("reserved".into()),
+                },
+                ReportedShortcut {
+                    id: "toggle-overlay".into(),
+                    description: "Toggle overlay".into(),
+                    chord: None,
+                    candidate: Some("Mod+O".into()),
+                    pending: true,
+                    conflict: None,
+                },
+            ],
+        }];
+
+        let (_temp, _store, mut ui, fake) = open_global_shortcuts_with_fake(
+            "[global_shortcuts.\"org.example.App\"]\n\
+             \"push-to-talk\" = \"Mod+Q\"\n\
+             \"toggle-overlay\" = \"Mod+O\"\n",
+            initial_reported,
+        );
+        ui.state_mut().global_shortcuts.retry_delays =
+            Some(vec![Duration::from_millis(15), Duration::from_millis(25)]);
+
+        let calls_before_save = fake.calls();
+        ui.get_by_label("Reserved by Umbriel");
+        ui.get_by_label("Waiting for approval in Umbriel");
+
+        // Record Alt+P for Push to talk. The old conflict status disappears while unsaved.
+        ui.get_by_label("Record shortcut for Push to talk").click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::ALT, egui::Key::P);
+        ui.run();
+        assert_eq!(
+            configured_chord(&ui, "org.example.App", "push-to-talk").as_deref(),
+            Some("Alt+P")
+        );
+        assert!(ui.query_by_label("Reserved by Umbriel").is_none());
+
+        // Save while Umbriel has not reloaded yet: the immediate post-save query still gets the
+        // old Mod+Q conflict reply. The old status must NOT come back for Alt+P, while the
+        // unchanged shortcut keeps its pending status.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        ui.get_by_label("Saved.");
+        assert!(
+            fake.calls() > calls_before_save,
+            "save should re-query global-shortcuts"
+        );
+        assert!(ui.query_by_label("Reserved by Umbriel").is_none());
+        ui.get_by_label("Waiting for approval in Umbriel");
+        assert!(
+            ui.state().global_shortcuts.retry_remaining().is_some(),
+            "early pre-reload reply should schedule a follow-up refresh"
+        );
+
+        // Now Umbriel finishes reloading and reports that Alt+P is already in use.
+        fake.set_reported(&[ReportedApp {
+            application: "org.example.App".into(),
+            live: true,
+            shortcuts: vec![
+                ReportedShortcut {
+                    id: "push-to-talk".into(),
+                    description: "Push to talk".into(),
+                    chord: None,
+                    candidate: Some("Alt+P".into()),
+                    pending: false,
+                    conflict: Some("in_use".into()),
+                },
+                ReportedShortcut {
+                    id: "toggle-overlay".into(),
+                    description: "Toggle overlay".into(),
+                    chord: None,
+                    candidate: Some("Mod+O".into()),
+                    pending: true,
+                    conflict: None,
+                },
+            ],
+        }]);
+        std::thread::sleep(Duration::from_millis(30));
+        settle(&mut ui);
+        ui.get_by_label("Already used by another shortcut");
+        assert!(ui.query_by_label("Reserved by Umbriel").is_none());
+        assert!(ui.state().global_shortcuts.retry_remaining().is_none());
+
+        // Reset Push to talk and save while Umbriel still returns the Alt+P conflict: the old
+        // conflict must stay hidden until Umbriel reports the post-reset state.
+        ui.get_by_label("Reset Push to talk").click();
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        ui.get_by_label("Saved.");
+        assert!(
+            ui.query_by_label("Already used by another shortcut")
+                .is_none()
+        );
+        assert!(ui.state().global_shortcuts.retry_remaining().is_some());
+
+        fake.set_reported(&[ReportedApp {
+            application: "org.example.App".into(),
+            live: true,
+            shortcuts: vec![
+                ReportedShortcut {
+                    id: "push-to-talk".into(),
+                    description: "Push to talk".into(),
+                    chord: Some("Mod+P".into()),
+                    candidate: Some("Mod+P".into()),
+                    pending: false,
+                    conflict: None,
+                },
+                ReportedShortcut {
+                    id: "toggle-overlay".into(),
+                    description: "Toggle overlay".into(),
+                    chord: None,
+                    candidate: Some("Mod+O".into()),
+                    pending: true,
+                    conflict: None,
+                },
+            ],
+        }]);
+        std::thread::sleep(Duration::from_millis(30));
+        settle(&mut ui);
+        assert!(
+            ui.query_by_label("Already used by another shortcut")
+                .is_none()
+        );
+        assert!(ui.state().global_shortcuts.retry_remaining().is_none());
     }
 }

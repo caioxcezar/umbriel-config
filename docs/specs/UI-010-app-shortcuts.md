@@ -43,12 +43,16 @@ should, milestone M2.
 ## 4. Behavior
 - Until the configuration is Managed (CFG-001), all editing controls are disabled.
 - Changes apply when saved; app shortcuts are not live-previewed while being edited.
-- **Listing.** On start, when opening the section, and when clicking "Refresh", the app runs
+- **Listing.** On start, when opening the section, when clicking "Refresh", and after saving (or
+  restoring or undoing) changes to `[global_shortcuts]`, the app runs
   `umbriel global-shortcuts --json` off the UI thread. Apps and shortcuts reported by Umbriel are
   merged with any overrides already in `[global_shortcuts]` (preserving config-only entries when
-  Umbriel is not running or has not seen the app). If `umbriel global-shortcuts --json` fails,
-  configured overrides remain editable and a note explains that Umbriel could not be queried when
-  nothing is listed.
+  Umbriel is not running or has not seen the app). Reported status details (pending approval,
+  conflicts, unassigned) are hidden for shortcuts with unsaved edits or saved changes that Umbriel
+  has not reflected yet; when an early post-save reply still reflects the previous configuration
+  while Umbriel reloads asynchronously, the stale status stays hidden and the app retries a few
+  times. If `umbriel global-shortcuts --json` fails, configured overrides remain editable and a
+  note explains that Umbriel could not be queried when nothing is listed.
 - **Recording.** Works identically to the keyboard shortcuts editor (UI-003), except only keyboard
   keys are captured (no mouse buttons or wheel). Bare `Escape` cancels recording; `Escape` with
   modifiers is recorded; `Ctrl+C`, `Ctrl+X`, and `Ctrl+V` are captured rather than forwarded as

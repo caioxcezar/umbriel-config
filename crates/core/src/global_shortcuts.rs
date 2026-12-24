@@ -1,9 +1,9 @@
 //! Global application shortcuts reported by `umbriel global-shortcuts --json` and overrides in
 //! `[global_shortcuts.<application>]` (UI-010).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use toml::{Table, Value};
 
 fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -14,7 +14,7 @@ where
 }
 
 /// An application reported by `umbriel global-shortcuts --json`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportedApp {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub application: String,
@@ -25,7 +25,7 @@ pub struct ReportedApp {
 }
 
 /// A shortcut reported for an application by `umbriel global-shortcuts --json`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportedShortcut {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub id: String,
@@ -45,6 +45,14 @@ impl ReportedShortcut {
     /// Non-empty assigned chord reported by Umbriel, if any.
     pub fn assigned_chord(&self) -> Option<&str> {
         self.chord
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Non-empty candidate chord reported by Umbriel, if any.
+    pub fn candidate_chord(&self) -> Option<&str> {
+        self.candidate
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -241,6 +249,37 @@ pub fn merge(
     }
 
     entries
+}
+
+/// Returns `(application, shortcut_id)` pairs whose `[global_shortcuts]` value differs between
+/// `before` and `after` (added, removed, or changed).
+pub fn changed_keys(before: &Table, after: &Table) -> BTreeSet<(String, String)> {
+    let before_map = read_table(before);
+    let after_map = read_table(after);
+    let mut apps = BTreeSet::new();
+    apps.extend(before_map.keys().cloned());
+    apps.extend(after_map.keys().cloned());
+
+    let mut changed = BTreeSet::new();
+    for app in apps {
+        let before_shortcuts = before_map.get(&app);
+        let after_shortcuts = after_map.get(&app);
+        let mut ids = BTreeSet::new();
+        if let Some(map) = before_shortcuts {
+            ids.extend(map.keys().cloned());
+        }
+        if let Some(map) = after_shortcuts {
+            ids.extend(map.keys().cloned());
+        }
+        for id in ids {
+            let old = before_shortcuts.and_then(|m| m.get(&id));
+            let new = after_shortcuts.and_then(|m| m.get(&id));
+            if old != new {
+                changed.insert((app.clone(), id));
+            }
+        }
+    }
+    changed
 }
 
 /// Sets or updates a shortcut override in `owned["global_shortcuts"][app][id]`.
@@ -443,5 +482,28 @@ mod tests {
         assert_eq!(entry.external.as_deref(), Some(""));
         assert!(!entry.is_disabled());
         assert_eq!(entry.displayed_chord(), "Mod+K");
+    }
+
+    #[test]
+    fn list07_changed_keys_detects_added_removed_and_updated_entries() {
+        let mut before = Table::new();
+        set(&mut before, "org.example.App", "push-to-talk", "Mod+Q");
+        set(&mut before, "org.example.App", "unchanged", "Mod+O");
+        set(&mut before, "org.removed.App", "old", "Mod+R");
+
+        let mut after = Table::new();
+        set(&mut after, "org.example.App", "push-to-talk", "Alt+P");
+        set(&mut after, "org.example.App", "unchanged", "Mod+O");
+        set(&mut after, "org.added.App", "new", "Ctrl+N");
+
+        let changed = changed_keys(&before, &after);
+        assert_eq!(
+            changed,
+            BTreeSet::from([
+                ("org.example.App".to_owned(), "push-to-talk".to_owned()),
+                ("org.removed.App".to_owned(), "old".to_owned()),
+                ("org.added.App".to_owned(), "new".to_owned()),
+            ])
+        );
     }
 }

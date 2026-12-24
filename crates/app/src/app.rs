@@ -216,12 +216,39 @@ impl App {
     }
 
     pub(super) fn refresh_global_shortcuts(&mut self, ctx: &egui::Context) {
+        self.start_global_shortcuts_refresh(ctx, false);
+    }
+
+    pub(super) fn refresh_global_shortcuts_manual(&mut self, ctx: &egui::Context) {
+        self.start_global_shortcuts_refresh(ctx, true);
+    }
+
+    fn start_global_shortcuts_refresh(&mut self, ctx: &egui::Context, manual: bool) {
         if self.refreshing_global_shortcuts {
+            self.global_shortcuts.queue_refresh(manual);
             return;
         }
         self.refreshing_global_shortcuts = true;
-        self.worker
-            .send(Some(ctx.clone()), Job::RefreshGlobalShortcuts);
+        self.global_shortcuts.mark_refresh_started(manual);
+        self.worker.send(
+            Some(ctx.clone()),
+            Job::RefreshGlobalShortcuts {
+                generation: self.global_shortcuts.report_generation(),
+            },
+        );
+    }
+
+    fn poll_global_shortcuts_retry(&mut self, ctx: &egui::Context) {
+        if self.refreshing_global_shortcuts || self.closing {
+            return;
+        }
+        if let Some(remaining) = self.global_shortcuts.retry_remaining() {
+            if remaining.is_zero() {
+                self.refresh_global_shortcuts(ctx);
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
     }
 
     fn dirty(&self) -> bool {
@@ -272,19 +299,36 @@ impl App {
         }
     }
 
-    fn reload(&mut self) -> Result<(), Error> {
+    /// Reloads configuration from disk. Returns `true` when `[global_shortcuts]` changed so
+    /// callers with a UI context can re-query Umbriel.
+    fn reload(&mut self) -> Result<bool, Error> {
         // Update status before loading so a restored or outside-changed config that cannot be
         // parsed still reflects its on-disk status and syncs the watcher.
         let status = self.store.status()?;
         self.set_status(status);
-        self.loaded = self.store.load()?;
+        let previous_saved = std::mem::take(&mut self.saved);
+        let previous_effective = std::mem::take(&mut self.loaded.effective);
+        match self.store.load() {
+            Ok(loaded) => self.loaded = loaded,
+            Err(error) => {
+                self.saved = previous_saved;
+                self.loaded.effective = previous_effective;
+                return Err(error);
+            }
+        }
         self.saved = self.loaded.owned.clone();
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
         self.global_shortcuts.reset();
         self.lists.reset();
-        Ok(())
+        Ok(self.global_shortcuts.on_config_reloaded(
+            &previous_saved,
+            &previous_effective,
+            &self.saved,
+            &self.loaded.effective,
+            &self.reported_global_shortcuts,
+        ))
     }
 
     fn end_previews(&mut self, ctx: Option<&egui::Context>) {
@@ -483,10 +527,14 @@ impl App {
                             move || ctx.request_repaint(),
                         ));
                     }
-                    self.reload().map(|()| saved.warnings)
+                    self.reload()
+                        .map(|global_shortcuts_changed| (saved.warnings, global_shortcuts_changed))
                 });
                 match loaded {
-                    Ok(warnings) => {
+                    Ok((warnings, global_shortcuts_changed)) => {
+                        if global_shortcuts_changed {
+                            self.refresh_global_shortcuts(ctx);
+                        }
                         self.message = self.text.get("saved");
                         for warning in warnings {
                             self.message.push('\n');
@@ -531,17 +579,39 @@ impl App {
                 self.refreshing_input_devices = false;
                 self.input_devices = devices;
             }
-            Event::GlobalShortcutsRefreshed(result) => {
+            Event::GlobalShortcutsRefreshed { generation, result } => {
                 self.refreshing_global_shortcuts = false;
+                let is_current_gen = generation == self.global_shortcuts.report_generation();
+                let manual = self.global_shortcuts.take_manual_refresh();
                 match result {
                     Ok(apps) => {
                         self.reported_global_shortcuts = apps;
                         self.global_shortcuts_unavailable = false;
+                        if is_current_gen {
+                            let mod_key = umbriel_config_core::keybinds::mod_key(
+                                &self.loaded.owned,
+                                &self.saved,
+                                &self.loaded.effective,
+                            );
+                            self.global_shortcuts.reconcile_report(
+                                &self.reported_global_shortcuts,
+                                mod_key,
+                                manual,
+                            );
+                        }
                     }
                     Err(_) => {
                         self.reported_global_shortcuts.clear();
                         self.global_shortcuts_unavailable = true;
+                        if is_current_gen {
+                            self.global_shortcuts.clear_stale();
+                        }
                     }
+                }
+                if self.global_shortcuts.take_queued_refresh() || !is_current_gen {
+                    self.refresh_global_shortcuts(ctx);
+                } else if let Some(delay) = self.global_shortcuts.schedule_retry() {
+                    ctx.request_repaint_after(delay);
                 }
             }
         }
@@ -601,7 +671,10 @@ impl App {
         // The window stays, so that the user sees what became of the changes.
         self.closing = false;
         match undone {
-            Ok(()) => {
+            Ok(global_shortcuts_changed) => {
+                if global_shortcuts_changed && let Some(ctx) = ctx {
+                    self.refresh_global_shortcuts(ctx);
+                }
                 self.message = self.text.get("keep-undone");
                 // An edit that ended after the save is gone too.
                 self.end_previews(ctx);
@@ -640,13 +713,23 @@ impl App {
         let result = self
             .store
             .take_over(plan)
-            .and_then(|backup| self.reload().map(|()| backup));
+            .and_then(|backup| self.reload().map(|changed| (backup, changed)));
         self.message = match result {
-            Ok(Some(backup)) => self.text.with(
-                "setup-done-backup",
-                &[("folder", &backup.to_string_lossy())],
-            ),
-            Ok(None) => self.text.get("setup-done"),
+            Ok((Some(backup), changed)) => {
+                if changed {
+                    self.refresh_global_shortcuts(ctx);
+                }
+                self.text.with(
+                    "setup-done-backup",
+                    &[("folder", &backup.to_string_lossy())],
+                )
+            }
+            Ok((None, changed)) => {
+                if changed {
+                    self.refresh_global_shortcuts(ctx);
+                }
+                self.text.get("setup-done")
+            }
             Err(error) => self
                 .text
                 .with("setup-failed", &[("reason", &self.text.error(&error))]),
@@ -1120,6 +1203,7 @@ impl eframe::App for App {
         self.watcher.attach(ctx);
         self.poll_worker(ctx);
         self.poll_watcher();
+        self.poll_global_shortcuts_retry(ctx);
         let close = ctx.input(|i| i.viewport().close_requested());
         let mut settled = true;
         if let Some(outcome) = self.trial.as_ref().and_then(Trial::expired) {
@@ -1214,7 +1298,7 @@ impl eframe::App for App {
             } else if section == "input" {
                 self.refresh_input_devices(ui.ctx());
             } else if section == "global_shortcuts" {
-                self.refresh_global_shortcuts(ui.ctx());
+                self.refresh_global_shortcuts_manual(ui.ctx());
             }
             self.section = section;
             self.search.clear();
@@ -2279,7 +2363,11 @@ mod tests {
     }
 
     /// Creates a wrapper script around the real `umbriel` binary that runs `body` first.
-    fn wrapped_umbriel(temp: &tempfile::TempDir, body: &str, timeout: Duration) -> Umbriel {
+    pub(super) fn wrapped_umbriel(
+        temp: &tempfile::TempDir,
+        body: &str,
+        timeout: Duration,
+    ) -> Umbriel {
         use std::os::unix::fs::PermissionsExt;
 
         let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -2297,7 +2385,7 @@ mod tests {
         Umbriel::isolated(script, vec![("PATH".into(), path_env)]).with_timeout(timeout)
     }
 
-    fn managed_with(
+    pub(super) fn managed_with(
         temp: &tempfile::TempDir,
         config: &str,
         umbriel: Umbriel,
