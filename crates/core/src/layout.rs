@@ -7,6 +7,7 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use toml::{Table, Value};
 
@@ -24,7 +25,12 @@ pub(crate) const HEADER: &str =
 /// Relative path to file contents.
 pub type Files = BTreeMap<String, String>;
 
-pub fn generate(values: &Table, external: &[External], sections: &[String]) -> Result<Files> {
+pub fn generate(
+    values: &Table,
+    external: &[External],
+    effect_includes: &[PathBuf],
+    sections: &[String],
+) -> Result<Files> {
     let mut files = Files::new();
     let mut includes = vec![EXTERNAL.to_owned()];
 
@@ -52,7 +58,14 @@ pub fn generate(values: &Table, external: &[External], sections: &[String]) -> R
             continue;
         }
         let path = format!("{SECTIONS}/{name}.toml");
-        let table = value.map_or_else(Table::new, |v| single(name, v));
+        let mut table = value.map_or_else(Table::new, |v| single(name, v));
+        if name == "effects" && !effect_includes.is_empty() {
+            let bundled: Vec<Value> = effect_includes
+                .iter()
+                .map(|p| Value::String(p.to_string_lossy().into_owned()))
+                .collect();
+            table.insert("include".into(), single("files", bundled.into()).into());
+        }
         files.insert(path.clone(), render(&table)?);
         includes.push(path);
     }

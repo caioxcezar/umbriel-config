@@ -392,6 +392,8 @@ pub mod tests {
             "setting-workspace-",
             "setting-scratchpad-",
             "setting-security_context_rule-",
+            "setting-effects-preset-any-",
+            "setting-effects-pool-any-",
         ];
         for (language, files) in LOCALES {
             let text = Text::new(language);
@@ -456,6 +458,7 @@ pub mod tests {
         let source = [
             include_str!("app.rs"),
             include_str!("app/backups.rs"),
+            include_str!("app/effects.rs"),
             include_str!("app/environment.rs"),
             include_str!("app/global_shortcuts.rs"),
             include_str!("app/keybinds.rs"),
@@ -587,6 +590,8 @@ pub mod tests {
             .chain(schema.per_entry("workspace"))
             .chain(schema.per_entry("scratchpad"))
             .chain(schema.per_entry("security_context_rule"))
+            .chain(schema.per_effect_preset())
+            .chain(schema.per_effect_pool())
         {
             let id = setting_id(&opt.path);
             for attribute in [None, Some("description")] {

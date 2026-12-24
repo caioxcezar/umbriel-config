@@ -1,6 +1,7 @@
 //! Runs `umbriel` commands off the interface thread in FIFO order.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
@@ -36,6 +37,7 @@ pub enum Job {
         generation: u64,
         owned: Table,
         external: Vec<External>,
+        effect_includes: Vec<PathBuf>,
         sections: Vec<String>,
         monitors_changed: bool,
     },
@@ -218,10 +220,17 @@ impl State {
                 generation,
                 owned,
                 external,
+                effect_includes,
                 sections,
                 monitors_changed,
             } => {
-                let result = self.store.save(&owned, &external, &sections, &self.umbriel);
+                let result = self.store.save(
+                    &owned,
+                    &external,
+                    &effect_includes,
+                    &sections,
+                    &self.umbriel,
+                );
                 let (preview_error, persist_error) = if result.is_ok() {
                     self.end_previews()
                 } else {

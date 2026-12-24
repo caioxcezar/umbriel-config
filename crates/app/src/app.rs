@@ -1,15 +1,17 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::effects::{self as core_effects, BundledEffect};
 use umbriel_config_core::global_shortcuts::ReportedApp;
 use umbriel_config_core::input_devices::{self, InputDevice};
 use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::layout;
-use umbriel_config_core::merge::Loaded;
+use umbriel_config_core::merge::{External, Loaded};
 use umbriel_config_core::monitors::{Monitor, number, position};
 use umbriel_config_core::schema::{Opt, Schema};
 use umbriel_config_core::store::{Backup, Plan, Status, Store};
@@ -26,6 +28,7 @@ use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
 mod backups;
+mod effects;
 mod environment;
 mod global_shortcuts;
 mod keybinds;
@@ -48,6 +51,14 @@ pub struct App {
     loaded: Loaded,
     /// The owned values as they are on disk.
     saved: Table,
+    /// The external includes as they are on disk.
+    saved_external: Vec<External>,
+    /// The bundled effect includes in `sections/effects.toml` as they are on disk.
+    saved_effect_includes: Vec<PathBuf>,
+    /// Bundled effects installed with Umbriel.
+    bundled_effects: Vec<BundledEffect>,
+    /// Preset settings accepted per effect kind, probed from the installed validator.
+    preset_fields: core_effects::PresetFields,
     preview: bool,
     monitors: Vec<Monitor>,
     /// Currently open windows reported by Umbriel, for window rules.
@@ -95,6 +106,7 @@ pub struct App {
     keybinds: keybinds::State,
     global_shortcuts: global_shortcuts::State,
     environment: environment::State,
+    effects: effects::State,
     lists: list::State,
 }
 
@@ -139,11 +151,16 @@ impl App {
             monitors.clone(),
             watch::DEFAULT_INTERVAL,
         );
+        let preset_fields = core_effects::PresetFields::probe(&schema, &umbriel);
         let app = Self {
             sections,
             text,
             status,
             saved: loaded.owned.clone(),
+            saved_external: loaded.external.clone(),
+            saved_effect_includes: loaded.effect_includes.clone(),
+            bundled_effects: core_effects::discover(),
+            preset_fields,
             section: "appearance".into(),
             search: String::new(),
             message,
@@ -177,6 +194,7 @@ impl App {
             keybinds: keybinds::State::default(),
             global_shortcuts: global_shortcuts::State::default(),
             environment: environment::State::default(),
+            effects: effects::State::default(),
             lists: list::State::default(),
             umbriel,
             worker,
@@ -256,6 +274,8 @@ impl App {
 
     fn dirty(&self) -> bool {
         self.loaded.owned != self.saved
+            || self.loaded.effect_includes != self.saved_effect_includes
+            || self.loaded.external != self.saved_external
     }
 
     fn set_status(&mut self, status: Status) {
@@ -320,11 +340,14 @@ impl App {
             }
         }
         self.saved = self.loaded.owned.clone();
+        self.saved_external = self.loaded.external.clone();
+        self.saved_effect_includes = self.loaded.effect_includes.clone();
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
         self.global_shortcuts.reset();
         self.environment.reset();
+        self.effects.reset();
         self.lists.reset();
         Ok(self.global_shortcuts.on_config_reloaded(
             &previous_saved,
@@ -341,6 +364,21 @@ impl App {
         self.worker.send(ctx.cloned(), Job::EndPreviews);
     }
 
+    pub(super) fn ensure_action_effect_included(&mut self, action_text: &str) {
+        if let Some(effect_name) =
+            umbriel_config_core::action::effect_name(action_text, &self.actions)
+        {
+            core_effects::ensure_bundled_included(
+                &self.loaded.owned,
+                &mut self.loaded.effect_includes,
+                &self.loaded.external,
+                &self.loaded.external_entries,
+                &self.bundled_effects,
+                &effect_name,
+            );
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, opt: &Opt, path: &[String], new: Option<Value>) {
         if self.saving {
             return;
@@ -351,12 +389,41 @@ impl App {
         self.next_edit += 1;
         let seq = self.next_edit;
         self.last_edit.insert(path.clone(), seq);
+        let chosen_effect: Option<String> = match opt.format.as_deref() {
+            Some("effect") => new
+                .as_ref()
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty() && *name != "off")
+                .map(str::to_owned),
+            Some("action") => new
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(|text| umbriel_config_core::action::effect_name(text, &self.actions)),
+            _ => None,
+        };
         match &new {
-            Some(new) => value::set(&mut self.loaded.owned, &path, new.clone()),
+            Some(new) => {
+                if let Some(effect_name) = &chosen_effect {
+                    core_effects::ensure_bundled_included(
+                        &self.loaded.owned,
+                        &mut self.loaded.effect_includes,
+                        &self.loaded.external,
+                        &self.loaded.external_entries,
+                        &self.bundled_effects,
+                        effect_name,
+                    );
+                }
+                value::set(&mut self.loaded.owned, &path, new.clone());
+            }
             None => value::unset(&mut self.loaded.owned, &path),
         }
+        // An effect that is not yet saved on disk is unknown to the running compositor, so
+        // previewing it would be refused and undo the user's choice.
+        let unsaved_effect = chosen_effect.as_deref().is_some_and(|name| {
+            !core_effects::saved_effect_names(&self.loaded.effective).contains(name)
+        });
         // A wrong resolution or a monitor turned off could leave the user without a picture.
-        if self.preview && path[0] != "output" {
+        if self.preview && path[0] != "output" && !unsaved_effect {
             if let Some(shown) = new.clone().or_else(|| control::default(opt)) {
                 self.confirmed
                     .entry(path.clone())
@@ -416,6 +483,7 @@ impl App {
                 generation: self.generation,
                 owned: self.loaded.owned.clone(),
                 external: self.loaded.external.clone(),
+                effect_includes: self.loaded.effect_includes.clone(),
                 sections: self.sections.clone(),
                 monitors_changed,
             },
@@ -706,8 +774,11 @@ impl App {
         self.keybinds.reset();
         self.global_shortcuts.reset();
         self.environment.reset();
+        self.effects.reset();
         self.lists.reset();
         self.loaded.owned = self.saved.clone();
+        self.loaded.external = self.saved_external.clone();
+        self.loaded.effect_includes = self.saved_effect_includes.clone();
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
@@ -916,6 +987,11 @@ impl App {
         let known = Known::read(
             &self.loaded.effective,
             &self.loaded.owned,
+            &self.saved,
+            &self.loaded.effect_includes,
+            &self.loaded.external,
+            &self.loaded.external_entries,
+            &self.bundled_effects,
             self.monitors.clone(),
             self.actions.clone(),
         );
@@ -934,6 +1010,10 @@ impl App {
             } else if opt.path == "environment" {
                 environment_shown = true;
                 self.environment(ui);
+            } else if opt.path == "effects.preset" {
+                self.effects_presets(ui, &opt, &known);
+            } else if opt.path == "effects.pool" {
+                self.effects_pools(ui, &opt, &known);
             } else if opt.kind == "array_of_tables" {
                 self.list_editor(ui, &opt, &known);
             } else {
@@ -2231,7 +2311,7 @@ mod tests {
                 value::set(&mut values, &path, control::initial(opt));
             }
         }
-        if let Err(error) = store.save(&values, &[], &app.sections, &app.umbriel) {
+        if let Err(error) = store.save(&values, &[], &[], &app.sections, &app.umbriel) {
             panic!("{}", app.text.error(&error));
         }
     }

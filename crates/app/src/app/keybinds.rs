@@ -385,6 +385,7 @@ impl App {
         });
 
         if let Some((chord, action)) = commit {
+            self.ensure_action_effect_included(&action);
             keybinds::set(
                 &mut self.loaded.owned,
                 &chord,
@@ -780,6 +781,16 @@ impl App {
         }
 
         if bind != original_bind {
+            if bind.action != original_bind.action
+                && let Some(action) = &bind.action
+            {
+                self.ensure_action_effect_included(action);
+            }
+            if bind.release != original_bind.release
+                && let Some(release) = &bind.release
+            {
+                self.ensure_action_effect_included(release);
+            }
             keybinds::set(&mut self.loaded.owned, chord, &bind, defaults);
         }
 
