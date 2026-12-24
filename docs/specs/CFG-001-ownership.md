@@ -11,7 +11,7 @@ must, first milestone.
 | --- | --- |
 | `config.toml` | The include list, plus `[drm]` when used, as Umbriel recommends |
 | `sections/external.toml` | Includes that belong to other programs. Loaded first |
-| `sections/<key>.toml` | One per top-level schema key. Always present, even when empty |
+| `sections/<key>.toml` | One per top-level schema key. Always present, even when empty. `sections/effects.toml` also holds `[include] files = [...]` for bundled Umbriel effects turned on from the app (UI-013) |
 | `sections/unrecognized.toml` | Keys the installed Umbriel does not list, so nothing is lost |
 
 App data lives in `$XDG_STATE_HOME/umbriel-config`: `backups/<date>_<time>/`, `last-written.json`
@@ -28,6 +28,12 @@ colour-profile paths become absolute.
 **External files.** Optional includes and files outside the configuration folder are not absorbed. The
 app's values win over theirs. If that changes a value, the plan names the affected top-level keys.
 UNSPECIFIED (OQ-002)
+
+**Bundled effects.** Bundled effects turned on from the app (UI-013) are stored as
+`[include] files = [...]` inside `sections/effects.toml`, rather than `sections/external.toml`, so
+they stay separate from third-party includes. Because Umbriel rejects redefining a preset in two
+files, editing a bundled effect's own settings replaces its `effect.toml` include with an owned
+`[effects.preset.<name>]` table in `sections/effects.toml` (with an absolute `shader` path).
 
 **Setup.** Plan and validate without changing anything, ask, copy the whole folder to a backup, write
 `sections/`, write `config.toml`, then delete the absorbed TOML files. Other files stay. If a source
