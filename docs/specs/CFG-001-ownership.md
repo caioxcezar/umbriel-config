@@ -41,7 +41,9 @@ Umbriel ignores such values. If writing fails, the previous contents are put bac
 the save replaced. They are not validated again: Umbriel was using them before, and undoing must work
 even if it does not respond.
 
-**Drift.** Saving is refused. Setting up again makes a new backup and reads the edited files.
+**Drift.** Outside changes to generated files are noticed while the app is open, showing the banner
+without losing unsaved changes. Saving is refused. Setting up again makes a new backup and reads the
+edited files.
 
 **Restore.** Back up the current state, put the chosen backup back and remove generated files that are
 not part of it. Files the app did not generate stay, except a `config.toml` that the backup does not
