@@ -871,11 +871,11 @@ setting-window_rule-block_capture = Hide from screen sharing
 setting-window_rule-background_render = Keep rendering in background
     .description = Keep drawing matching windows even when they are hidden.
 setting-window_rule-vrr = Variable refresh rate
-    .description = Override the monitor's variable refresh rate setting for matching windows.
+    .description = Override the monitor's variable refresh rate setting while a matching window is focused.
 setting-window_rule-tearing = Faster fullscreen frames
-    .description = Allow immediate frame presentation in fullscreen, which may tear.
+    .description = Allow immediate fullscreen frames while a matching window is focused, which may tear.
 setting-window_rule-hdr = HDR
-    .description = Override HDR output when matching windows are visible.
+    .description = Override the monitor's HDR setting while a matching window is focused.
 
 setting-window_rule-opacity = Opacity
     .description = How solid matching windows look. 1 is fully solid.
