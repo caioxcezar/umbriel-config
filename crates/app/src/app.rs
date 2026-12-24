@@ -23,6 +23,7 @@ use crate::worker::{Event, Job, Worker};
 
 mod backups;
 mod keybinds;
+mod list;
 
 /// How long saved monitor changes wait to be kept.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -72,6 +73,7 @@ pub struct App {
     trial: Option<Trial>,
     patience: Duration,
     keybinds: keybinds::State,
+    lists: list::State,
 }
 
 impl App {
@@ -134,6 +136,7 @@ impl App {
             trial: None,
             patience: PATIENCE,
             keybinds: keybinds::State::default(),
+            lists: list::State::default(),
             umbriel,
             worker,
             watcher,
@@ -205,6 +208,7 @@ impl App {
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
+        self.lists.reset();
         Ok(())
     }
 
@@ -515,6 +519,7 @@ impl App {
         }
         control::action::forget_pending(ctx);
         self.keybinds.reset();
+        self.lists.reset();
         self.loaded.owned = self.saved.clone();
         self.generation += 1;
         self.last_edit.clear();
@@ -724,6 +729,8 @@ impl App {
             } else if opt.path == "keybinds" {
                 keybinds_shown = true;
                 self.keybinds(ui, &opt, &known);
+            } else if opt.kind == "array_of_tables" {
+                self.list_editor(ui, &opt, &known);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }
