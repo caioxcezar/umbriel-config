@@ -166,6 +166,7 @@ error-changed = The configuration changed since it was read. Review it again.
 error-not-managed = The app has not set up this configuration yet.
 error-not-backup = { $folder } is not a backup of a configuration.
 error-no-umbriel = Could not run Umbriel. Is it installed? { $reason }
+error-umbriel-timeout = Umbriel did not answer in time.
 error-umbriel-reply = Umbriel gave an unexpected answer. { $reason }
 error-internal = Something went wrong in the app. { $reason }
 error-no-home = Could not find your home folder.

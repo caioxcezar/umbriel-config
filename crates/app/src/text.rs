@@ -183,6 +183,7 @@ impl Text {
             Error::CannotRunUmbriel(reason) => {
                 self.with("error-no-umbriel", &[("reason", &reason.to_string())])
             }
+            Error::TimedOut => self.get("error-umbriel-timeout"),
             Error::UnexpectedReply(reason) => {
                 self.with("error-umbriel-reply", &[("reason", reason)])
             }
