@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::input_devices::{self, InputDevice};
 use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::layout;
 use umbriel_config_core::merge::Loaded;
@@ -51,6 +52,9 @@ pub struct App {
     /// Currently open panels reported by Umbriel, for panel rules.
     open_layers: Vec<OpenLayer>,
     refreshing_layers: bool,
+    /// Connected input devices read from `/sys/class/input`, for per-device settings.
+    input_devices: Vec<InputDevice>,
+    refreshing_input_devices: bool,
     /// What shortcuts and screen corners can do.
     actions: Rc<Vec<Action>>,
     /// The one whose settings are shown, counted over connected and then absent ones.
@@ -112,6 +116,7 @@ impl App {
         let monitors = umbriel.monitors().unwrap_or_default();
         let open_windows = umbriel.windows().unwrap_or_default();
         let open_layers = umbriel.layers().unwrap_or_default();
+        let input_devices = input_devices::connected();
         let watcher = Watcher::start(
             store.clone(),
             umbriel.clone(),
@@ -132,6 +137,8 @@ impl App {
             refreshing_windows: false,
             open_layers,
             refreshing_layers: false,
+            input_devices,
+            refreshing_input_devices: false,
             // Without the list, actions can still be written as text.
             actions: Rc::new(umbriel.actions().unwrap_or_default()),
             monitor: 0,
@@ -180,6 +187,15 @@ impl App {
         }
         self.refreshing_layers = true;
         self.worker.send(Some(ctx.clone()), Job::RefreshLayers);
+    }
+
+    pub(super) fn refresh_input_devices(&mut self, ctx: &egui::Context) {
+        if self.refreshing_input_devices {
+            return;
+        }
+        self.refreshing_input_devices = true;
+        self.worker
+            .send(Some(ctx.clone()), Job::RefreshInputDevices);
     }
 
     fn dirty(&self) -> bool {
@@ -483,6 +499,10 @@ impl App {
                     Ok(layers) => self.open_layers = layers,
                     Err(_) => self.open_layers.clear(),
                 }
+            }
+            Event::InputDevicesRefreshed(devices) => {
+                self.refreshing_input_devices = false;
+                self.input_devices = devices;
             }
         }
     }
@@ -1145,6 +1165,8 @@ impl eframe::App for App {
                 self.refresh_windows(ui.ctx());
             } else if section == "layer_rule" {
                 self.refresh_layers(ui.ctx());
+            } else if section == "input" {
+                self.refresh_input_devices(ui.ctx());
             }
             self.section = section;
             self.search.clear();

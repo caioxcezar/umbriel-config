@@ -62,6 +62,18 @@ layer-rule-pick-open-name = Choose an open panel for { $summary }
 layer-rule-open-empty = No open panels found.
 layer-rule-open-item = { $panel } — { $layer }
 
+input-device-add-connected = Add connected device…
+input-device-pick-connected = Choose connected device…
+input-device-pick-connected-name = Choose a connected device for { $summary }
+input-device-connected-empty = No connected input devices found.
+input-device-connected-all-added = All connected devices are already added.
+input-device-connected-item = { $device } — { $kind }
+input-device-kind-keyboard = Keyboard
+input-device-kind-mouse = Mouse
+input-device-kind-touchpad = Touchpad
+input-device-duplicate = This device is already in the list.
+input-device-duplicate-attempted = “{ $device }” is already in the list.
+
 action-search = Search actions
 action-choose = Choose…
 action-write = Write it as text…
