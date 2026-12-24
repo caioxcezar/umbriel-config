@@ -14,8 +14,8 @@ must, first milestone.
 | `sections/<key>.toml` | One per top-level schema key. Always present, even when empty |
 | `sections/unrecognized.toml` | Keys the installed Umbriel does not list, so nothing is lost |
 
-App data lives in `$XDG_STATE_HOME/umbriel-config`: `backups/<date>_<time>/` and `last-written.json`,
-a copy of every generated file.
+App data lives in `$XDG_STATE_HOME/umbriel-config`: `backups/<date>_<time>/`, `last-written.json`
+(a copy of every generated file), and `previews.json` while live previews are active.
 
 ## 4. Behavior
 **States.** Missing: no `config.toml`; setup starts from the packaged one. Foreign: not written by the
