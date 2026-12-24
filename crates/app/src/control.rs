@@ -213,6 +213,8 @@ fn names_monitor(opt: &Opt) -> bool {
     opt.path.ends_with(".map_to_output")
         || opt.path.ends_with(".xwayland_primary_output")
         || opt.path.ends_with(".default_output")
+        || opt.path.ends_with(".home_output")
+        || opt.path == "workspace[].output"
 }
 
 /// A sensible value to start from when a setting has none.
@@ -230,12 +232,23 @@ pub fn initial(opt: &Opt) -> Value {
     let near = |n: f64| n.clamp(opt.min.unwrap_or(f64::MIN), opt.max.unwrap_or(f64::MAX));
     match opt.kind.as_str() {
         "bool" => Value::Boolean(false),
-        // The only whole numbers without a default are durations, which fall back to 250.
+        "int" if opt.path.starts_with("workspace[].") => {
+            let start = if opt.min.is_some_and(|min| min >= 1.0) {
+                opt.min.unwrap_or(1.0)
+            } else {
+                0.0
+            };
+            Value::Integer(near(start) as i64)
+        }
+        // Other whole numbers without a default fall back to 250 clamped to their range.
         "int" => Value::Integer(near(250.0) as i64),
         // The others are factors and parts of the screen, where 1 changes nothing.
         "float" | "float_or_table" => Value::Float(near(1.0)),
         "enum" => Value::String(opt.values.first().cloned().unwrap_or_default()),
         "color" => Value::String("#FFFFFFFF".into()),
+        "float_array" if opt.min.is_some() => {
+            vec![Value::Float(near(0.5)), Value::Float(near(1.0))].into()
+        }
         "float_array" => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
             .map(Value::Float)
             .to_vec()
@@ -826,5 +839,91 @@ pub fn monitor_name(monitor: &Monitor) -> String {
     match product.trim() {
         "" => monitor.name.clone(),
         product => format!("{product} ({})", monitor.name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn int_opt(path: &str, min: Option<f64>, max: Option<f64>) -> Opt {
+        Opt {
+            path: path.into(),
+            kind: "int".into(),
+            format: None,
+            min,
+            max,
+            values: Vec::new(),
+            default: None,
+        }
+    }
+
+    #[test]
+    fn list05_initial_preserves_window_rule_and_input_device_int_defaults() {
+        // Window rules keep their 250 (clamped to range) starting values.
+        assert_eq!(
+            initial(&int_opt(
+                "window_rule[].default_floating_size_px.width",
+                Some(1.0),
+                Some(100000.0),
+            )),
+            Value::Integer(250)
+        );
+        assert_eq!(
+            initial(&int_opt(
+                "window_rule[].default_floating_size_px.height",
+                Some(1.0),
+                Some(100000.0),
+            )),
+            Value::Integer(250)
+        );
+        assert_eq!(
+            initial(&int_opt(
+                "window_rule[].default_scrolling_extent_px",
+                Some(1.0),
+                Some(100000.0),
+            )),
+            Value::Integer(250)
+        );
+        assert_eq!(
+            initial(&int_opt(
+                "window_rule[].title_bar_height",
+                Some(16.0),
+                Some(128.0),
+            )),
+            Value::Integer(128)
+        );
+
+        // Input device repeat settings keep their 250 starting values.
+        assert_eq!(
+            initial(&int_opt(
+                "input.device[].repeat_rate",
+                Some(0.0),
+                Some(1000.0),
+            )),
+            Value::Integer(250)
+        );
+        assert_eq!(
+            initial(&int_opt(
+                "input.device[].repeat_delay",
+                Some(0.0),
+                Some(10000.0),
+            )),
+            Value::Integer(250)
+        );
+
+        // Workspace whole numbers without defaults start at their minimum (when >= 1) or 0.
+        assert_eq!(
+            initial(&int_opt("workspace[].index", Some(1.0), Some(64.0))),
+            Value::Integer(1)
+        );
+        assert_eq!(
+            initial(&int_opt(
+                "workspace[].order",
+                Some(-100000.0),
+                Some(100000.0)
+            )),
+            Value::Integer(0)
+        );
     }
 }

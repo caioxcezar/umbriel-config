@@ -8,6 +8,7 @@ use umbriel_config_core::layers::{self, OpenLayer};
 use umbriel_config_core::list::{self, SummarySubject};
 use umbriel_config_core::schema::Opt;
 use umbriel_config_core::windows::{self, OpenWindow};
+use umbriel_config_core::workspaces;
 use umbriel_config_core::{Table, Value, value};
 
 use crate::control::{self, Field, Known};
@@ -24,12 +25,37 @@ pub(crate) struct State {
     expanded: HashMap<String, BTreeSet<usize>>,
     /// Last rejected duplicate device name typed for an `input.device` entry, by entry index.
     duplicate_device_attempt: HashMap<usize, String>,
+    /// Workspace monitor fields (`"home_output"` / `"output"`) added while no monitors were known.
+    /// Shown with "None" until the user chooses a monitor or enters a custom name, without writing
+    /// an empty string into the entry.
+    pending_workspace_monitors: HashMap<usize, BTreeSet<String>>,
 }
 
 impl State {
     pub(crate) fn reset(&mut self) {
         self.expanded.clear();
         self.duplicate_device_attempt.clear();
+        self.pending_workspace_monitors.clear();
+    }
+
+    fn is_pending_workspace_monitor(&self, index: usize, rel_key: &str) -> bool {
+        self.pending_workspace_monitors
+            .get(&index)
+            .is_some_and(|keys| keys.contains(rel_key))
+    }
+
+    fn set_pending_workspace_monitor(&mut self, index: usize, rel_key: String, pending: bool) {
+        if pending {
+            self.pending_workspace_monitors
+                .entry(index)
+                .or_default()
+                .insert(rel_key);
+        } else if let Some(keys) = self.pending_workspace_monitors.get_mut(&index) {
+            keys.remove(&rel_key);
+            if keys.is_empty() {
+                self.pending_workspace_monitors.remove(&index);
+            }
+        }
     }
 
     fn is_expanded(&self, collection: &str, index: usize) -> bool {
@@ -67,6 +93,13 @@ impl State {
                 .map(|(i, name)| (if i >= copied_index { i + 1 } else { i }, name))
                 .collect();
         }
+        if collection == "workspace" {
+            self.pending_workspace_monitors = self
+                .pending_workspace_monitors
+                .drain()
+                .map(|(i, keys)| (if i >= copied_index { i + 1 } else { i }, keys))
+                .collect();
+        }
     }
 
     fn on_remove(&mut self, collection: &str, removed_index: usize) {
@@ -86,6 +119,21 @@ impl State {
         }
         if collection == "input.device" {
             self.duplicate_device_attempt.clear();
+        }
+        if collection == "workspace" {
+            self.pending_workspace_monitors = self
+                .pending_workspace_monitors
+                .drain()
+                .filter_map(|(i, keys)| {
+                    if i == removed_index {
+                        None
+                    } else if i > removed_index {
+                        Some((i - 1, keys))
+                    } else {
+                        Some((i, keys))
+                    }
+                })
+                .collect();
         }
     }
 
@@ -113,6 +161,16 @@ impl State {
                 self.duplicate_device_attempt.insert(a, name);
             }
         }
+        if collection == "workspace" {
+            let mon_a = self.pending_workspace_monitors.remove(&a);
+            let mon_b = self.pending_workspace_monitors.remove(&b);
+            if let Some(keys) = mon_a {
+                self.pending_workspace_monitors.insert(b, keys);
+            }
+            if let Some(keys) = mon_b {
+                self.pending_workspace_monitors.insert(a, keys);
+            }
+        }
     }
 }
 
@@ -134,12 +192,18 @@ impl App {
         let is_window_rule = opt.path == "window_rule";
         let is_layer_rule = opt.path == "layer_rule";
         let is_input_device = opt.path == "input.device";
+        let is_workspace = opt.path == "workspace";
         let is_ordered_rule = is_window_rule || is_layer_rule;
         let mut request_refresh_windows = false;
         let mut request_refresh_layers = false;
         let mut request_refresh_devices = false;
         let external_devices = if is_input_device {
             input_devices::external_names(&self.loaded.effective, &self.saved)
+        } else {
+            BTreeSet::new()
+        };
+        let external_workspaces = if is_workspace {
+            workspaces::external_names(&self.loaded.effective, &self.saved)
         } else {
             BTreeSet::new()
         };
@@ -163,6 +227,8 @@ impl App {
             {
                 let initial = if is_input_device {
                     input_devices::blank_entry()
+                } else if is_workspace {
+                    workspaces::blank_entry()
                 } else {
                     Table::new()
                 };
@@ -253,12 +319,13 @@ impl App {
         } else {
             let mut action = None;
             let total = entries.len();
-            let entries_snapshot = if is_input_device {
+            let entries_snapshot = if is_input_device || is_workspace {
                 entries.clone()
             } else {
                 Vec::new()
             };
             let mut device_attempt_updates: Vec<(usize, Option<String>)> = Vec::new();
+            let mut workspace_monitor_updates: Vec<(usize, String, bool)> = Vec::new();
             for (i, entry) in entries.iter_mut().enumerate() {
                 let summary = format_summary(&self.text, entry, &opt.path, &options);
                 let expanded = self.lists.is_expanded(&opt.path, i);
@@ -291,6 +358,19 @@ impl App {
                         }
 
                         ui.label(RichText::new(&summary).strong());
+
+                        if is_workspace
+                            && workspaces::entry_has_duplicate_name(
+                                &entries_snapshot,
+                                &external_workspaces,
+                                i,
+                            )
+                        {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                self.text.get("workspace-duplicate-badge"),
+                            );
+                        }
 
                         let up = ui.add_enabled(
                             editable && i > 0,
@@ -353,6 +433,7 @@ impl App {
                                 entry,
                                 &entries_snapshot,
                                 &external_devices,
+                                &external_workspaces,
                                 &options,
                                 known,
                                 editable,
@@ -360,6 +441,7 @@ impl App {
                                 &mut request_refresh_layers,
                                 &mut request_refresh_devices,
                                 &mut device_attempt_updates,
+                                &mut workspace_monitor_updates,
                             ) {
                                 changed = true;
                             }
@@ -379,12 +461,18 @@ impl App {
                     }
                 }
             }
+            for (idx, rel_key, pending) in workspace_monitor_updates {
+                self.lists
+                    .set_pending_workspace_monitor(idx, rel_key, pending);
+            }
 
             if let Some(action) = action {
                 match action {
                     ListAction::Copy(i) => {
                         let copied = if is_input_device {
                             input_devices::copy_entry(&mut entries, i)
+                        } else if is_workspace {
+                            workspaces::copy_entry(&mut entries, i)
                         } else {
                             list::copy(&mut entries, i)
                         };
@@ -440,6 +528,7 @@ impl App {
         entry: &mut Table,
         entries_snapshot: &[Table],
         external_devices: &BTreeSet<String>,
+        external_workspaces: &BTreeSet<String>,
         options: &[Opt],
         known: &Known,
         editable: bool,
@@ -447,9 +536,24 @@ impl App {
         request_refresh_layers: &mut bool,
         request_refresh_devices: &mut bool,
         device_attempt_updates: &mut Vec<(usize, Option<String>)>,
+        workspace_monitor_updates: &mut Vec<(usize, String, bool)>,
     ) -> bool {
         let mut changed = false;
-        let present = list::present_options(entry, collection, options);
+        let present: Vec<&Opt> = if collection == "workspace" {
+            options
+                .iter()
+                .filter(|opt| {
+                    list::relative_segments(collection, &opt.path).is_some_and(|rel| {
+                        value::get(entry, &rel).is_some()
+                            || self
+                                .lists
+                                .is_pending_workspace_monitor(index, &value::dotted(&rel))
+                    })
+                })
+                .collect()
+        } else {
+            list::present_options(entry, collection, options)
+        };
         if present.is_empty() {
             ui.weak(self.text.get("list-entry-no-settings"));
         } else {
@@ -459,10 +563,16 @@ impl App {
                 let Some(rel) = list::relative_segments(collection, &child.path) else {
                     continue;
                 };
-                let Some(current) = value::get(entry, &rel).cloned() else {
+                let rel_key = value::dotted(&rel);
+                let is_pending = collection == "workspace"
+                    && value::get(entry, &rel).is_none()
+                    && self.lists.is_pending_workspace_monitor(index, &rel_key);
+                let Some(current) = value::get(entry, &rel)
+                    .cloned()
+                    .or_else(|| is_pending.then(|| Value::String(String::new())))
+                else {
                     continue;
                 };
-                let rel_key = value::dotted(&rel);
                 let field_key = format!("{collection}[{index}].{rel_key}");
                 ui.horizontal(|ui| {
                     let (name, description) = self.text.setting(&child.path);
@@ -615,6 +725,32 @@ impl App {
                                     );
                                 }
                             });
+                        } else if child.path == "workspace[].name" {
+                            ui.vertical(|ui| {
+                                if let Some(new) = field.show(ui, &current) {
+                                    to_update = Some((rel.clone(), new));
+                                }
+                                if workspaces::entry_has_duplicate_name(
+                                    entries_snapshot,
+                                    external_workspaces,
+                                    index,
+                                ) {
+                                    ui.colored_label(
+                                        ui.visuals().warn_fg_color,
+                                        self.text.get("workspace-duplicate"),
+                                    );
+                                }
+                            });
+                        } else if child.path == "workspace[].home_output"
+                            || child.path == "workspace[].output"
+                        {
+                            if let Some(new) = field.show(ui, &current) {
+                                if new.as_str() == Some("") {
+                                    to_remove = Some(rel.clone());
+                                } else {
+                                    to_update = Some((rel.clone(), new));
+                                }
+                            }
                         } else if let Some(new) = field.show(ui, &current) {
                             to_update = Some((rel.clone(), new));
                         }
@@ -633,25 +769,46 @@ impl App {
             }
             if let Some((rel, new)) = to_update {
                 value::set(entry, &rel, new);
+                if collection == "workspace"
+                    && matches!(rel.as_slice(), [k] if k == "home_output" || k == "output")
+                {
+                    workspace_monitor_updates.push((index, value::dotted(&rel), false));
+                }
                 changed = true;
             }
             if let Some(rel) = to_remove {
-                value::unset(entry, &rel);
+                if value::get(entry, &rel).is_some() {
+                    value::unset(entry, &rel);
+                    changed = true;
+                }
                 if collection == "input.device" && rel.as_slice() == ["name"] {
                     device_attempt_updates.push((index, None));
                 }
-                changed = true;
+                if collection == "workspace"
+                    && matches!(rel.as_slice(), [k] if k == "home_output" || k == "output")
+                {
+                    workspace_monitor_updates.push((index, value::dotted(&rel), false));
+                }
             }
         }
 
         let available_all = if collection == "input.device" {
             input_devices::available_options(entry, options, &self.input_devices)
+        } else if collection == "workspace" {
+            workspaces::available_options(entry, options)
         } else {
             list::available_options(entry, collection, options)
         };
         let available: Vec<&Opt> = available_all
             .into_iter()
             .filter(|opt| control::kind(opt).is_some())
+            .filter(|opt| {
+                !(collection == "workspace"
+                    && list::relative_segments(collection, &opt.path).is_some_and(|rel| {
+                        self.lists
+                            .is_pending_workspace_monitor(index, &value::dotted(&rel))
+                    }))
+            })
             .collect();
         if !available.is_empty() {
             ui.add_space(4.0);
@@ -663,8 +820,26 @@ impl App {
             if let Some(chosen) = picked
                 && let Some(rel) = list::relative_segments(collection, &chosen.path)
             {
-                value::set(entry, &rel, control::initial(chosen));
-                changed = true;
+                if chosen.path == "workspace[].home_output" || chosen.path == "workspace[].output" {
+                    if let Some(first) = known.monitors.first() {
+                        value::set(entry, &rel, Value::String(first.name.clone()));
+                        changed = true;
+                    } else {
+                        workspace_monitor_updates.push((index, value::dotted(&rel), true));
+                    }
+                } else {
+                    let initial = if let Some(global_path) =
+                        workspaces::global_layout_path(&chosen.path)
+                        && let Some(global_opt) = self.schema.option(&global_path)
+                        && let Some(default_val) = control::default(global_opt)
+                    {
+                        default_val
+                    } else {
+                        control::initial(chosen)
+                    };
+                    value::set(entry, &rel, initial);
+                    changed = true;
+                }
             }
         }
         changed
@@ -1162,7 +1337,7 @@ mod tests {
         );
         assert_eq!(
             format_summary(&text, &ws, "workspace", &ws_opts),
-            "Web: Layout mode: Scrolling"
+            "Web: Window arrangement: Scrolling"
         );
 
         // Layer rule: match.namespace + true/false booleans.
@@ -1318,12 +1493,12 @@ layout.mode = "scrolling"
 
         ui.state_mut().section = "workspace".into();
         ui.run();
-        ui.get_by_label("Web: Layout mode: Scrolling");
+        ui.get_by_label("Web: Window arrangement: Scrolling");
 
         // Also works when opened from top-bar search.
         ui.state_mut().search = "Named workspaces".into();
         ui.run();
-        ui.get_by_label("Web: Layout mode: Scrolling");
+        ui.get_by_label("Web: Window arrangement: Scrolling");
     }
 
     #[test]
@@ -2141,5 +2316,319 @@ dim_behind = 0.25
         let saved_toml = fs::read_to_string(store.config_dir.join("sections/input.toml")).unwrap();
         assert!(saved_toml.contains(r#"name = "My Keyboard""#));
         assert!(saved_toml.contains(r#"name = "Second Keyboard""#));
+    }
+
+    fn open_workspaces(config: &str) -> (tempfile::TempDir, Store, Window) {
+        let (temp, store, mut ui) = managed(config);
+        ui.state_mut().section = "workspace".into();
+        ui.run();
+        (temp, store, ui)
+    }
+
+    fn mock_monitor(name: &str, make: &str, model: &str) -> umbriel_config_core::monitors::Monitor {
+        umbriel_config_core::monitors::Monitor {
+            name: name.into(),
+            config_name: String::new(),
+            make: make.into(),
+            model: model.into(),
+            modes: Vec::new(),
+            scale: 1.0,
+            transform: "normal".into(),
+            position: umbriel_config_core::monitors::Position { x: 0, y: 0 },
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list05_workspace_name_home_monitor_and_arrangement_save_and_validate() {
+        let (_temp, store, mut ui) = open_workspaces("");
+        ui.state_mut().monitors = vec![
+            mock_monitor("DP-1", "Acme", "One"),
+            mock_monitor("HDMI-A-1", "Beta", "Two"),
+        ];
+        ui.run();
+
+        // Add a new named workspace entry -> starts with `name` ready to edit.
+        ui.get_by_label("Add entry").click();
+        ui.run();
+
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("web".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        // Named workspaces offer home_output and layout overrides, and omit index / output.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Workspace number")
+                .is_none()
+        );
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Monitor")
+                .is_none()
+        );
+        ui.get_by_role_and_label(Role::Button, "Home monitor")
+            .click();
+        ui.run();
+
+        // Starts with the first connected monitor, and can switch to another monitor from the menu.
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert_eq!(
+            value::get(&entries[0], &["home_output".into()]).and_then(Value::as_str),
+            Some("DP-1")
+        );
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Beta Two (HDMI-A-1)")
+            .click();
+        ui.run();
+
+        // Add arrangement overrides: layout.mode and layout.extent_presets.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Window arrangement")
+            .click();
+        ui.run();
+        ui.get_by_label("Window arrangement").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Splits").click();
+        ui.run();
+
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Window size steps")
+            .click();
+        ui.run();
+
+        // Save and verify real Umbriel validation accepts the generated workspace file.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "web""#));
+        assert!(saved_toml.contains(r#"home_output = "HDMI-A-1""#));
+        assert!(saved_toml.contains(r#"mode = "dwindle""#));
+
+        // Re-expand after save and verify choosing "None" for Home monitor unsets home_output
+        // instead of writing an empty string.
+        ui.get_all_by_role(Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Edit web:"))
+            })
+            .unwrap()
+            .click();
+        ui.run();
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "None").click();
+        ui.run();
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert!(value::get(&entries[0], &["home_output".into()]).is_none());
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list05_duplicate_names_are_pointed_out_before_saving() {
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("external-workspaces.toml");
+        fs::write(&ext_file, "[[workspace]]\nname = \"chat\"\n").unwrap();
+        let config = format!(
+            "[include.optional]\nfiles = [\"{}\"]\n\n[[workspace]]\nname = \"web\"\nhome_output = \"DP-1\"\n",
+            ext_file.display()
+        );
+        let (_temp, store, mut ui) = open_workspaces(&config);
+
+        // Copying a named workspace preserves settings and clears `name` to avoid instant duplicates.
+        ui.get_by_label("Copy web: Home monitor: DP-1").click();
+        ui.run();
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            value::get(&entries[1], &["name".into()]).and_then(Value::as_str),
+            Some("")
+        );
+        assert_eq!(
+            value::get(&entries[1], &["home_output".into()]).and_then(Value::as_str),
+            Some("DP-1")
+        );
+        assert!(ui.query_by_label("Duplicate name").is_none());
+
+        // Naming the copy "web" points out the duplicate immediately on both the expanded field
+        // and the collapsed first row.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("web".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("Another workspace already uses this name.");
+        assert_eq!(ui.get_all_by_label("Duplicate name").count(), 2);
+
+        // Renaming to "chat" (defined in the external include) still points out the duplicate.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("chat".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("Another workspace already uses this name.");
+        assert_eq!(ui.get_all_by_label("Duplicate name").count(), 1);
+
+        // Renaming to a unique name clears all warnings and saves cleanly through Umbriel.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("mail".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        assert!(
+            ui.query_by_label("Another workspace already uses this name.")
+                .is_none()
+        );
+        assert!(ui.query_by_label("Duplicate name").is_none());
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "web""#));
+        assert!(saved_toml.contains(r#"name = "mail""#));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list05_workspace_monitor_without_known_monitors_never_saves_empty_string() {
+        let (_temp, store, mut ui) = open_workspaces("");
+        ui.state_mut().monitors.clear();
+        ui.run();
+
+        // Add a named workspace "web" with no known monitors.
+        ui.get_by_label("Add entry").click();
+        ui.run();
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("web".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        // Adding "Home monitor" with no monitors shows "None" without storing an empty string.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Home monitor")
+            .click();
+        ui.run();
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert!(value::get(&entries[0], &["home_output".into()]).is_none());
+
+        // Choosing "None" and saving succeeds through Umbriel (no empty home_output written).
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "None").click();
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(!saved_toml.contains("home_output"));
+
+        // Re-expand after save, add "Home monitor" again, and choose "Custom…" to set a monitor
+        // name, which saves cleanly.
+        ui.get_by_role_and_label(Role::Button, "Edit web").click();
+        ui.run();
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Home monitor")
+            .click();
+        ui.run();
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Custom…").click();
+        ui.run();
+        let custom_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Home monitor"))
+            .unwrap();
+        custom_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("DP-1".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(saved_toml.contains(r#"home_output = "DP-1""#));
+
+        // Same check for numbered workspace `output` when no monitors are known.
+        let (_temp2, store2, mut ui2) = open_workspaces("[[workspace]]\nindex = 1\n");
+        ui2.state_mut().monitors.clear();
+        ui2.run();
+        ui2.get_all_by_role(Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Edit "))
+            })
+            .unwrap()
+            .click();
+        ui2.run();
+        ui2.get_by_label("Add setting…").click();
+        ui2.run();
+        ui2.get_by_role_and_label(Role::Button, "Monitor").click();
+        ui2.run();
+        let entries2 = list::entries(&ui2.state().loaded.owned, &["workspace".into()]);
+        assert!(value::get(&entries2[0], &["output".into()]).is_none());
+        ui2.get_by_label("Monitor").click();
+        ui2.run();
+        ui2.get_by_role_and_label(Role::Button, "None").click();
+        ui2.run();
+        // Make another change so Save is enabled and verify Umbriel accepts the entry without `output`.
+        ui2.get_by_label("Add setting…").click();
+        ui2.run();
+        ui2.get_by_role_and_label(Role::Button, "Window arrangement")
+            .click();
+        ui2.run();
+        ui2.get_by_label("Save").click();
+        settle(&mut ui2);
+        assert_eq!(ui2.state().message, "Saved.");
+        let saved_toml2 =
+            fs::read_to_string(store2.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(!saved_toml2.contains("output ="));
     }
 }
