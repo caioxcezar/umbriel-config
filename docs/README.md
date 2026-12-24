@@ -12,6 +12,7 @@ knows the folder's state and structure.
 | UI-002 | [Monitors](specs/UI-002-monitors.md) |
 | UI-003 | [Keyboard shortcuts](specs/UI-003-keyboard-shortcuts.md) |
 | UI-004 | [Action picker](specs/UI-004-action-picker.md) |
+| UI-005 | [Window rules](specs/UI-005-window-rules.md) |
 | UI-015 | [Backups and restoring](specs/UI-015-backups.md) |
 | UI-016 | [App settings](specs/UI-016-app-settings.md) |
 | UI-017 | [About](specs/UI-017-about.md) |
@@ -21,7 +22,6 @@ Reserved for specs that are not written yet. The issue that builds one writes it
 
 | ID | Spec |
 | --- | --- |
-| UI-005 | Window rules |
 | UI-006 | Panel rules |
 | UI-007 | Settings per input device |
 | UI-008 | Named workspaces |

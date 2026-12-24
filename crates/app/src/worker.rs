@@ -8,6 +8,7 @@ use eframe::egui;
 use umbriel_config_core::merge::External;
 use umbriel_config_core::store::{Plan, Saved, Store};
 use umbriel_config_core::umbriel::{self, Umbriel};
+use umbriel_config_core::windows::OpenWindow;
 use umbriel_config_core::{Error, Result, Table, Value, value};
 
 pub enum Job {
@@ -35,6 +36,7 @@ pub enum Job {
         sections: Vec<String>,
         monitors_changed: bool,
     },
+    RefreshWindows,
 }
 
 pub enum Event {
@@ -65,6 +67,7 @@ pub enum Event {
         persist_error: Option<Error>,
         previewed: BTreeSet<Vec<String>>,
     },
+    WindowsRefreshed(Result<Vec<OpenWindow>>),
 }
 
 /// A single background thread so previews, saves, and cleanups never race or reorder.
@@ -219,6 +222,7 @@ impl State {
                     previewed: self.previewed.clone(),
                 }
             }
+            Job::RefreshWindows => Event::WindowsRefreshed(self.umbriel.windows()),
         }
     }
 

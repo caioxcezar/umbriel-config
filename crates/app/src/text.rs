@@ -377,14 +377,27 @@ pub mod tests {
 
     #[test]
     fn setting_names_are_unique_in_every_language() {
+        const COLLECTIONS: &[&str] = &[
+            "setting-window_rule-",
+            "setting-layer_rule-",
+            "setting-input-device-",
+            "setting-workspace-",
+            "setting-scratchpad-",
+            "setting-security_context_rule-",
+        ];
         for (language, files) in LOCALES {
             let text = Text::new(language);
             let mut names = HashSet::new();
             for id in ids(files[1]).filter(|id| id.starts_with("setting-")) {
+                let scope = COLLECTIONS
+                    .iter()
+                    .copied()
+                    .find(|prefix| id.starts_with(prefix))
+                    .unwrap_or("");
                 let name = text.get(id);
                 assert!(
-                    names.insert(name.clone()),
-                    "{language}: {name} is used twice"
+                    names.insert((scope, name.clone())),
+                    "{language}: {name} is used twice in scope {scope:?}"
                 );
             }
         }
@@ -528,7 +541,11 @@ pub mod tests {
                 assert!(found.is_some(), "{section} {attribute:?}");
             }
         }
-        for opt in schema.editable().chain(schema.per_monitor()) {
+        for opt in schema
+            .editable()
+            .chain(schema.per_monitor())
+            .chain(schema.per_entry("window_rule"))
+        {
             let id = setting_id(&opt.path);
             for attribute in [None, Some("description")] {
                 assert!(

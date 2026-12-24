@@ -11,6 +11,7 @@ use umbriel_config_core::monitors::{Monitor, number, position};
 use umbriel_config_core::schema::{Opt, Schema};
 use umbriel_config_core::store::{Backup, Plan, Status, Store};
 use umbriel_config_core::umbriel::Umbriel;
+use umbriel_config_core::windows::OpenWindow;
 use umbriel_config_core::{Error, Table, Value, value};
 
 use crate::arrange;
@@ -43,6 +44,9 @@ pub struct App {
     saved: Table,
     preview: bool,
     monitors: Vec<Monitor>,
+    /// Currently open windows reported by Umbriel, for window rules.
+    open_windows: Vec<OpenWindow>,
+    refreshing_windows: bool,
     /// What shortcuts and screen corners can do.
     actions: Rc<Vec<Action>>,
     /// The one whose settings are shown, counted over connected and then absent ones.
@@ -102,6 +106,7 @@ impl App {
         let worker = Worker::start(umbriel.clone(), store.clone(), previewed.clone());
         // Without a running compositor, only monitors in the configuration are shown.
         let monitors = umbriel.monitors().unwrap_or_default();
+        let open_windows = umbriel.windows().unwrap_or_default();
         let watcher = Watcher::start(
             store.clone(),
             umbriel.clone(),
@@ -118,6 +123,8 @@ impl App {
             search: String::new(),
             message,
             monitors,
+            open_windows,
+            refreshing_windows: false,
             // Without the list, actions can still be written as text.
             actions: Rc::new(umbriel.actions().unwrap_or_default()),
             monitor: 0,
@@ -150,6 +157,14 @@ impl App {
 
     fn editable(&self) -> bool {
         self.status == Status::Managed && !self.saving
+    }
+
+    pub(super) fn refresh_windows(&mut self, ctx: &egui::Context) {
+        if self.refreshing_windows {
+            return;
+        }
+        self.refreshing_windows = true;
+        self.worker.send(Some(ctx.clone()), Job::RefreshWindows);
     }
 
     fn dirty(&self) -> bool {
@@ -201,10 +216,12 @@ impl App {
     }
 
     fn reload(&mut self) -> Result<(), Error> {
+        // Update status before loading so a restored or outside-changed config that cannot be
+        // parsed still reflects its on-disk status and syncs the watcher.
         let status = self.store.status()?;
+        self.set_status(status);
         self.loaded = self.store.load()?;
         self.saved = self.loaded.owned.clone();
-        self.set_status(status);
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
@@ -436,6 +453,13 @@ impl App {
                             self.set_status(status);
                         }
                     }
+                }
+            }
+            Event::WindowsRefreshed(result) => {
+                self.refreshing_windows = false;
+                match result {
+                    Ok(windows) => self.open_windows = windows,
+                    Err(_) => self.open_windows.clear(),
                 }
             }
         }
@@ -1095,6 +1119,9 @@ impl eframe::App for App {
             ui.ctx().stop_dragging();
         }
         if let Some(section) = chosen {
+            if section == "window_rule" {
+                self.refresh_windows(ui.ctx());
+            }
             self.section = section;
             self.search.clear();
         }

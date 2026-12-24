@@ -35,6 +35,9 @@ const NEVER_ZERO: &[&str] = &[
     "appearance.title_bar.button_size",
     "appearance.title_bar.button_glyph_size",
     "appearance.title_bar.button_glyph_stroke",
+    "window_rule[].title_bar_button_size",
+    "window_rule[].title_bar_button_glyph_size",
+    "window_rule[].title_bar_button_glyph_stroke",
 ];
 
 /// Values that exist on this system or in this configuration, offered in menus.
@@ -172,8 +175,12 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("int", _) if opt.path.ends_with(".bit_depth") => Kind::BitDepth,
         ("int" | "float" | "float_or_table", _) => match (opt.min, opt.max) {
             (Some(min), Some(max)) => {
-                let auto =
-                    min == -1.0 && opt.default.as_ref().and_then(|d| d.as_f64()) == Some(-1.0);
+                // Rule overrides omit `default` because unset inherits the global value; a
+                // `-1..=max` range with `max > 1` still uses `-1` for automatic (unlike
+                // symmetric `-1..=1` ranges such as pointer sensitivity).
+                let auto = min == -1.0
+                    && (opt.default.as_ref().and_then(|d| d.as_f64()) == Some(-1.0)
+                        || (opt.default.is_none() && max > 1.0));
                 let logarithmic = max - min >= 999.0;
                 if logarithmic && min < 0.0 {
                     Kind::Number
@@ -203,13 +210,22 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
 }
 
 fn names_monitor(opt: &Opt) -> bool {
-    opt.path.ends_with(".map_to_output") || opt.path.ends_with(".xwayland_primary_output")
+    opt.path.ends_with(".map_to_output")
+        || opt.path.ends_with(".xwayland_primary_output")
+        || opt.path.ends_with(".default_output")
 }
 
 /// A sensible value to start from when a setting has none.
 pub fn initial(opt: &Opt) -> Value {
     if let Some(value) = default(opt) {
         return value;
+    }
+    if matches!(kind(opt), Some(Kind::Slider { auto: true, .. })) {
+        return if opt.kind.starts_with("float") {
+            Value::Float(-1.0)
+        } else {
+            Value::Integer(-1)
+        };
     }
     let near = |n: f64| n.clamp(opt.min.unwrap_or(f64::MIN), opt.max.unwrap_or(f64::MAX));
     match opt.kind.as_str() {
@@ -464,6 +480,9 @@ impl Field<'_> {
                     Some("screen" | "screen_cast" | "screen_effect" | "screen_cast_effect") => {
                         "screen"
                     }
+                    Some("backdrop_effect") => "backdrop",
+                    Some("border_effect") => "border",
+                    Some("window_effect") => "window",
                     Some(kind) => kind,
                     None => "",
                 };

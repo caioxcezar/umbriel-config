@@ -187,7 +187,7 @@ fn push_match_subject(subjects: &mut Vec<SummarySubject>, opt: &Opt, val: &Value
         Value::String(s) if !is_enum => {
             let cleaned = clean_pattern(s);
             if !cleaned.is_empty() {
-                subjects.push(SummarySubject::Text(cleaned.to_owned()));
+                subjects.push(SummarySubject::Text(cleaned));
             }
         }
         Value::Array(items) if !is_enum => {
@@ -195,7 +195,7 @@ fn push_match_subject(subjects: &mut Vec<SummarySubject>, opt: &Opt, val: &Value
                 if let Some(s) = item.as_str() {
                     let cleaned = clean_pattern(s);
                     if !cleaned.is_empty() {
-                        subjects.push(SummarySubject::Text(cleaned.to_owned()));
+                        subjects.push(SummarySubject::Text(cleaned));
                     }
                 }
             }
@@ -210,15 +210,16 @@ fn push_match_subject(subjects: &mut Vec<SummarySubject>, opt: &Opt, val: &Value
     }
 }
 
-/// Strips outer `^...$` exact-match anchors from a regex for display, keeping the pattern readable.
-pub fn clean_pattern(pattern: &str) -> &str {
+/// Strips outer `^...$` exact-match anchors (and exact-match escapes) from a regex for display,
+/// keeping the pattern readable.
+pub fn clean_pattern(pattern: &str) -> String {
     let trimmed = pattern.trim();
     if let Some(inner) = trimmed.strip_prefix('^').and_then(|s| s.strip_suffix('$'))
         && !inner.is_empty()
     {
-        return inner;
+        return crate::windows::unescape_exact(inner).unwrap_or_else(|| inner.to_owned());
     }
-    trimmed
+    trimmed.to_owned()
 }
 
 #[cfg(test)]
@@ -376,5 +377,16 @@ mod tests {
         );
         assert_eq!(summary.details.len(), 1);
         assert_eq!(summary.details[0].opt_path, "input.device[].natural_scroll");
+    }
+
+    #[test]
+    fn list02_clean_pattern_unescapes_exact_literals_and_keeps_regexes() {
+        assert_eq!(
+            clean_pattern(r"^app\.zen_browser\.zen$"),
+            "app.zen_browser.zen"
+        );
+        assert_eq!(clean_pattern("^Firefox$"), "Firefox");
+        assert_eq!(clean_pattern("^firefox|chromium$"), "firefox|chromium");
+        assert_eq!(clean_pattern("firefox.*"), "firefox.*");
     }
 }

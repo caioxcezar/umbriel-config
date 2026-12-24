@@ -47,6 +47,15 @@ list-summary-pair = { $name }: { $value }
 list-summary-off = { $name }: off
 list-summary-more = { $details }, +{ $count }
 
+window-rule-help = Rules are checked from top to bottom, so later rules win. Changes apply when you save.
+window-rule-order = #{ $number }
+window-rule-add-open = Add from open window…
+window-rule-pick-open = Choose from open windows…
+window-rule-pick-open-name = Choose an open window for { $summary }
+window-rule-open-refresh = Refresh
+window-rule-open-empty = No open windows found.
+window-rule-open-item = { $app } — { $title }
+
 action-search = Search actions
 action-choose = Choose…
 action-write = Write it as text…

@@ -10,6 +10,7 @@ pub mod schema;
 pub mod store;
 pub mod umbriel;
 pub mod value;
+pub mod windows;
 
 pub use toml::{Table, Value};
 

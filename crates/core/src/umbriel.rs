@@ -13,6 +13,7 @@ use toml::Value;
 use crate::action::{self, Action};
 use crate::monitors::Monitor;
 use crate::schema::Schema;
+use crate::windows::OpenWindow;
 use crate::{Error, Result, value};
 
 /// How long any single `umbriel` call may take before it is ended.
@@ -134,6 +135,15 @@ impl Umbriel {
     /// Connected monitors.
     pub fn monitors(&self) -> Result<Vec<Monitor>> {
         let output = self.run(self.command().args(["outputs", "--json"]))?;
+        if !output.status.success() {
+            return succeed(output).map(|()| Vec::new());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| Error::UnexpectedReply(e.to_string()))
+    }
+
+    /// Currently open windows.
+    pub fn windows(&self) -> Result<Vec<OpenWindow>> {
+        let output = self.run(self.command().args(["windows", "--json"]))?;
         if !output.status.success() {
             return succeed(output).map(|()| Vec::new());
         }
@@ -397,5 +407,36 @@ mod tests {
         assert!(sub.next().is_none());
         drop(sub);
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn list02_windows_parses_umbriel_json_and_handles_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("fake-umbriel");
+        let payload = serde_json::json!([
+            {
+                "app_id": "app.zen_browser.zen",
+                "title": "Docs — Zen Browser",
+                "floating": false
+            },
+            {
+                "app_id": "foot",
+                "title": "Terminal"
+            }
+        ]);
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        let umbriel = Umbriel::isolated(script.clone(), vec![("PATH".into(), path_env.clone())]);
+
+        let windows = umbriel.windows().unwrap();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].app_id, "app.zen_browser.zen");
+        assert_eq!(windows[0].title, "Docs — Zen Browser");
+        assert_eq!(windows[1].app_id, "foot");
+
+        fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
+        let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
+        assert!(matches!(umbriel.windows(), Err(Error::Refused(_))));
     }
 }

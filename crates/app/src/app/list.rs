@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use eframe::egui::{self, RichText};
 use umbriel_config_core::list::{self, SummarySubject};
 use umbriel_config_core::schema::Opt;
+use umbriel_config_core::windows::{self, OpenWindow};
 use umbriel_config_core::{Table, Value, value};
 
 use crate::control::{self, Field, Known};
@@ -105,22 +106,53 @@ impl App {
         let mut entries = list::entries(&self.loaded.owned, &path);
         let mut changed = false;
 
+        let is_window_rule = opt.path == "window_rule";
+        let mut request_refresh = false;
+
         let (title, description) = self.text.setting(&opt.path);
         ui.label(RichText::new(title).strong().size(15.0));
         if !description.is_empty() {
             ui.label(description);
         }
-        ui.weak(self.text.get("list-help"));
+        ui.weak(self.text.get(if is_window_rule {
+            "window-rule-help"
+        } else {
+            "list-help"
+        }));
         ui.add_space(4.0);
 
-        if ui
-            .add_enabled(editable, egui::Button::new(self.text.get("list-add")))
-            .clicked()
-        {
-            let index = list::add(&mut entries, Table::new());
-            self.lists.on_add(&opt.path, index);
-            changed = true;
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(editable, egui::Button::new(self.text.get("list-add")))
+                .clicked()
+            {
+                let index = list::add(&mut entries, Table::new());
+                self.lists.on_add(&opt.path, index);
+                changed = true;
+            }
+            if is_window_rule {
+                let label = self.text.get("window-rule-add-open");
+                let picked = ui
+                    .add_enabled_ui(editable, |ui| {
+                        pick_open_window(
+                            ui,
+                            &self.text,
+                            ("window rule add open", &opt.path),
+                            &label,
+                            &label,
+                            &self.open_windows,
+                            self.refreshing_windows,
+                            &mut request_refresh,
+                        )
+                    })
+                    .inner;
+                if let Some(app_id) = picked {
+                    let index = list::add(&mut entries, windows::rule_for_app(&app_id));
+                    self.lists.on_add(&opt.path, index);
+                    changed = true;
+                }
+            }
+        });
         ui.separator();
 
         if entries.is_empty() {
@@ -151,6 +183,13 @@ impl App {
                             .accesskit_node_builder(toggle.id, |node| node.set_label(toggle_name));
                         if toggle.clicked() {
                             self.lists.toggle(&opt.path, i);
+                        }
+
+                        if is_window_rule {
+                            ui.weak(
+                                self.text
+                                    .with("window-rule-order", &[("number", &(i + 1).to_string())]),
+                            );
                         }
 
                         ui.label(RichText::new(&summary).strong());
@@ -208,7 +247,17 @@ impl App {
                     if expanded {
                         ui.add_space(4.0);
                         ui.indent((&opt.path, "entry", i), |ui| {
-                            if self.entry_body(ui, &opt.path, i, entry, &options, known, editable) {
+                            if self.entry_body(
+                                ui,
+                                &opt.path,
+                                i,
+                                &summary,
+                                entry,
+                                &options,
+                                known,
+                                editable,
+                                &mut request_refresh,
+                            ) {
                                 changed = true;
                             }
                         });
@@ -251,6 +300,9 @@ impl App {
             list::set_entries(&mut self.loaded.owned, &path, entries);
             self.message.clear();
         }
+        if request_refresh {
+            self.refresh_windows(ui.ctx());
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -259,10 +311,12 @@ impl App {
         ui: &mut egui::Ui,
         collection: &str,
         index: usize,
+        summary: &str,
         entry: &mut Table,
         options: &[Opt],
         known: &Known,
         editable: bool,
+        request_refresh: &mut bool,
     ) -> bool {
         let mut changed = false;
         let present = list::present_options(entry, collection, options);
@@ -309,6 +363,29 @@ impl App {
                         ui.spacing_mut().slider_width = 150.0;
                         if control::kind(child).is_none() {
                             ui.weak(self.text.get("no-editor"));
+                        } else if child.path == "window_rule[].match.app_id" {
+                            ui.vertical(|ui| {
+                                if let Some(new) = field.show(ui, &current) {
+                                    to_update = Some((rel.clone(), new));
+                                }
+                                let pick_label = self.text.get("window-rule-pick-open");
+                                let pick_name = self
+                                    .text
+                                    .with("window-rule-pick-open-name", &[("summary", summary)]);
+                                if let Some(app_id) = pick_open_window(
+                                    ui,
+                                    &self.text,
+                                    ("window rule pick open", collection, index),
+                                    &pick_label,
+                                    &pick_name,
+                                    &self.open_windows,
+                                    self.refreshing_windows,
+                                    request_refresh,
+                                ) {
+                                    let updated = windows::apply_app_id(Some(&current), &app_id);
+                                    to_update = Some((rel.clone(), updated));
+                                }
+                            });
                         } else if let Some(new) = field.show(ui, &current) {
                             to_update = Some((rel.clone(), new));
                         }
@@ -355,6 +432,74 @@ impl App {
         }
         changed
     }
+}
+
+/// Menu of currently open apps reported by Umbriel, with a refresh button.
+#[allow(clippy::too_many_arguments)]
+fn pick_open_window(
+    ui: &mut egui::Ui,
+    text: &Text,
+    id_salt: impl egui::AsIdSalt,
+    button_text: &str,
+    accessible_name: &str,
+    open_windows: &[OpenWindow],
+    refreshing: bool,
+    request_refresh: &mut bool,
+) -> Option<String> {
+    let apps = windows::unique_apps(open_windows);
+    let menu = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(button_text)
+        .width(220.0)
+        .height(320.0)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_width(340.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            if ui
+                .add_enabled(
+                    !refreshing,
+                    egui::Button::new(text.get("window-rule-open-refresh")).small(),
+                )
+                .clicked()
+            {
+                *request_refresh = true;
+            }
+            ui.separator();
+            let mut picked = None;
+            if apps.is_empty() {
+                ui.weak(text.get("window-rule-open-empty"));
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for app in &apps {
+                            let label = if app.title.is_empty() || app.title == app.app_id {
+                                app.app_id.clone()
+                            } else {
+                                text.with(
+                                    "window-rule-open-item",
+                                    &[("app", &app.app_id), ("title", &app.title)],
+                                )
+                            };
+                            let width = ui.available_width();
+                            let button = egui::Button::selectable(false, label)
+                                .min_size(egui::vec2(width, 0.0));
+                            if ui.add(button).clicked() {
+                                picked = Some(app.app_id.clone());
+                            }
+                        }
+                    });
+            }
+            if picked.is_some() {
+                ui.close();
+            }
+            picked
+        });
+    ui.ctx()
+        .accesskit_node_builder(menu.response.id, |node| node.set_label(accessible_name));
+    menu.inner.flatten()
 }
 
 /// Searchable menu of schema settings not yet present on this entry.
@@ -555,7 +700,7 @@ mod tests {
     fn list01_each_entry_has_a_readable_summary() {
         let text = Text::new("en-US");
 
-        // Window rule: subject + boolean detail ("Firefox: Default floating").
+        // Window rule: subject + boolean detail ("Firefox: Open floating").
         let wr_opts = vec![
             opt("window_rule[].match.app_id", "string_or_string_array"),
             opt("window_rule[].default_floating", "bool"),
@@ -572,7 +717,7 @@ mod tests {
         value::set(&mut firefox, &["default_floating".into()], true.into());
         assert_eq!(
             format_summary(&text, &firefox, "window_rule", &wr_opts),
-            "Firefox: Default floating"
+            "Firefox: Open floating"
         );
 
         // Rule with no match -> details only.
@@ -590,7 +735,7 @@ mod tests {
         value::set(&mut many, &["default_pinned".into()], true.into());
         assert_eq!(
             format_summary(&text, &many, "window_rule", &wr_opts),
-            "Firefox: Default floating, Blur, Opacity: 0.9, +1"
+            "Firefox: Open floating, Blur, Opacity: 0.9, +1"
         );
 
         // Empty entry -> "Empty entry".
@@ -664,12 +809,11 @@ blur = true
         let (_temp, store, mut ui) = open_section("window_rule", config);
 
         // Both summaries are shown.
-        ui.get_by_label("Firefox: Default floating");
+        ui.get_by_label("Firefox: Open floating");
         ui.get_by_label("Foot: Blur");
 
         // Reorder: move Firefox down, then back up.
-        ui.get_by_label("Move Firefox: Default floating down")
-            .click();
+        ui.get_by_label("Move Firefox: Open floating down").click();
         ui.run();
         let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
         assert_eq!(rules.len(), 2);
@@ -682,7 +826,7 @@ blur = true
             Some("^Firefox$")
         );
 
-        ui.get_by_label("Move Firefox: Default floating up").click();
+        ui.get_by_label("Move Firefox: Open floating up").click();
         ui.run();
         let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
         assert_eq!(
@@ -691,7 +835,7 @@ blur = true
         );
 
         // Copy Firefox -> inserted right after it (index 1).
-        ui.get_by_label("Copy Firefox: Default floating").click();
+        ui.get_by_label("Copy Firefox: Open floating").click();
         ui.run();
         let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
         assert_eq!(rules.len(), 3);
@@ -733,12 +877,12 @@ default_floating = true
         let (_temp, _store, mut ui) = open_section("window_rule", config);
 
         // Expand the entry.
-        ui.get_by_label("Edit Firefox: Default floating").click();
+        ui.get_by_label("Edit Firefox: Open floating").click();
         ui.run();
 
         // Only present settings are shown in the entry body.
-        ui.get_by_label("Match app id");
-        ui.get_by_label("Default floating");
+        ui.get_by_label("App");
+        ui.get_by_label("Open floating");
         assert!(ui.query_by_label("Remove Blur").is_none());
 
         // Open "Add setting…", search for "blur", and add it.
@@ -800,7 +944,7 @@ match.app_id = "^Firefox$"
 default_floating = true
 "#;
         let (_temp, _store, mut ui) = open_section("window_rule", config);
-        ui.get_by_label("Edit Firefox: Default floating").click();
+        ui.get_by_label("Edit Firefox: Open floating").click();
         ui.run();
 
         for node in ui.root().children_recursive() {
@@ -832,21 +976,21 @@ match.app_id = "^Firefox$"
 default_floating = true
 "#;
         let (_temp, store, mut ui) = open_section("window_rule", config);
-        ui.get_by_label("Edit Firefox: Default floating").click();
+        ui.get_by_label("Edit Firefox: Open floating").click();
         ui.run();
 
-        // Toggle default_floating off -> summary updates to "Firefox: Default floating: off".
-        ui.get_by_role_and_label(Role::CheckBox, "Default floating")
+        // Toggle default_floating off -> summary updates to "Firefox: Open floating: off".
+        ui.get_by_role_and_label(Role::CheckBox, "Open floating")
             .click();
         ui.run();
-        ui.get_by_label("Firefox: Default floating: off");
+        ui.get_by_label("Firefox: Open floating: off");
 
         // Add default_workspace (int_or_string) -> defaults to 1, can be saved and validated.
         ui.get_by_label("Add setting…").click();
         ui.run();
         ui.event(egui::Event::Text("default_workspace".into()));
         ui.run();
-        ui.get_by_role_and_label(Role::Button, "Default workspace")
+        ui.get_by_role_and_label(Role::Button, "Open on workspace")
             .click();
         ui.run();
 
@@ -882,5 +1026,312 @@ blur = true
         ui.get_by_label("Discard").click();
         ui.run();
         ui.get_by_label("waybar: Blur");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list02_choose_app_from_open_windows_without_writing_pattern() {
+        let (_temp, store, mut ui) = open_section("window_rule", "");
+
+        // When no windows are open, the picker shows an empty state.
+        ui.state_mut().open_windows.clear();
+        ui.run();
+        ui.get_by_label("Add from open window…").click();
+        ui.run();
+        ui.get_by_label("No open windows found.");
+        // Close popup by clicking the button again.
+        ui.get_by_label("Add from open window…").click();
+        ui.run();
+
+        // Populate open windows (including duplicates and dots in app_id).
+        ui.state_mut().open_windows = vec![
+            OpenWindow {
+                app_id: "app.zen_browser.zen".into(),
+                title: "Docs — Zen Browser".into(),
+            },
+            OpenWindow {
+                app_id: "app.zen_browser.zen".into(),
+                title: "Second tab".into(),
+            },
+            OpenWindow {
+                app_id: "foot".into(),
+                title: "Terminal".into(),
+            },
+        ];
+        ui.run();
+
+        // Pick Zen Browser from "Add from open window…".
+        ui.get_by_label("Add from open window…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "app.zen_browser.zen — Docs — Zen Browser")
+            .click();
+        ui.run();
+
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "app_id".into()]).and_then(Value::as_str),
+            Some(r"^app\.zen_browser\.zen$")
+        );
+        // Summary unescapes the exact pattern for readability.
+        ui.get_by_label("app.zen_browser.zen");
+
+        // Switch the same rule's app using the per-rule "Choose from open windows…" picker.
+        ui.get_by_label("Choose an open window for app.zen_browser.zen")
+            .click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "foot — Terminal")
+            .click();
+        ui.run();
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "app_id".into()]).and_then(Value::as_str),
+            Some("^foot$")
+        );
+
+        // Save and verify Umbriel accepts the generated pattern.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/window_rule.toml")).unwrap();
+        assert!(saved_toml.contains(r#"app_id = "^foot$""#));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list02_existing_patterns_are_kept_and_can_be_edited_as_text() {
+        let config = r#"
+[[window_rule]]
+match.app_id = "^firefox|zen$"
+default_floating = true
+
+[[window_rule]]
+match.app_id = ["^foot$", "^alacritty$"]
+blur = true
+"#;
+        let (_temp, store, mut ui) = open_section("window_rule", config);
+        ui.state_mut().open_windows = vec![OpenWindow {
+            app_id: "kitty".into(),
+            title: "Kitty".into(),
+        }];
+        ui.run();
+
+        // Existing patterns are kept untouched on load.
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "app_id".into()]).and_then(Value::as_str),
+            Some("^firefox|zen$")
+        );
+
+        // Expand the first rule and edit the regex directly as text.
+        ui.get_by_label("Edit firefox|zen: Open floating").click();
+        ui.run();
+        let input = ui.get_by_role_and_label(Role::TextInput, "App");
+        input.click();
+        ui.run();
+        ui.key_press(egui::Key::End);
+        ui.event(egui::Event::Text("".into()));
+        // Select all and type a new custom regex pattern.
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("^librewolf.*$".into()));
+        ui.run();
+        // Finish editing by pressing Enter, which commits the draft and updates the summary.
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+        ui.get_by_label("Hide librewolf.*: Open floating").click();
+        ui.run();
+
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "app_id".into()]).and_then(Value::as_str),
+            Some("^librewolf.*$")
+        );
+
+        // On an array rule, picking an open window appends without dropping existing patterns.
+        ui.get_by_label("Edit foot, alacritty: Blur").click();
+        ui.run();
+        ui.get_by_label("Choose an open window for foot, alacritty: Blur")
+            .click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "kitty — Kitty")
+            .click();
+        ui.run();
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[1], &["match".into(), "app_id".into()]),
+            Some(&Value::Array(vec![
+                Value::String("^foot$".into()),
+                Value::String("^alacritty$".into()),
+                Value::String("^kitty$".into()),
+            ]))
+        );
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/window_rule.toml")).unwrap();
+        assert!(saved_toml.contains("^librewolf.*$"));
+        assert!(saved_toml.contains("^kitty$"));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list02_rule_order_is_visible_and_can_be_changed() {
+        let config = r#"
+[[window_rule]]
+match.app_id = "^Firefox$"
+default_floating = true
+
+[[window_rule]]
+match.app_id = "^Foot$"
+blur = true
+"#;
+        let (_temp, store, mut ui) = open_section("window_rule", config);
+
+        // Order note and 1-based rule numbers are visible.
+        ui.get_by_label(
+            "Rules are checked from top to bottom, so later rules win. Changes apply when you save.",
+        );
+        ui.get_by_label("#1");
+        ui.get_by_label("#2");
+
+        // Move rule #1 down so it becomes #2 (later rule wins).
+        ui.get_by_label("Move Firefox: Open floating down").click();
+        ui.run();
+
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["match".into(), "app_id".into()]).and_then(Value::as_str),
+            Some("^Foot$")
+        );
+        assert_eq!(
+            value::get(&rules[1], &["match".into(), "app_id".into()]).and_then(Value::as_str),
+            Some("^Firefox$")
+        );
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/window_rule.toml")).unwrap();
+        let foot_pos = saved_toml.find("^Foot$").unwrap();
+        let firefox_pos = saved_toml.find("^Firefox$").unwrap();
+        assert!(foot_pos < firefox_pos);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list02_title_bar_automatic_sizes_use_automatic_checkbox_and_lower_limits() {
+        let config = r#"
+[[window_rule]]
+match.app_id = "^Firefox$"
+title_bar_button_size = -1
+"#;
+        let (_temp, store, mut ui) = open_section("window_rule", config);
+
+        // All five window_rule title_bar_button_* options with min = -1 use auto sliders,
+        // while symmetric -1..=1 sensitivity options do not.
+        for path in [
+            "window_rule[].title_bar_button_size",
+            "window_rule[].title_bar_button_padding",
+            "window_rule[].title_bar_button_corner_radius",
+            "window_rule[].title_bar_button_glyph_size",
+            "window_rule[].title_bar_button_glyph_stroke",
+        ] {
+            let opt = ui
+                .state()
+                .schema
+                .option(path)
+                .unwrap_or_else(|| panic!("missing schema option {path}"));
+            assert_eq!(
+                control::kind(opt),
+                Some(control::Kind::Slider {
+                    auto: true,
+                    logarithmic: false,
+                }),
+                "{path} should use an automatic slider"
+            );
+        }
+        for path in ["input.device[].sensitivity", "input.touchpad.sensitivity"] {
+            let opt = ui
+                .state()
+                .schema
+                .option(path)
+                .unwrap_or_else(|| panic!("missing schema option {path}"));
+            assert_eq!(
+                control::kind(opt),
+                Some(control::Kind::Slider {
+                    auto: false,
+                    logarithmic: false,
+                }),
+                "{path} should not treat -1 as automatic"
+            );
+        }
+
+        // Expand the rule: with -1, "Automatic" is checked and no slider is shown.
+        ui.get_by_label("Edit Firefox: Title bar button size: -1")
+            .click();
+        ui.run();
+        assert_eq!(ui.query_all_by_role(Role::Slider).count(), 0);
+        ui.get_by_role_and_label(Role::CheckBox, "Automatic")
+            .click();
+        ui.run();
+
+        // Unchecking "Automatic" reveals a slider starting at 1 (NEVER_ZERO) and sets a custom size.
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["title_bar_button_size".into()]),
+            Some(&Value::Integer(8))
+        );
+        let sliders: Vec<_> = ui.query_all_by_role(Role::Slider).collect();
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(sliders[0].accesskit_node().min_numeric_value(), Some(1.0));
+
+        // Checking "Automatic" again restores -1 and hides the slider.
+        ui.get_by_role_and_label(Role::CheckBox, "Automatic")
+            .click();
+        ui.run();
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["title_bar_button_size".into()]),
+            Some(&Value::Integer(-1))
+        );
+        assert_eq!(ui.query_all_by_role(Role::Slider).count(), 0);
+
+        // Adding title_bar_button_corner_radius starts at -1 (Automatic), and unchecking it
+        // allows 0 (since corner radius is not in NEVER_ZERO).
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.event(egui::Event::Text("title_bar_button_corner_radius".into()));
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Title bar button roundness")
+            .click();
+        ui.run();
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["title_bar_button_corner_radius".into()]),
+            Some(&Value::Integer(-1))
+        );
+        let auto_boxes: Vec<_> = ui
+            .query_all_by_role(Role::CheckBox)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("Automatic"))
+            .collect();
+        assert_eq!(auto_boxes.len(), 2);
+        auto_boxes[1].click();
+        ui.run();
+        let sliders: Vec<_> = ui.query_all_by_role(Role::Slider).collect();
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(sliders[0].accesskit_node().min_numeric_value(), Some(0.0));
+
+        // Save and verify real Umbriel validation accepts the rule.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/window_rule.toml")).unwrap();
+        assert!(saved_toml.contains("title_bar_button_size = -1"));
+        assert!(saved_toml.contains("title_bar_button_corner_radius = 8"));
     }
 }
