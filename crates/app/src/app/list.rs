@@ -7,6 +7,7 @@ use umbriel_config_core::input_devices::{self, DeviceKinds, InputDevice};
 use umbriel_config_core::layers::{self, OpenLayer};
 use umbriel_config_core::list::{self, SummarySubject};
 use umbriel_config_core::schema::Opt;
+use umbriel_config_core::scratchpads;
 use umbriel_config_core::windows::{self, OpenWindow};
 use umbriel_config_core::workspaces;
 use umbriel_config_core::{Table, Value, value};
@@ -193,6 +194,7 @@ impl App {
         let is_layer_rule = opt.path == "layer_rule";
         let is_input_device = opt.path == "input.device";
         let is_workspace = opt.path == "workspace";
+        let is_scratchpad = opt.path == "scratchpad";
         let is_ordered_rule = is_window_rule || is_layer_rule;
         let mut request_refresh_windows = false;
         let mut request_refresh_layers = false;
@@ -207,6 +209,11 @@ impl App {
         } else {
             BTreeSet::new()
         };
+        let external_scratchpads = if is_scratchpad {
+            scratchpads::external_names(&self.loaded.effective, &self.saved)
+        } else {
+            BTreeSet::new()
+        };
 
         let (title, description) = self.text.setting(&opt.path);
         ui.label(RichText::new(title).strong().size(15.0));
@@ -218,6 +225,10 @@ impl App {
         } else {
             "list-help"
         }));
+        if is_scratchpad {
+            ui.add_space(4.0);
+            ui.label(self.text.get("scratchpad-replaces-builtin"));
+        }
         ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
@@ -229,6 +240,8 @@ impl App {
                     input_devices::blank_entry()
                 } else if is_workspace {
                     workspaces::blank_entry()
+                } else if is_scratchpad {
+                    scratchpads::blank_entry()
                 } else {
                     Table::new()
                 };
@@ -319,7 +332,7 @@ impl App {
         } else {
             let mut action = None;
             let total = entries.len();
-            let entries_snapshot = if is_input_device || is_workspace {
+            let entries_snapshot = if is_input_device || is_workspace || is_scratchpad {
                 entries.clone()
             } else {
                 Vec::new()
@@ -369,6 +382,18 @@ impl App {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
                                 self.text.get("workspace-duplicate-badge"),
+                            );
+                        }
+                        if is_scratchpad
+                            && scratchpads::entry_has_duplicate_name(
+                                &entries_snapshot,
+                                &external_scratchpads,
+                                i,
+                            )
+                        {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                self.text.get("scratchpad-duplicate-badge"),
                             );
                         }
 
@@ -434,6 +459,7 @@ impl App {
                                 &entries_snapshot,
                                 &external_devices,
                                 &external_workspaces,
+                                &external_scratchpads,
                                 &options,
                                 known,
                                 editable,
@@ -473,6 +499,8 @@ impl App {
                             input_devices::copy_entry(&mut entries, i)
                         } else if is_workspace {
                             workspaces::copy_entry(&mut entries, i)
+                        } else if is_scratchpad {
+                            scratchpads::copy_entry(&mut entries, i)
                         } else {
                             list::copy(&mut entries, i)
                         };
@@ -529,6 +557,7 @@ impl App {
         entries_snapshot: &[Table],
         external_devices: &BTreeSet<String>,
         external_workspaces: &BTreeSet<String>,
+        external_scratchpads: &BTreeSet<String>,
         options: &[Opt],
         known: &Known,
         editable: bool,
@@ -741,6 +770,22 @@ impl App {
                                     );
                                 }
                             });
+                        } else if child.path == "scratchpad[].name" {
+                            ui.vertical(|ui| {
+                                if let Some(new) = field.show(ui, &current) {
+                                    to_update = Some((rel.clone(), new));
+                                }
+                                if scratchpads::entry_has_duplicate_name(
+                                    entries_snapshot,
+                                    external_scratchpads,
+                                    index,
+                                ) {
+                                    ui.colored_label(
+                                        ui.visuals().warn_fg_color,
+                                        self.text.get("scratchpad-duplicate"),
+                                    );
+                                }
+                            });
                         } else if child.path == "workspace[].home_output"
                             || child.path == "workspace[].output"
                         {
@@ -830,6 +875,7 @@ impl App {
                 } else {
                     let initial = if let Some(global_path) =
                         workspaces::global_layout_path(&chosen.path)
+                            .or_else(|| scratchpads::global_layout_path(&chosen.path))
                         && let Some(global_opt) = self.schema.option(&global_path)
                         && let Some(default_val) = control::default(global_opt)
                     {
@@ -2630,5 +2676,166 @@ dim_behind = 0.25
         let saved_toml2 =
             fs::read_to_string(store2.config_dir.join("sections/workspace.toml")).unwrap();
         assert!(!saved_toml2.contains("output ="));
+    }
+
+    fn open_scratchpads(config: &str) -> (tempfile::TempDir, Store, Window) {
+        let (temp, store, mut ui) = managed(config);
+        ui.state_mut().section = "scratchpad".into();
+        ui.run();
+        (temp, store, ui)
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list06_scratchpad_can_be_added_with_name_and_app_and_validated() {
+        let (_temp, store, mut ui) = open_scratchpads("");
+
+        // Before any scratchpad is added, the editor explains that a first named scratchpad
+        // replaces the built-in one.
+        ui.get_by_label(
+            "Adding your first named scratchpad replaces the built-in one. Update any scratchpad shortcuts to name the scratchpad you want.",
+        );
+
+        // Add a scratchpad -> expands with both name and app to start ready to edit.
+        ui.get_by_label("Add entry").click();
+        ui.run();
+
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Scratchpad name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("term".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        let app_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("App to start when empty"))
+            .unwrap();
+        app_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("foot".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        // Add a behavior toggle and a layout override to verify schema-driven controls and global
+        // layout defaults.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Stay across workspaces")
+            .click();
+        ui.run();
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Window arrangement")
+            .click();
+        ui.run();
+        ui.get_by_label("Window arrangement").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Splits").click();
+        ui.run();
+
+        // Save and verify real Umbriel validation accepts the generated scratchpad file.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/scratchpad.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "term""#));
+        assert!(saved_toml.contains(r#"spawn_when_empty = "foot""#));
+        assert!(saved_toml.contains(r#"mode = "dwindle""#));
+
+        // The explanation remains visible when named scratchpads exist.
+        ui.get_by_label(
+            "Adding your first named scratchpad replaces the built-in one. Update any scratchpad shortcuts to name the scratchpad you want.",
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list06_scratchpad_duplicate_names_and_copy_are_handled_before_saving() {
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("external-scratchpads.toml");
+        fs::write(&ext_file, "[[scratchpad]]\nname = \"music\"\n").unwrap();
+        let config = format!(
+            "[include.optional]\nfiles = [\"{}\"]\n\n[[scratchpad]]\nname = \"term\"\nspawn_when_empty = \"foot\"\n",
+            ext_file.display()
+        );
+        let (_temp, store, mut ui) = open_scratchpads(&config);
+
+        // Copying a scratchpad preserves `spawn_when_empty` and clears `name` to avoid instant
+        // duplicates.
+        ui.get_by_label("Copy term: App to start when empty: foot")
+            .click();
+        ui.run();
+        let entries = list::entries(&ui.state().loaded.owned, &["scratchpad".into()]);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            value::get(&entries[1], &["name".into()]).and_then(Value::as_str),
+            Some("")
+        );
+        assert_eq!(
+            value::get(&entries[1], &["spawn_when_empty".into()]).and_then(Value::as_str),
+            Some("foot")
+        );
+        assert!(ui.query_by_label("Duplicate name").is_none());
+
+        // Naming the copy "term" points out the duplicate on both the expanded field and the
+        // collapsed first row.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Scratchpad name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("term".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("Another scratchpad already uses this name.");
+        assert_eq!(ui.get_all_by_label("Duplicate name").count(), 2);
+
+        // Colliding with an external include ("music") still flags a duplicate.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Scratchpad name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("music".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("Another scratchpad already uses this name.");
+        assert_eq!(ui.get_all_by_label("Duplicate name").count(), 1);
+
+        // Renaming to a unique name clears all warnings and saves cleanly through Umbriel.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Scratchpad name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("notes".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        assert!(
+            ui.query_by_label("Another scratchpad already uses this name.")
+                .is_none()
+        );
+        assert!(ui.query_by_label("Duplicate name").is_none());
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/scratchpad.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "term""#));
+        assert!(saved_toml.contains(r#"name = "notes""#));
     }
 }

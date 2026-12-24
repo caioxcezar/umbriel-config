@@ -414,9 +414,6 @@ mod tests {
         let summary = summarize(&entry, "scratchpad", &schema_opts);
         assert_eq!(summary.subjects, vec![SummarySubject::Text("term".into())]);
         assert_eq!(summary.details.len(), 1);
-        assert_eq!(
-            summary.details[0].opt_path,
-            "scratchpad[].spawn_when_empty"
-        );
+        assert_eq!(summary.details[0].opt_path, "scratchpad[].spawn_when_empty");
     }
 }

@@ -77,6 +77,10 @@ input-device-duplicate-attempted = “{ $device }” is already in the list.
 workspace-duplicate = Another workspace already uses this name.
 workspace-duplicate-badge = Duplicate name
 
+scratchpad-replaces-builtin = Adding your first named scratchpad replaces the built-in one. Update any scratchpad shortcuts to name the scratchpad you want.
+scratchpad-duplicate = Another scratchpad already uses this name.
+scratchpad-duplicate-badge = Duplicate name
+
 action-search = Search actions
 action-choose = Choose…
 action-write = Write it as text…

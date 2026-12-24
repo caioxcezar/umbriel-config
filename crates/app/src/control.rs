@@ -232,7 +232,7 @@ pub fn initial(opt: &Opt) -> Value {
     let near = |n: f64| n.clamp(opt.min.unwrap_or(f64::MIN), opt.max.unwrap_or(f64::MAX));
     match opt.kind.as_str() {
         "bool" => Value::Boolean(false),
-        "int" if opt.path.starts_with("workspace[].") => {
+        "int" if opt.path.starts_with("workspace[].") || opt.path.starts_with("scratchpad[].") => {
             let start = if opt.min.is_some_and(|min| min >= 1.0) {
                 opt.min.unwrap_or(1.0)
             } else {
