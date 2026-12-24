@@ -448,6 +448,7 @@ pub mod tests {
         let source = [
             include_str!("app.rs"),
             include_str!("app/backups.rs"),
+            include_str!("app/environment.rs"),
             include_str!("app/global_shortcuts.rs"),
             include_str!("app/keybinds.rs"),
             include_str!("app/list.rs"),
