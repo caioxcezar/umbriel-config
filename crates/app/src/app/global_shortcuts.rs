@@ -24,13 +24,6 @@ const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_millis(500),
 ];
 
-struct StaleReport {
-    /// What Umbriel reported for this shortcut before the configuration change.
-    previous: Option<ReportedShortcut>,
-    /// The new effective override after the configuration change (`None` if removed).
-    expected: Option<String>,
-}
-
 #[derive(Default)]
 pub(crate) struct State {
     filter: String,
@@ -46,13 +39,11 @@ pub(crate) struct State {
     /// refreshes started before the change cannot clear post-change staleness.
     report_generation: u64,
     /// Shortcuts whose saved override changed and whose pre-change reported status must not be
-    /// shown as current until Umbriel reports the updated state.
-    stale: BTreeMap<(String, String), StaleReport>,
+    /// shown as current until Umbriel reports the updated state, with the override now in effect
+    /// (`None` if removed).
+    stale: BTreeMap<(String, String), Option<String>>,
     /// Whether a refresh was requested while another refresh was already in flight.
     refresh_queued: bool,
-    /// Whether the active or queued refresh was explicitly requested by the user (Refresh button
-    /// or opening the section).
-    manual_refresh: bool,
     /// Next scheduled follow-up refresh when an early reply still reflects pre-reload state.
     retry_at: Option<Instant>,
     retry_count: usize,
@@ -83,7 +74,6 @@ impl State {
         previous_effective: &Table,
         new_saved: &Table,
         new_effective: &Table,
-        reported: &[ReportedApp],
     ) -> bool {
         let mut changed = global_shortcuts::changed_keys(previous_saved, new_saved);
         changed.extend(global_shortcuts::changed_keys(
@@ -96,7 +86,6 @@ impl State {
         self.report_generation += 1;
         self.retry_at = None;
         self.retry_count = 0;
-        self.manual_refresh = false;
         for (app_id, id) in changed {
             let expected = read_override(new_saved, &app_id, &id)
                 .or_else(|| read_override(new_effective, &app_id, &id))
@@ -106,9 +95,7 @@ impl State {
                 self.stale.remove(&(app_id, id));
                 continue;
             }
-            let previous = find_reported(reported, &app_id, &id).cloned();
-            self.stale
-                .insert((app_id, id), StaleReport { previous, expected });
+            self.stale.insert((app_id, id), expected);
         }
         true
     }
@@ -116,7 +103,6 @@ impl State {
     pub(crate) fn mark_refresh_started(&mut self, manual: bool) {
         self.retry_at = None;
         if manual {
-            self.manual_refresh = true;
             self.retry_count = 0;
         }
     }
@@ -124,17 +110,12 @@ impl State {
     pub(crate) fn queue_refresh(&mut self, manual: bool) {
         self.refresh_queued = true;
         if manual {
-            self.manual_refresh = true;
             self.retry_count = 0;
         }
     }
 
     pub(crate) fn take_queued_refresh(&mut self) -> bool {
         std::mem::take(&mut self.refresh_queued)
-    }
-
-    pub(crate) fn take_manual_refresh(&mut self) -> bool {
-        std::mem::take(&mut self.manual_refresh)
     }
 
     pub(crate) fn clear_stale(&mut self) {
@@ -144,15 +125,14 @@ impl State {
     }
 
     /// Updates `stale` after a `global-shortcuts --json` reply for the current generation.
-    pub(crate) fn reconcile_report(
-        &mut self,
-        reported: &[ReportedApp],
-        mod_key: Modifier,
-        manual: bool,
-    ) {
-        self.stale.retain(|(app_id, id), stale| {
-            let current = find_reported(reported, app_id, id);
-            !is_report_current(stale, current, mod_key, manual)
+    pub(crate) fn reconcile_report(&mut self, reported: &[ReportedApp], mod_key: Modifier) {
+        self.stale.retain(|(app_id, id), expected| {
+            !reported
+                .iter()
+                .filter(|app| app.application.trim() == app_id)
+                .flat_map(|app| &app.shortcuts)
+                .filter(|shortcut| shortcut.id.trim() == id)
+                .all(|shortcut| shortcut.reflects(expected.as_deref(), mod_key))
         });
         if self.stale.is_empty() {
             self.retry_at = None;
@@ -196,79 +176,6 @@ fn read_override<'a>(root: &'a Table, app_id: &str, id: &str) -> Option<&'a str>
         .and_then(Value::as_table)
         .and_then(|shortcuts| shortcuts.get(id))
         .and_then(Value::as_str)
-}
-
-fn find_reported<'a>(
-    reported: &'a [ReportedApp],
-    app_id: &str,
-    id: &str,
-) -> Option<&'a ReportedShortcut> {
-    reported
-        .iter()
-        .find(|app| app.application.trim() == app_id)
-        .and_then(|app| app.shortcuts.iter().find(|s| s.id.trim() == id))
-}
-
-fn chords_match(a: &str, b: &str, mod_key: Modifier) -> bool {
-    match (
-        keybinds::canonical(a, mod_key),
-        keybinds::canonical(b, mod_key),
-    ) {
-        (Some(ca), Some(cb)) => ca == cb,
-        _ => a.trim().eq_ignore_ascii_case(b.trim()),
-    }
-}
-
-fn report_contradicts_override(
-    rep: &ReportedShortcut,
-    expected_chord: &str,
-    mod_key: Modifier,
-) -> bool {
-    if rep
-        .assigned_chord()
-        .is_some_and(|c| chords_match(c, expected_chord, mod_key))
-    {
-        return false;
-    }
-    if rep
-        .candidate_chord()
-        .is_some_and(|c| chords_match(c, expected_chord, mod_key))
-    {
-        return false;
-    }
-    rep.assigned_chord().is_some() || rep.candidate_chord().is_some()
-}
-
-fn is_report_current(
-    stale: &StaleReport,
-    current: Option<&ReportedShortcut>,
-    mod_key: Modifier,
-    manual: bool,
-) -> bool {
-    let Some(rep) = current else {
-        return true;
-    };
-    if let Some(expected_chord) = stale
-        .expected
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if rep
-            .assigned_chord()
-            .is_some_and(|c| chords_match(c, expected_chord, mod_key))
-            || rep
-                .candidate_chord()
-                .is_some_and(|c| chords_match(c, expected_chord, mod_key))
-        {
-            return true;
-        }
-        if rep.assigned_chord().is_some() || rep.candidate_chord().is_some() {
-            return false;
-        }
-        return manual || stale.previous.as_ref() != Some(rep);
-    }
-    manual || stale.previous.as_ref() != Some(rep)
 }
 
 struct NewOverride {
@@ -565,12 +472,7 @@ impl App {
         shortcut: &ShortcutEntry,
     ) {
         let key_pair = (app_id.to_owned(), shortcut.id.clone());
-        let display_name = shortcut
-            .reported
-            .as_ref()
-            .map(|r| r.description.trim())
-            .filter(|d| !d.is_empty())
-            .unwrap_or(&shortcut.id);
+        let display_name = shortcut.description().unwrap_or(&shortcut.id);
 
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -634,11 +536,7 @@ impl App {
                         self.global_shortcuts.editing_enabled.remove(&key_pair);
                         global_shortcuts::set(&mut self.loaded.owned, app_id, &shortcut.id, &prev);
                     } else if shortcut.external.as_deref() == Some("") {
-                        if let Some(chord) = shortcut
-                            .reported
-                            .as_ref()
-                            .and_then(ReportedShortcut::assigned_chord)
-                        {
+                        if let Some(chord) = shortcut.reported_chords().first() {
                             self.global_shortcuts.editing_enabled.remove(&key_pair);
                             global_shortcuts::set(
                                 &mut self.loaded.owned,
@@ -651,7 +549,7 @@ impl App {
                                 .editing_enabled
                                 .insert(key_pair.clone());
                         }
-                    } else if shortcut.reported.is_some() || shortcut.external.is_some() {
+                    } else if !shortcut.reported.is_empty() || shortcut.external.is_some() {
                         self.global_shortcuts.editing_enabled.remove(&key_pair);
                         global_shortcuts::remove(&mut self.loaded.owned, app_id, &shortcut.id);
                     } else {
@@ -684,7 +582,7 @@ impl App {
                         let typed = typed.trim();
                         if typed.is_empty() {
                             self.global_shortcuts.editing_enabled.remove(&key_pair);
-                            if shortcut.reported.is_some() || shortcut.external.is_some() {
+                            if !shortcut.reported.is_empty() || shortcut.external.is_some() {
                                 global_shortcuts::remove(
                                     &mut self.loaded.owned,
                                     app_id,
@@ -728,7 +626,7 @@ impl App {
                 });
 
                 if shortcut.configured.is_some() {
-                    if shortcut.reported.is_some() {
+                    if !shortcut.reported.is_empty() {
                         let reset = ui.small_button(self.text.get("reset"));
                         let name = self
                             .text
@@ -795,45 +693,66 @@ impl App {
         let mut statuses = Vec::new();
         if shortcut.is_disabled() {
             statuses.push(self.text.get("app-shortcut-status-disabled"));
-            if shortcut.configured.is_none() && shortcut.external.is_some() {
-                statuses.push(self.text.get("set-elsewhere"));
-            }
-            return statuses;
         }
         if shortcut.configured.is_none() && shortcut.external.is_some() {
             statuses.push(self.text.get("set-elsewhere"));
         }
         let matches_saved =
             shortcut.configured.as_deref() == self.saved_global_shortcut(app_id, &shortcut.id);
-        if matches_saved
-            && !self.global_shortcuts.is_stale(app_id, &shortcut.id)
-            && let Some(rep) = &shortcut.reported
-        {
-            let mod_key =
-                keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);
-            let effective = shortcut
-                .effective_override()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if !effective.is_some_and(|chord| report_contradicts_override(rep, chord, mod_key)) {
-                if rep.pending {
-                    statuses.push(self.text.get("app-shortcut-status-pending"));
-                }
-                if let Some(conflict) = rep.conflict_kind() {
-                    statuses.push(match conflict {
-                        "reserved" => self.text.get("app-shortcut-conflict-reserved"),
-                        "in_use" => self.text.get("app-shortcut-conflict-in-use"),
-                        "unassigned" => self.text.get("app-shortcut-status-unassigned"),
-                        other => self
-                            .text
-                            .with("app-shortcut-conflict-other", &[("reason", other)]),
-                    });
-                } else if !rep.pending && rep.assigned_chord().is_none() {
-                    statuses.push(self.text.get("app-shortcut-status-unassigned"));
+        if !matches_saved || self.global_shortcuts.is_stale(app_id, &shortcut.id) {
+            return statuses;
+        }
+
+        let mod_key = keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);
+        let effective = shortcut.effective_override();
+        for rep in &shortcut.reported {
+            if !rep.reflects(effective, mod_key) {
+                continue;
+            }
+            let pending = rep
+                .pending
+                .then(|| self.text.get("app-shortcut-status-pending"));
+            for status in pending
+                .into_iter()
+                .chain(self.conflict_status(shortcut, rep))
+            {
+                if !statuses.contains(&status) {
+                    statuses.push(status);
                 }
             }
         }
+        if effective.is_none() {
+            let chords = shortcut.reported_chords();
+            if chords.len() > 1 {
+                statuses.push(self.text.with(
+                    "app-shortcut-status-other-chords",
+                    &[("chords", &chords[1..].join(", "))],
+                ));
+            }
+        }
         statuses
+    }
+
+    fn conflict_status(&self, shortcut: &ShortcutEntry, rep: &ReportedShortcut) -> Option<String> {
+        Some(match rep.conflict_kind()? {
+            // The row already says that the shortcut is turned off.
+            "disabled" => return None,
+            "reserved" => self.text.get("app-shortcut-conflict-reserved"),
+            // Only one session can hold a chord, so the others conflict with the same shortcut.
+            "in_use"
+                if shortcut.reported.iter().any(|other| {
+                    other.assigned_chord().is_some()
+                        && other.assigned_chord() == rep.candidate_chord()
+                }) =>
+            {
+                self.text.get("app-shortcut-conflict-same-app")
+            }
+            "in_use" => self.text.get("app-shortcut-conflict-in-use"),
+            "unassigned" => self.text.get("app-shortcut-status-unassigned"),
+            other => self
+                .text
+                .with("app-shortcut-conflict-other", &[("reason", other)]),
+        })
     }
 
     fn app_recorder_ui(&mut self, ui: &mut egui::Ui, target: &RecordTarget) -> Option<String> {
@@ -869,16 +788,15 @@ fn filter_app(app: AppEntry, words: &[&str]) -> Option<AppEntry> {
         .shortcuts
         .into_iter()
         .filter(|s| {
-            let desc = s
-                .reported
-                .as_ref()
-                .map(|r| r.description.as_str())
-                .unwrap_or_default();
+            let descriptions: Vec<&str> =
+                s.reported.iter().map(|r| r.description.as_str()).collect();
             let haystack = format!(
-                "{} {} {desc} {}",
+                "{} {} {} {} {}",
                 app.application,
                 s.id,
-                s.displayed_chord()
+                descriptions.join(" "),
+                s.displayed_chord(),
+                s.reported_chords().join(" ")
             )
             .to_lowercase();
             words.iter().all(|w| haystack.contains(w))
@@ -897,8 +815,9 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use umbriel_config_core::Value;
-    use umbriel_config_core::global_shortcuts::{ReportedApp, ReportedShortcut};
     use umbriel_config_core::store::Store;
+
+    use serde_json::{Value as Json, json};
 
     use super::*;
     use crate::app::tests::{managed_with, settle, wrapped_umbriel};
@@ -911,8 +830,8 @@ mod tests {
     }
 
     impl FakeGlobalShortcuts {
-        fn set_reported(&self, reported: &[ReportedApp]) {
-            std::fs::write(&self.reply_file, serde_json::to_string(reported).unwrap()).unwrap();
+        fn set_reported(&self, reply: &Json) {
+            std::fs::write(&self.reply_file, reply.to_string()).unwrap();
         }
 
         fn calls(&self) -> usize {
@@ -924,7 +843,7 @@ mod tests {
 
     fn open_global_shortcuts_with_fake(
         config: &str,
-        reported: Vec<ReportedApp>,
+        reported: Json,
     ) -> (tempfile::TempDir, Store, Window, FakeGlobalShortcuts) {
         let temp = tempfile::tempdir().unwrap();
         let reply_file = temp.path().join("global-shortcuts.json");
@@ -950,56 +869,81 @@ mod tests {
         (temp, store, ui, fake)
     }
 
-    fn open_global_shortcuts(
-        config: &str,
-        reported: Vec<ReportedApp>,
-    ) -> (tempfile::TempDir, Store, Window) {
+    fn open_global_shortcuts(config: &str, reported: Json) -> (tempfile::TempDir, Store, Window) {
         let (temp, store, ui, _fake) = open_global_shortcuts_with_fake(config, reported);
         (temp, store, ui)
     }
 
-    fn sample_reported() -> Vec<ReportedApp> {
-        vec![
-            ReportedApp {
-                application: "com.github.wwmm.easyeffects".into(),
-                live: true,
-                shortcuts: vec![],
-            },
-            ReportedApp {
-                application: "org.example.App".into(),
-                live: true,
-                shortcuts: vec![
-                    ReportedShortcut {
-                        id: "push-to-talk".into(),
-                        description: "Push to talk".into(),
-                        chord: Some("Mod+P".into()),
-                        candidate: Some("Mod+P".into()),
-                        pending: false,
-                        conflict: None,
-                    },
-                    ReportedShortcut {
-                        id: "toggle-overlay".into(),
-                        description: "Toggle overlay".into(),
-                        chord: None,
-                        candidate: None,
-                        pending: true,
-                        conflict: None,
-                    },
-                ],
-            },
-            ReportedApp {
-                application: "org.remembered.App".into(),
-                live: false,
-                shortcuts: vec![ReportedShortcut {
-                    id: "mute-mic".into(),
-                    description: String::new(),
-                    chord: None,
-                    candidate: None,
-                    pending: false,
-                    conflict: Some("reserved".into()),
-                }],
-            },
-        ]
+    /// One shortcut as `umbriel global-shortcuts --json` of 1.1.0 prints it. The assigned chord
+    /// follows from the rest, as in Umbriel: only live sessions without a conflict have one.
+    fn shortcut(
+        id: &str,
+        description: &str,
+        session: Option<u64>,
+        candidate: Option<&str>,
+        source: &str,
+        conflict: &str,
+        pending: bool,
+    ) -> Json {
+        let assigned = session.is_some() && !pending && conflict == "none";
+        json!({
+            "id": id,
+            "description": description,
+            "trigger": candidate.filter(|_| assigned),
+            "candidate": candidate,
+            "source": source,
+            "conflict": conflict,
+            "session": session,
+            "pending": pending,
+        })
+    }
+
+    fn example_app(shortcuts: Vec<Json>) -> Json {
+        json!([{"application": "org.example.App", "live": true, "shortcuts": shortcuts}])
+    }
+
+    fn talk(candidate: Option<&str>, source: &str, conflict: &str) -> Json {
+        shortcut(
+            "push-to-talk",
+            "Push to talk",
+            Some(1),
+            candidate,
+            source,
+            conflict,
+            false,
+        )
+    }
+
+    fn pending_overlay(candidate: Option<&str>, source: &str, conflict: &str) -> Json {
+        shortcut(
+            "toggle-overlay",
+            "Toggle overlay",
+            Some(2),
+            candidate,
+            source,
+            conflict,
+            true,
+        )
+    }
+
+    fn sample_reported() -> Json {
+        json!([
+            {"application": "com.github.wwmm.easyeffects", "live": true, "shortcuts": []},
+            {"application": "org.example.App", "live": true, "shortcuts": [
+                talk(Some("Super+P"), "stored", "none"),
+                pending_overlay(None, "none", "unassigned"),
+            ]},
+            {"application": "org.remembered.App", "live": false, "shortcuts": [
+                shortcut("mute-mic", "", None, Some("Super+Q"), "stored", "reserved", false),
+            ]},
+        ])
+    }
+
+    fn chord_fields(ui: &Window) -> Vec<String> {
+        ui.get_all_by_role(Role::TextInput)
+            .filter_map(|node| node.value())
+            .filter(|value| !value.is_empty())
+            .collect()
     }
 
     fn configured_chord(ui: &Window, app: &str, id: &str) -> Option<String> {
@@ -1317,7 +1261,7 @@ mod tests {
         // Type a new chord into Push to talk without pressing Enter.
         let inputs: Vec<_> = ui
             .get_all_by_role(Role::TextInput)
-            .filter(|n| n.value().as_deref() == Some("Mod+P"))
+            .filter(|n| n.value().as_deref() == Some("Super+P"))
             .collect();
         inputs[0].click();
         drop(inputs);
@@ -1378,18 +1322,7 @@ mod tests {
         .unwrap();
         let config = format!("[include]\nfiles = [{:?}]\n", ext_file.to_str().unwrap());
 
-        let reported = vec![ReportedApp {
-            application: "org.example.App".into(),
-            live: true,
-            shortcuts: vec![ReportedShortcut {
-                id: "push-to-talk".into(),
-                description: "Push to talk".into(),
-                chord: None,
-                candidate: None,
-                pending: false,
-                conflict: None,
-            }],
-        }];
+        let reported = example_app(vec![talk(None, "config", "disabled")]);
 
         let (_temp, _store, mut ui) = open_global_shortcuts(&config, reported);
 
@@ -1447,28 +1380,10 @@ mod tests {
     #[test]
     #[ignore = "needs the umbriel binary"]
     fn list07_reported_status_is_shown_for_saved_overrides() {
-        let reported = vec![ReportedApp {
-            application: "org.example.App".into(),
-            live: true,
-            shortcuts: vec![
-                ReportedShortcut {
-                    id: "push-to-talk".into(),
-                    description: "Push to talk".into(),
-                    chord: None,
-                    candidate: Some("Mod+Q".into()),
-                    pending: false,
-                    conflict: Some("reserved".into()),
-                },
-                ReportedShortcut {
-                    id: "toggle-overlay".into(),
-                    description: "Toggle overlay".into(),
-                    chord: None,
-                    candidate: Some("Mod+O".into()),
-                    pending: true,
-                    conflict: None,
-                },
-            ],
-        }];
+        let reported = example_app(vec![
+            talk(Some("Super+Q"), "config", "reserved"),
+            pending_overlay(Some("Super+O"), "config", "none"),
+        ]);
 
         let (_temp, _store, mut ui) = open_global_shortcuts(
             "[global_shortcuts.\"org.example.App\"]\n\
@@ -1498,34 +1413,17 @@ mod tests {
     #[test]
     #[ignore = "needs the umbriel binary"]
     fn list07_saving_new_chord_hides_stale_conflict_and_refreshes_async() {
-        let initial_reported = vec![ReportedApp {
-            application: "org.example.App".into(),
-            live: true,
-            shortcuts: vec![
-                ReportedShortcut {
-                    id: "push-to-talk".into(),
-                    description: "Push to talk".into(),
-                    chord: None,
-                    candidate: Some("Mod+Q".into()),
-                    pending: false,
-                    conflict: Some("reserved".into()),
-                },
-                ReportedShortcut {
-                    id: "toggle-overlay".into(),
-                    description: "Toggle overlay".into(),
-                    chord: None,
-                    candidate: Some("Mod+O".into()),
-                    pending: true,
-                    conflict: None,
-                },
-            ],
-        }];
-
+        let reply = |talk| {
+            example_app(vec![
+                talk,
+                pending_overlay(Some("Super+O"), "config", "none"),
+            ])
+        };
         let (_temp, _store, mut ui, fake) = open_global_shortcuts_with_fake(
             "[global_shortcuts.\"org.example.App\"]\n\
              \"push-to-talk\" = \"Mod+Q\"\n\
              \"toggle-overlay\" = \"Mod+O\"\n",
-            initial_reported,
+            reply(talk(Some("Super+Q"), "config", "reserved")),
         );
         ui.state_mut().global_shortcuts.retry_delays =
             Some(vec![Duration::from_millis(15), Duration::from_millis(25)]);
@@ -1563,28 +1461,7 @@ mod tests {
         );
 
         // Now Umbriel finishes reloading and reports that Alt+P is already in use.
-        fake.set_reported(&[ReportedApp {
-            application: "org.example.App".into(),
-            live: true,
-            shortcuts: vec![
-                ReportedShortcut {
-                    id: "push-to-talk".into(),
-                    description: "Push to talk".into(),
-                    chord: None,
-                    candidate: Some("Alt+P".into()),
-                    pending: false,
-                    conflict: Some("in_use".into()),
-                },
-                ReportedShortcut {
-                    id: "toggle-overlay".into(),
-                    description: "Toggle overlay".into(),
-                    chord: None,
-                    candidate: Some("Mod+O".into()),
-                    pending: true,
-                    conflict: None,
-                },
-            ],
-        }]);
+        fake.set_reported(&reply(talk(Some("Alt+P"), "config", "in_use")));
         std::thread::sleep(Duration::from_millis(30));
         settle(&mut ui);
         ui.get_by_label("Already used by another shortcut");
@@ -1604,28 +1481,10 @@ mod tests {
         );
         assert!(ui.state().global_shortcuts.retry_remaining().is_some());
 
-        fake.set_reported(&[ReportedApp {
-            application: "org.example.App".into(),
-            live: true,
-            shortcuts: vec![
-                ReportedShortcut {
-                    id: "push-to-talk".into(),
-                    description: "Push to talk".into(),
-                    chord: Some("Mod+P".into()),
-                    candidate: Some("Mod+P".into()),
-                    pending: false,
-                    conflict: None,
-                },
-                ReportedShortcut {
-                    id: "toggle-overlay".into(),
-                    description: "Toggle overlay".into(),
-                    chord: None,
-                    candidate: Some("Mod+O".into()),
-                    pending: true,
-                    conflict: None,
-                },
-            ],
-        }]);
+        // Until then the removed override is not shown as Umbriel's own chord either.
+        assert!(chord_fields(&ui).iter().all(|chord| chord != "Alt+P"));
+
+        fake.set_reported(&reply(talk(Some("Super+P"), "stored", "none")));
         std::thread::sleep(Duration::from_millis(30));
         settle(&mut ui);
         assert!(
@@ -1633,5 +1492,111 @@ mod tests {
                 .is_none()
         );
         assert!(ui.state().global_shortcuts.retry_remaining().is_none());
+        assert!(chord_fields(&ui).contains(&"Super+P".to_owned()));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list07_working_shortcuts_show_their_chord_and_no_conflict() {
+        let (_temp, _store, ui) = open_global_shortcuts(
+            "[global_shortcuts.\"org.example.App\"]\n\"overridden\" = \"Alt+K\"\n",
+            example_app(vec![
+                shortcut("live", "", Some(1), Some("Ctrl+M"), "stored", "none", false),
+                shortcut(
+                    "remembered",
+                    "",
+                    None,
+                    Some("Ctrl+J"),
+                    "stored",
+                    "none",
+                    false,
+                ),
+                shortcut(
+                    "overridden",
+                    "",
+                    None,
+                    Some("Alt+K"),
+                    "config",
+                    "none",
+                    false,
+                ),
+            ]),
+        );
+        assert_eq!(chord_fields(&ui), ["Ctrl+M", "Ctrl+J", "Alt+K"]);
+        assert!(ui.query_by_label_contains("Conflict").is_none());
+        assert!(ui.query_by_label("Not assigned").is_none());
+        assert!(ui.query_by_label("Turned off").is_none());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list07_repeated_shortcut_shows_the_status_of_every_registration() {
+        let talk = |session, candidate, conflict, pending| {
+            shortcut(
+                "push-to-talk",
+                "Push to talk",
+                Some(session),
+                Some(candidate),
+                "stored",
+                conflict,
+                pending,
+            )
+        };
+        let (_temp, _store, mut ui, fake) = open_global_shortcuts_with_fake(
+            "",
+            example_app(vec![
+                talk(1, "Ctrl+M", "none", false),
+                talk(2, "Ctrl+J", "none", true),
+            ]),
+        );
+        // One row, because an override covers both.
+        ui.get_by_label("Enable Push to talk");
+        assert_eq!(chord_fields(&ui), ["Ctrl+M"]);
+        ui.get_by_label("Waiting for approval in Umbriel");
+        ui.get_by_label("Other keys for this shortcut: Ctrl+J");
+
+        // The second session wants the keys that the first one holds.
+        fake.set_reported(&example_app(vec![
+            talk(1, "Ctrl+M", "none", false),
+            talk(2, "Ctrl+M", "in_use", false),
+        ]));
+        ui.get_by_label("Refresh").click();
+        settle(&mut ui);
+        ui.get_by_label("Already used by another session of this app");
+        assert!(
+            ui.query_by_label("Already used by another shortcut")
+                .is_none()
+        );
+        assert!(
+            ui.query_by_label("Waiting for approval in Umbriel")
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list07_outdated_disabled_report_is_not_shown_after_turning_on() {
+        let (_temp, _store, mut ui, fake) = open_global_shortcuts_with_fake(
+            "[global_shortcuts.\"org.example.App\"]\n\"push-to-talk\" = \"\"\n",
+            example_app(vec![talk(None, "config", "disabled")]),
+        );
+        ui.state_mut().global_shortcuts.retry_delays = Some(vec![Duration::from_millis(15)]);
+        ui.get_by_label("Turned off");
+        assert!(ui.query_by_label_contains("Conflict").is_none());
+
+        ui.get_by_label("Enable Push to talk").click();
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        ui.get_by_label("Saved.");
+        assert!(ui.query_by_label("Turned off").is_none());
+        assert!(ui.query_by_label_contains("Conflict").is_none());
+        assert!(ui.query_by_label("Not assigned").is_none());
+        assert!(ui.state().global_shortcuts.retry_remaining().is_some());
+
+        fake.set_reported(&example_app(vec![talk(Some("Ctrl+M"), "stored", "none")]));
+        std::thread::sleep(Duration::from_millis(20));
+        settle(&mut ui);
+        assert_eq!(chord_fields(&ui), ["Ctrl+M"]);
     }
 }

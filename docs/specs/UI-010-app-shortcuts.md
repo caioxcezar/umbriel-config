@@ -25,11 +25,17 @@ should, milestone M2.
   - Each shortcut is one row with:
     - Its description in bold when Umbriel provides one (with the shortcut ID in small weak
       monospace below it), or the shortcut ID in bold when no description is known.
-    - Status details when reported by Umbriel (current assigned chord when not overridden, or
-      unassigned / pending review / conflict status).
+    - Status details when reported by Umbriel (unassigned, pending review or conflict status).
+      A conflict of `none` shows nothing.
+    - One row stands for every session and remembered approval that reports the same shortcut ID,
+      because an override applies to all of them. The row shows the distinct statuses of all of
+      them, and says so when the keys are held by another session of the same app.
     - An "Enabled" checkbox (checked unless overridden to `""`), with an accessible name naming the
       shortcut. Unchecking it turns the shortcut off by storing `""`.
     - A monospace chord text field (disabled while turned off) for typing a keyboard chord directly.
+      Without an override it shows the chord Umbriel assigned (`trigger`), or else the one it would
+      assign (`candidate`), which is all that Umbriel reports for remembered shortcuts. If sessions
+      use different chords, the others are listed as a status.
     - A "Record" button (disabled while turned off) that opens the shared keyboard recorder (UI-003)
       with modifier checkboxes (`Mod`, `Super`, `Ctrl`, `Alt`, `Shift`) and live key capture, plus
       "Cancel". Because Umbriel's `global_shortcuts` only accepts keyboard chords, mouse buttons and
@@ -51,7 +57,8 @@ should, milestone M2.
   conflicts, unassigned) are hidden for shortcuts with unsaved edits or saved changes that Umbriel
   has not reflected yet; when an early post-save reply still reflects the previous configuration
   while Umbriel reloads asynchronously, the stale status stays hidden and the app retries a few
-  times. If `umbriel global-shortcuts --json` fails, configured overrides remain editable and a
+  times. A reply counts as current when its `source` and `candidate` match the override in effect,
+  and a chord with the source `config` is never shown as Umbriel's own. If `umbriel global-shortcuts --json` fails, configured overrides remain editable and a
   note explains that Umbriel could not be queried when nothing is listed.
 - **Recording.** Works identically to the keyboard shortcuts editor (UI-003), except only keyboard
   keys are captured (no mouse buttons or wheel). Bare `Escape` cancels recording; `Escape` with
@@ -84,4 +91,4 @@ CFG-001, I18N-001, UI-001, UI-003.
 
 ## 8. Sources
 `/usr/share/umbriel/config.toml`, `umbriel global-shortcuts --json`, and `umbriel config validate`
-of 1.1.0.
+of 1.1.0. The reply format is described in `docs/user/ipc.md` of the Umbriel v1.1.0 source.

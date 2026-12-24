@@ -510,10 +510,12 @@ mod tests {
                     {
                         "id": "push-to-talk",
                         "description": "Push to talk",
-                        "chord": "Mod+Shift+M",
-                        "candidate": "Mod+P",
-                        "pending": false,
-                        "conflict": null
+                        "trigger": null,
+                        "candidate": "Shift+Super+M",
+                        "source": "stored",
+                        "conflict": "none",
+                        "session": null,
+                        "pending": false
                     }
                 ]
             }
@@ -533,7 +535,12 @@ mod tests {
         assert_eq!(apps[1].shortcuts.len(), 1);
         assert_eq!(apps[1].shortcuts[0].id, "push-to-talk");
         assert_eq!(apps[1].shortcuts[0].description, "Push to talk");
-        assert_eq!(apps[1].shortcuts[0].assigned_chord(), Some("Mod+Shift+M"));
+        assert_eq!(apps[1].shortcuts[0].assigned_chord(), None);
+        assert_eq!(
+            apps[1].shortcuts[0].candidate_chord(),
+            Some("Shift+Super+M")
+        );
+        assert_eq!(apps[1].shortcuts[0].conflict_kind(), None);
 
         fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);

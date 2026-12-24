@@ -327,7 +327,6 @@ impl App {
             &previous_effective,
             &self.saved,
             &self.loaded.effective,
-            &self.reported_global_shortcuts,
         ))
     }
 
@@ -582,7 +581,6 @@ impl App {
             Event::GlobalShortcutsRefreshed { generation, result } => {
                 self.refreshing_global_shortcuts = false;
                 let is_current_gen = generation == self.global_shortcuts.report_generation();
-                let manual = self.global_shortcuts.take_manual_refresh();
                 match result {
                     Ok(apps) => {
                         self.reported_global_shortcuts = apps;
@@ -593,11 +591,8 @@ impl App {
                                 &self.saved,
                                 &self.loaded.effective,
                             );
-                            self.global_shortcuts.reconcile_report(
-                                &self.reported_global_shortcuts,
-                                mod_key,
-                                manual,
-                            );
+                            self.global_shortcuts
+                                .reconcile_report(&self.reported_global_shortcuts, mod_key);
                         }
                     }
                     Err(_) => {

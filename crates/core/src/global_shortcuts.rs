@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Deserializer, Serialize};
 use toml::{Table, Value};
 
+use crate::keybinds::{self, Modifier};
+
 fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
@@ -24,46 +26,81 @@ pub struct ReportedApp {
     pub shortcuts: Vec<ReportedShortcut>,
 }
 
-/// A shortcut reported for an application by `umbriel global-shortcuts --json`.
+/// One registration of a shortcut reported by `umbriel global-shortcuts --json`. Several live
+/// sessions or remembered grants of an application can contain the same shortcut ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportedShortcut {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub id: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub description: String,
+    /// Assigned chord. Always missing for remembered registrations, which only have a candidate.
     #[serde(default)]
-    pub chord: Option<String>,
+    pub trigger: Option<String>,
+    /// The chord Umbriel would assign, before conflicts.
     #[serde(default)]
     pub candidate: Option<String>,
+    /// `config`, `stored`, `preferred` or `none`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub source: String,
+    /// `none`, `unassigned`, `disabled`, `reserved` or `in_use`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub conflict: String,
+    /// Live session number, or `None` for a remembered registration.
+    #[serde(default)]
+    pub session: Option<u64>,
     #[serde(default)]
     pub pending: bool,
-    #[serde(default)]
-    pub conflict: Option<String>,
 }
 
 impl ReportedShortcut {
     /// Non-empty assigned chord reported by Umbriel, if any.
     pub fn assigned_chord(&self) -> Option<&str> {
-        self.chord
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        non_empty(self.trigger.as_deref())
     }
 
     /// Non-empty candidate chord reported by Umbriel, if any.
     pub fn candidate_chord(&self) -> Option<&str> {
-        self.candidate
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        non_empty(self.candidate.as_deref())
     }
 
-    /// Non-empty conflict code reported by Umbriel, if any.
+    /// Conflict code reported by Umbriel, unless it is `none`.
     pub fn conflict_kind(&self) -> Option<&str> {
-        self.conflict
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        non_empty(Some(&self.conflict)).filter(|kind| *kind != "none")
+    }
+
+    /// Whether the chord or its absence comes from an override in the configuration.
+    fn is_overridden(&self) -> bool {
+        self.source == "config"
+    }
+
+    /// Whether this registration was reported with `override_chord` in effect: `None` for no
+    /// override and `""` for turned off. Until Umbriel reloads, it reports the earlier override.
+    pub fn reflects(&self, override_chord: Option<&str>, mod_key: Modifier) -> bool {
+        match override_chord.map(str::trim) {
+            None => !self.is_overridden(),
+            Some("") => self.is_overridden() && self.candidate_chord().is_none(),
+            Some(chord) => {
+                self.is_overridden()
+                    && self
+                        .candidate_chord()
+                        .is_some_and(|candidate| chords_match(candidate, chord, mod_key))
+            }
+        }
+    }
+}
+
+fn non_empty(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn chords_match(a: &str, b: &str, mod_key: Modifier) -> bool {
+    match (
+        keybinds::canonical(a, mod_key),
+        keybinds::canonical(b, mod_key),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.eq_ignore_ascii_case(b),
     }
 }
 
@@ -91,7 +128,9 @@ pub struct AppEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutEntry {
     pub id: String,
-    pub reported: Option<ReportedShortcut>,
+    /// Every registration of this ID, in the order Umbriel reported them. Empty when Umbriel does
+    /// not know the shortcut.
+    pub reported: Vec<ReportedShortcut>,
     /// Value in `owned["global_shortcuts"][app][id]`. `Some("")` means turned off.
     pub configured: Option<String>,
     /// Value from an external included file when not overridden in `owned`.
@@ -115,10 +154,30 @@ impl ShortcutEntry {
         if let Some(override_chord) = self.effective_override() {
             return override_chord;
         }
+        self.reported_chords().first().copied().unwrap_or_default()
+    }
+
+    /// The first non-empty description given by the application.
+    pub fn description(&self) -> Option<&str> {
         self.reported
-            .as_ref()
-            .and_then(ReportedShortcut::assigned_chord)
-            .unwrap_or_default()
+            .iter()
+            .find_map(|r| non_empty(Some(&r.description)))
+    }
+
+    /// Distinct chords Umbriel uses without an override, assigned ones first. A chord that comes
+    /// from an override is left out, because it is gone once the override is removed.
+    pub fn reported_chords(&self) -> Vec<&str> {
+        let own = || self.reported.iter().filter(|r| !r.is_overridden());
+        let mut chords = Vec::new();
+        for chord in own()
+            .filter_map(ReportedShortcut::assigned_chord)
+            .chain(own().filter_map(ReportedShortcut::candidate_chord))
+        {
+            if !chords.contains(&chord) {
+                chords.push(chord);
+            }
+        }
+        chords
     }
 }
 
@@ -180,19 +239,23 @@ pub fn merge(
         }
         let mut owned_shortcuts = owned_map.remove(app_id).unwrap_or_default();
         let mut external_shortcuts = external_map.remove(app_id).unwrap_or_default();
-        let mut shortcuts = Vec::new();
-        let mut seen_ids = std::collections::BTreeSet::new();
+        let mut shortcuts: Vec<ShortcutEntry> = Vec::new();
 
         for shortcut in &app.shortcuts {
             let id = shortcut.id.trim();
-            if id.is_empty() || !seen_ids.insert(id.to_owned()) {
+            if id.is_empty() {
+                continue;
+            }
+            // An override applies to every registration of the ID, so they share one entry.
+            if let Some(entry) = shortcuts.iter_mut().find(|entry| entry.id == id) {
+                entry.reported.push(shortcut.clone());
                 continue;
             }
             let configured = owned_shortcuts.remove(id);
             let external = external_shortcuts.remove(id);
             shortcuts.push(ShortcutEntry {
                 id: id.to_owned(),
-                reported: Some(shortcut.clone()),
+                reported: vec![shortcut.clone()],
                 configured,
                 external,
             });
@@ -207,7 +270,7 @@ pub fn merge(
                 configured: owned_shortcuts.remove(&id),
                 external: external_shortcuts.remove(&id),
                 id,
-                reported: None,
+                reported: Vec::new(),
             });
         }
 
@@ -238,7 +301,7 @@ pub fn merge(
                 configured: owned_shortcuts.remove(&id),
                 external: external_shortcuts.remove(&id),
                 id,
-                reported: None,
+                reported: Vec::new(),
             })
             .collect();
         entries.push(AppEntry {
@@ -335,37 +398,25 @@ pub fn remove(owned: &mut Table, app: &str, id: &str) {
 mod tests {
     use super::*;
 
+    fn reported(json: &str) -> Vec<ReportedApp> {
+        serde_json::from_str(json).unwrap()
+    }
+
     #[test]
     fn list07_merge_preserves_reported_order_and_combines_overrides() {
-        let reported = vec![
-            ReportedApp {
-                application: "com.github.wwmm.easyeffects".into(),
-                live: true,
-                shortcuts: vec![],
-            },
-            ReportedApp {
-                application: "org.example.App".into(),
-                live: false,
-                shortcuts: vec![
-                    ReportedShortcut {
-                        id: "push-to-talk".into(),
-                        description: "Push to talk".into(),
-                        chord: Some("Mod+P".into()),
-                        candidate: Some("Mod+P".into()),
-                        pending: false,
-                        conflict: None,
-                    },
-                    ReportedShortcut {
-                        id: "toggle-overlay".into(),
-                        description: "Toggle overlay".into(),
-                        chord: None,
-                        candidate: None,
-                        pending: false,
-                        conflict: Some("unassigned".into()),
-                    },
-                ],
-            },
-        ];
+        let reported = reported(
+            r#"[
+            {"application": "com.github.wwmm.easyeffects", "live": true, "shortcuts": []},
+            {"application": "org.example.App", "live": false, "shortcuts": [
+                {"id": "push-to-talk", "description": "Push to talk", "trigger": null,
+                 "candidate": "Super+P", "source": "stored", "conflict": "none",
+                 "session": null, "pending": false},
+                {"id": "toggle-overlay", "description": "Toggle overlay", "trigger": null,
+                 "candidate": null, "source": "none", "conflict": "unassigned",
+                 "session": null, "pending": false}
+            ]}
+        ]"#,
+        );
 
         let mut owned = Table::new();
         set(&mut owned, "org.example.App", "push-to-talk", "Mod+Shift+M");
@@ -429,38 +480,114 @@ mod tests {
     }
 
     #[test]
-    fn list07_deserializes_null_and_missing_fields_from_umbriel_json() {
-        let json = r#"[
-            {"application": "com.github.wwmm.easyeffects", "live": true, "shortcuts": []},
-            {"application": "org.example.App", "live": false, "shortcuts": [
-                {"id": "ptt", "description": null, "chord": null, "candidate": "Mod+P", "pending": true, "conflict": "reserved"}
-            ]}
-        ]"#;
-        let parsed: Vec<ReportedApp> = serde_json::from_str(json).unwrap();
-        assert_eq!(parsed.len(), 2);
-        assert!(parsed[0].live);
-        assert!(parsed[0].shortcuts.is_empty());
-        assert_eq!(parsed[1].shortcuts[0].id, "ptt");
-        assert_eq!(parsed[1].shortcuts[0].description, "");
-        assert_eq!(parsed[1].shortcuts[0].assigned_chord(), None);
-        assert!(parsed[1].shortcuts[0].pending);
-        assert_eq!(parsed[1].shortcuts[0].conflict_kind(), Some("reserved"));
+    fn list07_reads_live_and_remembered_shortcuts_in_umbriel_format() {
+        let reported = reported(
+            r#"[{"application": "org.example.App", "live": true, "shortcuts": [
+                {"candidate": "Ctrl+M", "conflict": "none", "description": "Push to talk",
+                 "id": "live", "pending": false, "session": 1, "source": "stored",
+                 "trigger": "Ctrl+M"},
+                {"candidate": "Ctrl+K", "conflict": "none", "description": "",
+                 "id": "remembered", "pending": false, "session": null, "source": "stored",
+                 "trigger": null},
+                {"candidate": "Super+Q", "conflict": "reserved", "description": "Quit",
+                 "id": "reserved", "pending": false, "session": 1, "source": "preferred",
+                 "trigger": null},
+                {"id": "sparse", "description": null}
+            ]}]"#,
+        );
+        let empty = Table::new();
+        let merged = merge(&reported, &empty, &empty, &empty);
+        let rows = &merged[0].shortcuts;
+
+        assert_eq!(rows[0].displayed_chord(), "Ctrl+M");
+        assert_eq!(rows[0].description(), Some("Push to talk"));
+        assert_eq!(rows[0].reported[0].conflict_kind(), None);
+        assert_eq!(rows[1].displayed_chord(), "Ctrl+K");
+        assert_eq!(rows[1].description(), None);
+        assert_eq!(rows[1].reported[0].conflict_kind(), None);
+        assert_eq!(rows[2].displayed_chord(), "Super+Q");
+        assert_eq!(rows[2].reported[0].conflict_kind(), Some("reserved"));
+        assert_eq!(rows[3].displayed_chord(), "");
+        assert_eq!(rows[3].reported[0].conflict_kind(), None);
+    }
+
+    #[test]
+    fn list07_repeated_ids_share_one_entry_with_every_registration() {
+        let reported = reported(
+            r#"[{"application": "org.example.App", "live": true, "shortcuts": [
+                {"id": "talk", "description": "", "trigger": null, "candidate": "F20",
+                 "source": "preferred", "conflict": "none", "session": 1, "pending": true},
+                {"id": "other", "description": "Other", "trigger": "F18", "candidate": "F18",
+                 "source": "stored", "conflict": "none", "session": 2, "pending": false},
+                {"id": "talk", "description": "Talk", "trigger": "F16", "candidate": "F16",
+                 "source": "stored", "conflict": "none", "session": 2, "pending": false}
+            ]}]"#,
+        );
+        let empty = Table::new();
+        let mut owned = Table::new();
+        let merged = merge(&reported, &owned, &empty, &empty);
+        let rows = &merged[0].shortcuts;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "talk");
+        assert_eq!(rows[0].description(), Some("Talk"));
+        assert_eq!(rows[0].reported.len(), 2);
+        assert!(rows[0].reported[0].pending);
+        assert_eq!(rows[0].displayed_chord(), "F16");
+        assert_eq!(rows[0].reported_chords(), ["F16", "F20"]);
+
+        // One override covers both registrations.
+        set(&mut owned, "org.example.App", "talk", "Alt+K");
+        let merged = merge(&reported, &owned, &empty, &empty);
+        assert_eq!(merged[0].shortcuts.len(), 2);
+        assert_eq!(merged[0].shortcuts[0].displayed_chord(), "Alt+K");
+    }
+
+    #[test]
+    fn list07_reports_of_another_override_are_recognized() {
+        let shortcut = |candidate: Option<&str>, source: &str, conflict: &str| ReportedShortcut {
+            id: "talk".into(),
+            description: String::new(),
+            trigger: candidate.map(str::to_owned),
+            candidate: candidate.map(str::to_owned),
+            source: source.into(),
+            conflict: conflict.into(),
+            session: Some(1),
+            pending: false,
+        };
+        let stored = shortcut(Some("Super+P"), "stored", "none");
+        let overridden = shortcut(Some("Super+P"), "config", "none");
+        let off = shortcut(None, "config", "disabled");
+        let key = Modifier::Super;
+
+        assert!(stored.reflects(None, key));
+        assert!(!stored.reflects(Some("Mod+P"), key));
+        assert!(!stored.reflects(Some(""), key));
+        assert!(overridden.reflects(Some("Mod+P"), key));
+        assert!(!overridden.reflects(Some("Mod+Q"), key));
+        assert!(!overridden.reflects(None, key));
+        assert!(off.reflects(Some(""), key));
+        assert!(!off.reflects(None, key));
+        assert!(!off.reflects(Some("Mod+P"), key));
+
+        // After a reset, the chord of the removed override is not shown as Umbriel's own.
+        let entry = ShortcutEntry {
+            id: "talk".into(),
+            reported: vec![overridden],
+            configured: None,
+            external: None,
+        };
+        assert_eq!(entry.displayed_chord(), "");
     }
 
     #[test]
     fn list07_external_disabled_is_disabled_until_overridden_in_owned() {
-        let reported = vec![ReportedApp {
-            application: "org.example.App".into(),
-            live: true,
-            shortcuts: vec![ReportedShortcut {
-                id: "push-to-talk".into(),
-                description: "Push to talk".into(),
-                chord: None,
-                candidate: None,
-                pending: false,
-                conflict: None,
-            }],
-        }];
+        let reported = reported(
+            r#"[{"application": "org.example.App", "live": true, "shortcuts": [
+                {"id": "push-to-talk", "description": "Push to talk", "trigger": null,
+                 "candidate": null, "source": "config", "conflict": "disabled",
+                 "session": 1, "pending": false}
+            ]}]"#,
+        );
 
         let mut owned = Table::new();
         let saved = Table::new();

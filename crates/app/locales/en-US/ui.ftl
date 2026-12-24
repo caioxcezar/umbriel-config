@@ -163,8 +163,10 @@ app-shortcut-remove-name = Remove { $shortcut }
 app-shortcut-status-disabled = Turned off
 app-shortcut-status-pending = Waiting for approval in Umbriel
 app-shortcut-status-unassigned = Not assigned
+app-shortcut-status-other-chords = Other keys for this shortcut: { $chords }
 app-shortcut-conflict-reserved = Reserved by Umbriel
 app-shortcut-conflict-in-use = Already used by another shortcut
+app-shortcut-conflict-same-app = Already used by another session of this app
 app-shortcut-conflict-other = Conflict: { $reason }
 
 monitors-help = Drag the monitors to match how they stand on your desk. Changes to monitors apply when you save.
