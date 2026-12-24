@@ -548,6 +548,7 @@ pub mod tests {
             .chain(schema.per_entry("layer_rule"))
             .chain(schema.per_entry("input.device"))
             .chain(schema.per_entry("workspace"))
+            .chain(schema.per_entry("scratchpad"))
         {
             let id = setting_id(&opt.path);
             for attribute in [None, Some("description")] {

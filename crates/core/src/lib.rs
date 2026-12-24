@@ -9,6 +9,7 @@ pub mod list;
 pub mod merge;
 pub mod monitors;
 pub mod schema;
+pub mod scratchpads;
 pub mod store;
 pub mod umbriel;
 pub mod value;
