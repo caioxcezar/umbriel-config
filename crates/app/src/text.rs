@@ -468,7 +468,8 @@ pub mod tests {
             include_str!("sidebar.rs"),
             include_str!("text.rs"),
         ]
-        .map(|file| file.split("#[cfg(test)]").next().unwrap())
+        // Only strip top-level test sections; field/method `#[cfg(test)]` items are indented.
+        .map(|file| file.split("\n#[cfg(test)]\n").next().unwrap())
         .concat();
         let quoted: HashSet<&str> = source.split('"').collect();
         for id in ids(LOCALES[0].1[0]) {
