@@ -4,9 +4,7 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, RichText};
-use umbriel_config_core::effects::{
-    self, BundledEffect, BundledState, NameError, POOL_KINDS, POOL_SELECTIONS, PRESET_KINDS,
-};
+use umbriel_config_core::effects::{self, BundledEffect, BundledState, NameError, SchemaOptions};
 use umbriel_config_core::schema::Opt;
 use umbriel_config_core::{Table, Value, value};
 
@@ -65,13 +63,14 @@ impl App {
             }
         }
 
+        let schema_opts = SchemaOptions::from_schema(&self.schema);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(self.text.get("effects-custom-heading")).strong());
             ui.add_enabled_ui(editable && self.effects.adding_preset.is_none(), |ui| {
                 if ui.button(self.text.get("effects-custom-add")).clicked() {
                     self.effects.adding_preset = Some(NewPreset {
                         name: String::new(),
-                        kind: "border".into(),
+                        kind: schema_opts.default_preset_kind().to_owned(),
                         shader: String::new(),
                     });
                 }
@@ -79,7 +78,7 @@ impl App {
         });
 
         if editable && self.effects.adding_preset.is_some() {
-            self.new_preset_form(ui);
+            self.new_preset_form(ui, &schema_opts);
         }
 
         let custom = effects::custom_presets(&self.loaded.owned, &bundled_list);
@@ -469,7 +468,7 @@ impl App {
         }
     }
 
-    fn new_preset_form(&mut self, ui: &mut egui::Ui) {
+    fn new_preset_form(&mut self, ui: &mut egui::Ui, schema_opts: &SchemaOptions) {
         let mut commit: Option<(String, String, String)> = None;
         let mut cancel = false;
 
@@ -488,9 +487,9 @@ impl App {
                 egui::ComboBox::from_id_salt("new-preset-kind")
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
-                        for &k in PRESET_KINDS {
+                        for k in &schema_opts.preset_kinds {
                             let label = self.text.choice("effects.preset.<name>.kind", k);
-                            ui.selectable_value(&mut draft.kind, k.to_owned(), label);
+                            ui.selectable_value(&mut draft.kind, k.clone(), label);
                         }
                     })
                     .response
@@ -557,17 +556,18 @@ impl App {
         ui.label(RichText::new(&opt.path).monospace().size(10.0).weak());
         ui.add_space(4.0);
 
+        let schema_opts = SchemaOptions::from_schema(&self.schema);
         ui.add_enabled_ui(editable && self.effects.adding_pool.is_none(), |ui| {
             if ui.button(self.text.get("effects-pool-add")).clicked() {
                 self.effects.adding_pool = Some(NewPool {
                     name: String::new(),
-                    kind: "border".into(),
+                    kind: schema_opts.default_pool_kind().to_owned(),
                 });
             }
         });
 
         if editable && self.effects.adding_pool.is_some() {
-            self.new_pool_form(ui);
+            self.new_pool_form(ui, &schema_opts);
         }
 
         let owned_pools = effects::pools(&self.loaded.owned);
@@ -581,7 +581,7 @@ impl App {
         }
 
         for (pool_name, table) in owned_pools {
-            self.pool_row(ui, editable, &pool_name, &table, known);
+            self.pool_row(ui, editable, &pool_name, &table, known, &schema_opts);
             ui.separator();
         }
 
@@ -606,7 +606,7 @@ impl App {
         }
     }
 
-    fn new_pool_form(&mut self, ui: &mut egui::Ui) {
+    fn new_pool_form(&mut self, ui: &mut egui::Ui, schema_opts: &SchemaOptions) {
         let mut commit: Option<(String, String)> = None;
         let mut cancel = false;
 
@@ -625,9 +625,9 @@ impl App {
                 egui::ComboBox::from_id_salt("new-pool-kind")
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
-                        for &k in POOL_KINDS {
+                        for k in &schema_opts.pool_kinds {
                             let label = self.text.choice("effects.pool.<name>.kind", k);
-                            ui.selectable_value(&mut draft.kind, k.to_owned(), label);
+                            ui.selectable_value(&mut draft.kind, k.clone(), label);
                         }
                     })
                     .response
@@ -669,7 +669,12 @@ impl App {
         });
 
         if let Some((name, kind)) = commit {
-            effects::add_pool(&mut self.loaded.owned, &name, &kind);
+            effects::add_pool(
+                &mut self.loaded.owned,
+                &name,
+                &kind,
+                schema_opts.default_pool_selection.as_deref(),
+            );
             self.effects.expanded_pools.insert(name);
             self.effects.adding_pool = None;
             self.message.clear();
@@ -685,17 +690,18 @@ impl App {
         pool_name: &str,
         table: &Table,
         known: &Known,
+        schema_opts: &SchemaOptions,
     ) {
         let expanded = self.effects.expanded_pools.contains(pool_name);
         let kind = table
             .get("kind")
             .and_then(Value::as_str)
-            .unwrap_or("border")
+            .unwrap_or(schema_opts.default_pool_kind())
             .to_owned();
         let selection = table
             .get("selection")
             .and_then(Value::as_str)
-            .unwrap_or("unused_first")
+            .unwrap_or(schema_opts.default_pool_selection())
             .to_owned();
         let members = effects::pool_members(table);
         let kind_label = self.text.choice("effects.pool.<name>.kind", &kind);
@@ -782,9 +788,9 @@ impl App {
                     let resp = egui::ComboBox::from_id_salt(("pool-kind", pool_name))
                         .selected_text(self.text.choice("effects.pool.<name>.kind", &chosen))
                         .show_ui(ui, |ui| {
-                            for &k in POOL_KINDS {
+                            for k in &schema_opts.pool_kinds {
                                 let text = self.text.choice("effects.pool.<name>.kind", k);
-                                ui.selectable_value(&mut chosen, k.to_owned(), text);
+                                ui.selectable_value(&mut chosen, k.clone(), text);
                             }
                         })
                         .response;
@@ -806,9 +812,9 @@ impl App {
                     let resp = egui::ComboBox::from_id_salt(("pool-selection", pool_name))
                         .selected_text(self.text.choice("effects.pool.<name>.selection", &chosen))
                         .show_ui(ui, |ui| {
-                            for &s in POOL_SELECTIONS {
+                            for s in &schema_opts.pool_selections {
                                 let text = self.text.choice("effects.pool.<name>.selection", s);
-                                ui.selectable_value(&mut chosen, s.to_owned(), text);
+                                ui.selectable_value(&mut chosen, s.clone(), text);
                             }
                         })
                         .response;
@@ -1155,5 +1161,166 @@ mod tests {
         ui.run();
         assert!(!ui.state().dirty());
         assert!(ui.state().loaded.effect_includes.is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look01_choosing_bundled_effect_in_action_picker_for_corner_includes_and_saves() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = "[hot_corners.top_left]\nenabled = true\naction = \"effect-border-set off\"\n";
+        // Enable live preview so we also verify that picking an unsaved bundled effect skips
+        // live preview instead of sending an unknown effect and reverting the choice.
+        let (store, mut ui) = managed_with(&temp, config, Umbriel::default(), true);
+        ui.state_mut().search = "hot_corners.top_left.action".into();
+        ui.run();
+
+        ui.get(By::new().label("Effect").role(Role::ComboBox))
+            .click();
+        ui.run();
+        ui.get(By::new().label("pulse").role(Role::Button)).click();
+        settle(&mut ui);
+
+        assert_eq!(
+            value::get(
+                &ui.state().loaded.owned,
+                &["hot_corners".into(), "top_left".into(), "action".into(),]
+            )
+            .and_then(Value::as_str),
+            Some("effect-border-set pulse")
+        );
+        assert!(
+            ui.state().message.is_empty(),
+            "unexpected preview error: {}",
+            ui.state().message
+        );
+        assert!(
+            ui.state()
+                .loaded
+                .effect_includes
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with("border/pulse/effect.toml"))
+        );
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(
+            ui.query_by_label("Saved.").is_some(),
+            "save failed: {}",
+            ui.state().message
+        );
+        assert!(!ui.state().dirty());
+        let effects_toml =
+            std::fs::read_to_string(store.config_dir.join("sections/effects.toml")).unwrap();
+        assert!(effects_toml.contains("border/pulse/effect.toml"));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look01_choosing_bundled_effect_in_action_picker_for_shortcut_includes_and_saves() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = "[keybinds]\n\"Mod+E\" = \"effect-border-set off\"\n\n[keybinds.\"Mod+R\"]\naction = \"overview-open\"\nrelease = \"effect-border-set off\"\n";
+        let (store, mut ui) = managed_with(&temp, config, Umbriel::default(), false);
+        ui.state_mut().section = "keybinds".into();
+        ui.run();
+
+        // Pick `pulse` for Mod+E press action.
+        ui.get(By::new().label("Effect").role(Role::ComboBox))
+            .click();
+        ui.run();
+        ui.get(By::new().label("pulse").role(Role::Button)).click();
+        ui.run();
+        assert!(
+            ui.state()
+                .loaded
+                .effect_includes
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with("border/pulse/effect.toml"))
+        );
+
+        // Expand Mod+R options and pick `audio` for its release action.
+        ui.get_all_by_label("More options").nth(1).unwrap().click();
+        ui.run();
+        ui.get_all(By::new().label("Effect").role(Role::ComboBox))
+            .nth(1)
+            .unwrap()
+            .click();
+        ui.run();
+        ui.get(By::new().label("audio").role(Role::Button)).click();
+        ui.run();
+        assert!(
+            ui.state()
+                .loaded
+                .effect_includes
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with("border/audio/effect.toml"))
+        );
+
+        // Save and confirm Umbriel validates both shortcuts cleanly.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(
+            ui.query_by_label("Saved.").is_some(),
+            "save failed: {}",
+            ui.state().message
+        );
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.effect_includes.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look01_effect_menus_use_schema_kinds_and_selections() {
+        let (_temp, _store, mut ui) = open_effects("[appearance]\nprefer_no_csd = false\n");
+
+        // Extend the loaded schema with synthetic values from a hypothetical newer Umbriel.
+        for opt in &mut ui.state_mut().schema.options {
+            match opt.path.as_str() {
+                "effects.preset.<name>.kind" => opt.values.push("future_preset".into()),
+                "effects.pool.<name>.kind" => opt.values.push("future_pool".into()),
+                "effects.pool.<name>.selection" => {
+                    opt.values.push("future_order".into());
+                    opt.default = Some(serde_json::Value::String("future_order".into()));
+                }
+                _ => {}
+            }
+        }
+        ui.run();
+
+        // Custom preset kind menu shows the schema-provided kind.
+        ui.get_by_label("Add custom effect").click();
+        ui.run();
+        ui.get(By::new().label("Kind").role(Role::ComboBox)).click();
+        ui.run();
+        assert!(ui.query_by_label("Future preset").is_some());
+        ui.get_by_label("Cancel").click();
+        ui.run();
+
+        // Pool kind menu shows the schema-provided kind, and creating a pool uses the schema's
+        // default picking order and offers it in the picking order menu.
+        ui.get_by_label("Add group").click();
+        ui.run();
+        ui.get(By::new().label("Kind").role(Role::ComboBox)).click();
+        ui.run();
+        assert!(ui.query_by_label("Future pool").is_some());
+        ui.get_by_label("Future pool").click();
+        ui.run();
+        type_into(&mut ui, "Group name", "schema_group");
+        ui.get_by_label("Create group").click();
+        ui.run();
+
+        let pool = effects::owned_pool(&ui.state().loaded.owned, "schema_group").unwrap();
+        assert_eq!(
+            pool.get("kind").and_then(Value::as_str),
+            Some("future_pool")
+        );
+        assert_eq!(
+            pool.get("selection").and_then(Value::as_str),
+            Some("future_order")
+        );
+
+        ui.get_by_label("Picking order for group schema_group")
+            .click();
+        ui.run();
+        assert!(ui.query_by_label("Future order").is_some());
     }
 }

@@ -354,6 +354,26 @@ impl Call {
     }
 }
 
+/// Returns the effect preset or pool name referenced by an action, if any
+/// (for example `effect-border-set pulse` or `effect-border-cycle my_pool`).
+/// Returns `None` for `"off"` or actions that do not name an effect.
+pub fn effect_name(text: &str, actions: &[Action]) -> Option<String> {
+    let call = Call::parse(text, actions)?;
+    if !call.action.name.starts_with("effect-") {
+        return None;
+    }
+    for (part, values) in call.parts().iter().zip(&call.values) {
+        if matches!(part.id.as_str(), "name" | "pool")
+            && let Some(name) = values.first()
+            && !name.is_empty()
+            && name != "off"
+        {
+            return Some(name.clone());
+        }
+    }
+    None
+}
+
 /// Assigns words to parts. Flags may stand anywhere, as Umbriel allows.
 fn fill(parts: &[Part], words: &[String]) -> Option<Vec<Vec<String>>> {
     let mut values = vec![Vec::new(); parts.len()];
@@ -537,6 +557,37 @@ These actions also complete in bash.
         switch.values[1] = vec!["DP-1".into()];
         switch.choose_form(0);
         assert_eq!(switch.text(), None);
+    }
+
+    #[test]
+    fn look01_effect_name_extracts_effect_from_actions() {
+        const EFFECT_HELP: &str = "Available actions:
+
+Effects
+  effect-border-set <name> [--window <window-id>]  Set border effect
+  effect-border-cycle [<pool>] [--window <window-id>]  Cycle border pool
+  overview-open [spread]  Open
+";
+        let actions = parse_help(EFFECT_HELP);
+        assert_eq!(
+            effect_name("effect-border-set pulse", &actions).as_deref(),
+            Some("pulse")
+        );
+        assert_eq!(
+            effect_name("effect-border-set pulse --window 7", &actions).as_deref(),
+            Some("pulse")
+        );
+        assert_eq!(
+            effect_name("effect-border-set --window 7 pulse", &actions).as_deref(),
+            Some("pulse")
+        );
+        assert_eq!(effect_name("effect-border-set off", &actions), None);
+        assert_eq!(
+            effect_name("effect-border-cycle my_borders", &actions).as_deref(),
+            Some("my_borders")
+        );
+        assert_eq!(effect_name("effect-border-cycle", &actions), None);
+        assert_eq!(effect_name("overview-open", &actions), None);
     }
 
     fn part_is_foreign_pool(action: &str) -> bool {

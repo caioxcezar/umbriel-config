@@ -7,26 +7,56 @@ use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::merge::External;
+use crate::schema::Schema;
 use crate::value;
 
 /// Where Umbriel installs its bundled effects.
 pub const BUNDLED_DIR: &str = "/usr/share/umbriel/effects";
 
-/// Effect kinds supported by Umbriel's `[effects.preset.<name>]`.
-pub const PRESET_KINDS: &[&str] = &[
-    "animation",
-    "border",
-    "window",
-    "backdrop",
-    "screen",
-    "cursor",
-];
+/// Effect kinds, pool kinds, picking orders, and defaults read from `umbriel config schema --json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SchemaOptions {
+    pub preset_kinds: Vec<String>,
+    pub pool_kinds: Vec<String>,
+    pub pool_selections: Vec<String>,
+    pub default_pool_selection: Option<String>,
+}
 
-/// Effect kinds supported by Umbriel's `[effects.pool.<name>]`.
-pub const POOL_KINDS: &[&str] = &["border", "window", "screen", "cursor"];
+impl SchemaOptions {
+    pub fn from_schema(schema: &Schema) -> Self {
+        let values = |path: &str| {
+            schema
+                .option(path)
+                .map(|opt| opt.values.clone())
+                .unwrap_or_default()
+        };
+        let pool_selections = values("effects.pool.<name>.selection");
+        let default_pool_selection = schema
+            .option("effects.pool.<name>.selection")
+            .and_then(|opt| opt.default.as_ref())
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| pool_selections.first().cloned());
+        Self {
+            preset_kinds: values("effects.preset.<name>.kind"),
+            pool_kinds: values("effects.pool.<name>.kind"),
+            pool_selections,
+            default_pool_selection,
+        }
+    }
 
-/// Selection strategies for `[effects.pool.<name>].selection`.
-pub const POOL_SELECTIONS: &[&str] = &["unused_first", "round_robin", "random"];
+    pub fn default_preset_kind(&self) -> &str {
+        self.preset_kinds.first().map_or("", String::as_str)
+    }
+
+    pub fn default_pool_kind(&self) -> &str {
+        self.pool_kinds.first().map_or("", String::as_str)
+    }
+
+    pub fn default_pool_selection(&self) -> &str {
+        self.default_pool_selection.as_deref().unwrap_or("")
+    }
+}
 
 /// A bundled effect discovered from `<dir>/*/*/effect.toml`.
 #[derive(Debug, Clone, PartialEq)]
@@ -386,11 +416,13 @@ pub fn external_pools(owned: &Table, saved: &Table, effective: &Table) -> Vec<(S
         .collect()
 }
 
-pub fn add_pool(owned: &mut Table, name: &str, kind: &str) {
+pub fn add_pool(owned: &mut Table, name: &str, kind: &str, selection: Option<&str>) {
     let mut table = Table::new();
     table.insert("kind".into(), Value::String(kind.to_owned()));
     table.insert("choose".into(), Value::Array(Vec::new()));
-    table.insert("selection".into(), Value::String("unused_first".into()));
+    if let Some(selection) = selection.filter(|s| !s.is_empty()) {
+        table.insert("selection".into(), Value::String(selection.to_owned()));
+    }
     let path = ["effects".to_owned(), "pool".to_owned(), name.to_owned()];
     value::set(owned, &path, Value::Table(table));
 }
@@ -723,7 +755,7 @@ mod tests {
         let mut includes = Vec::new();
         let external = Vec::new();
 
-        add_pool(&mut owned, "my_borders", "border");
+        add_pool(&mut owned, "my_borders", "border", Some("unused_first"));
         add_pool_member(
             &mut owned,
             &mut includes,
@@ -770,7 +802,7 @@ mod tests {
             Err(NameError::Duplicate)
         );
 
-        add_pool(&mut owned, "my_group", "border");
+        add_pool(&mut owned, "my_group", "border", Some("unused_first"));
         assert_eq!(
             validate_new_name(
                 &owned, &saved, &effective, &includes, &external, &bundled, "my_group"
@@ -789,5 +821,30 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn look01_schema_options_reads_kinds_and_selection_from_schema() {
+        let schema = Schema::parse(
+            r#"{
+                "version": "1.2.0",
+                "options": [
+                    {"path": "effects.preset.<name>.kind", "type": "enum", "values": ["animation", "border", "custom_kind"]},
+                    {"path": "effects.pool.<name>.kind", "type": "enum", "values": ["border", "custom_pool_kind"]},
+                    {"path": "effects.pool.<name>.selection", "type": "enum", "values": ["round_robin", "weighted"], "default": "weighted"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let opts = SchemaOptions::from_schema(&schema);
+        assert_eq!(
+            opts.preset_kinds,
+            vec!["animation", "border", "custom_kind"]
+        );
+        assert_eq!(opts.pool_kinds, vec!["border", "custom_pool_kind"]);
+        assert_eq!(opts.pool_selections, vec!["round_robin", "weighted"]);
+        assert_eq!(opts.default_pool_selection(), "weighted");
+        assert_eq!(opts.default_preset_kind(), "animation");
+        assert_eq!(opts.default_pool_kind(), "border");
     }
 }

@@ -855,7 +855,8 @@ fn look01_bundled_effects_and_pools_validate_with_umbriel() {
 
     let (_temp, store) = setup(&[("config.toml", "[appearance]\nprefer_no_csd = false\n")]);
     let umbriel = Umbriel::default();
-    let secs = umbriel.schema().unwrap().sections();
+    let schema = umbriel.schema().unwrap();
+    let secs = schema.sections();
     store
         .take_over(&store.plan(&secs, &umbriel).unwrap())
         .unwrap();
@@ -871,8 +872,14 @@ fn look01_bundled_effects_and_pools_validate_with_umbriel() {
         .expect("audio bundled effect");
 
     let mut loaded = store.load().unwrap();
+    let schema_opts = effects::SchemaOptions::from_schema(&schema);
     // 1. Include pulse + audio, create a pool of both, and select the pool.
-    effects::add_pool(&mut loaded.owned, "my_borders", "border");
+    effects::add_pool(
+        &mut loaded.owned,
+        "my_borders",
+        "border",
+        schema_opts.default_pool_selection.as_deref(),
+    );
     effects::add_pool_member(
         &mut loaded.owned,
         &mut loaded.effect_includes,

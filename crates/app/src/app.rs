@@ -360,6 +360,20 @@ impl App {
         self.worker.send(ctx.cloned(), Job::EndPreviews);
     }
 
+    pub(super) fn ensure_action_effect_included(&mut self, action_text: &str) {
+        if let Some(effect_name) =
+            umbriel_config_core::action::effect_name(action_text, &self.actions)
+        {
+            core_effects::ensure_bundled_included(
+                &self.loaded.owned,
+                &mut self.loaded.effect_includes,
+                &self.loaded.external,
+                &self.bundled_effects,
+                &effect_name,
+            );
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, opt: &Opt, path: &[String], new: Option<Value>) {
         if self.saving {
             return;
@@ -370,12 +384,21 @@ impl App {
         self.next_edit += 1;
         let seq = self.next_edit;
         self.last_edit.insert(path.clone(), seq);
+        let chosen_effect: Option<String> = match opt.format.as_deref() {
+            Some("effect") => new
+                .as_ref()
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty() && *name != "off")
+                .map(str::to_owned),
+            Some("action") => new
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(|text| umbriel_config_core::action::effect_name(text, &self.actions)),
+            _ => None,
+        };
         match &new {
             Some(new) => {
-                if opt.format.as_deref() == Some("effect")
-                    && let Some(effect_name) = new.as_str()
-                    && !effect_name.is_empty()
-                {
+                if let Some(effect_name) = &chosen_effect {
                     core_effects::ensure_bundled_included(
                         &self.loaded.owned,
                         &mut self.loaded.effect_includes,
@@ -390,12 +413,9 @@ impl App {
         }
         // An effect that is not yet saved on disk is unknown to the running compositor, so
         // previewing it would be refused and undo the user's choice.
-        let unsaved_effect = opt.format.as_deref() == Some("effect")
-            && new.as_ref().and_then(Value::as_str).is_some_and(|name| {
-                !name.is_empty()
-                    && name != "off"
-                    && !core_effects::saved_effect_names(&self.loaded.effective).contains(name)
-            });
+        let unsaved_effect = chosen_effect.as_deref().is_some_and(|name| {
+            !core_effects::saved_effect_names(&self.loaded.effective).contains(name)
+        });
         // A wrong resolution or a monitor turned off could leave the user without a picture.
         if self.preview && path[0] != "output" && !unsaved_effect {
             if let Some(shown) = new.clone().or_else(|| control::default(opt)) {
