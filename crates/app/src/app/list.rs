@@ -8,6 +8,7 @@ use umbriel_config_core::layers::{self, OpenLayer};
 use umbriel_config_core::list::{self, SummarySubject};
 use umbriel_config_core::schema::Opt;
 use umbriel_config_core::windows::{self, OpenWindow};
+use umbriel_config_core::workspaces;
 use umbriel_config_core::{Table, Value, value};
 
 use crate::control::{self, Field, Known};
@@ -134,12 +135,18 @@ impl App {
         let is_window_rule = opt.path == "window_rule";
         let is_layer_rule = opt.path == "layer_rule";
         let is_input_device = opt.path == "input.device";
+        let is_workspace = opt.path == "workspace";
         let is_ordered_rule = is_window_rule || is_layer_rule;
         let mut request_refresh_windows = false;
         let mut request_refresh_layers = false;
         let mut request_refresh_devices = false;
         let external_devices = if is_input_device {
             input_devices::external_names(&self.loaded.effective, &self.saved)
+        } else {
+            BTreeSet::new()
+        };
+        let external_workspaces = if is_workspace {
+            workspaces::external_names(&self.loaded.effective, &self.saved)
         } else {
             BTreeSet::new()
         };
@@ -163,6 +170,8 @@ impl App {
             {
                 let initial = if is_input_device {
                     input_devices::blank_entry()
+                } else if is_workspace {
+                    workspaces::blank_entry()
                 } else {
                     Table::new()
                 };
@@ -253,7 +262,7 @@ impl App {
         } else {
             let mut action = None;
             let total = entries.len();
-            let entries_snapshot = if is_input_device {
+            let entries_snapshot = if is_input_device || is_workspace {
                 entries.clone()
             } else {
                 Vec::new()
@@ -291,6 +300,19 @@ impl App {
                         }
 
                         ui.label(RichText::new(&summary).strong());
+
+                        if is_workspace
+                            && workspaces::entry_has_duplicate_name(
+                                &entries_snapshot,
+                                &external_workspaces,
+                                i,
+                            )
+                        {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                self.text.get("workspace-duplicate-badge"),
+                            );
+                        }
 
                         let up = ui.add_enabled(
                             editable && i > 0,
@@ -353,6 +375,7 @@ impl App {
                                 entry,
                                 &entries_snapshot,
                                 &external_devices,
+                                &external_workspaces,
                                 &options,
                                 known,
                                 editable,
@@ -385,6 +408,8 @@ impl App {
                     ListAction::Copy(i) => {
                         let copied = if is_input_device {
                             input_devices::copy_entry(&mut entries, i)
+                        } else if is_workspace {
+                            workspaces::copy_entry(&mut entries, i)
                         } else {
                             list::copy(&mut entries, i)
                         };
@@ -440,6 +465,7 @@ impl App {
         entry: &mut Table,
         entries_snapshot: &[Table],
         external_devices: &BTreeSet<String>,
+        external_workspaces: &BTreeSet<String>,
         options: &[Opt],
         known: &Known,
         editable: bool,
@@ -615,6 +641,32 @@ impl App {
                                     );
                                 }
                             });
+                        } else if child.path == "workspace[].name" {
+                            ui.vertical(|ui| {
+                                if let Some(new) = field.show(ui, &current) {
+                                    to_update = Some((rel.clone(), new));
+                                }
+                                if workspaces::entry_has_duplicate_name(
+                                    entries_snapshot,
+                                    external_workspaces,
+                                    index,
+                                ) {
+                                    ui.colored_label(
+                                        ui.visuals().warn_fg_color,
+                                        self.text.get("workspace-duplicate"),
+                                    );
+                                }
+                            });
+                        } else if child.path == "workspace[].home_output"
+                            || child.path == "workspace[].output"
+                        {
+                            if let Some(new) = field.show(ui, &current) {
+                                if new.as_str() == Some("") {
+                                    to_remove = Some(rel.clone());
+                                } else {
+                                    to_update = Some((rel.clone(), new));
+                                }
+                            }
                         } else if let Some(new) = field.show(ui, &current) {
                             to_update = Some((rel.clone(), new));
                         }
@@ -646,6 +698,8 @@ impl App {
 
         let available_all = if collection == "input.device" {
             input_devices::available_options(entry, options, &self.input_devices)
+        } else if collection == "workspace" {
+            workspaces::available_options(entry, options)
         } else {
             list::available_options(entry, collection, options)
         };
@@ -663,7 +717,23 @@ impl App {
             if let Some(chosen) = picked
                 && let Some(rel) = list::relative_segments(collection, &chosen.path)
             {
-                value::set(entry, &rel, control::initial(chosen));
+                let initial = if chosen.path == "workspace[].home_output"
+                    || chosen.path == "workspace[].output"
+                {
+                    known
+                        .monitors
+                        .first()
+                        .map(|m| Value::String(m.name.clone()))
+                        .unwrap_or_else(|| control::initial(chosen))
+                } else if let Some(global_path) = workspaces::global_layout_path(&chosen.path)
+                    && let Some(global_opt) = self.schema.option(&global_path)
+                    && let Some(default_val) = control::default(global_opt)
+                {
+                    default_val
+                } else {
+                    control::initial(chosen)
+                };
+                value::set(entry, &rel, initial);
                 changed = true;
             }
         }
@@ -1162,7 +1232,7 @@ mod tests {
         );
         assert_eq!(
             format_summary(&text, &ws, "workspace", &ws_opts),
-            "Web: Layout mode: Scrolling"
+            "Web: Window arrangement: Scrolling"
         );
 
         // Layer rule: match.namespace + true/false booleans.
@@ -1318,12 +1388,12 @@ layout.mode = "scrolling"
 
         ui.state_mut().section = "workspace".into();
         ui.run();
-        ui.get_by_label("Web: Layout mode: Scrolling");
+        ui.get_by_label("Web: Window arrangement: Scrolling");
 
         // Also works when opened from top-bar search.
         ui.state_mut().search = "Named workspaces".into();
         ui.run();
-        ui.get_by_label("Web: Layout mode: Scrolling");
+        ui.get_by_label("Web: Window arrangement: Scrolling");
     }
 
     #[test]
@@ -2141,5 +2211,211 @@ dim_behind = 0.25
         let saved_toml = fs::read_to_string(store.config_dir.join("sections/input.toml")).unwrap();
         assert!(saved_toml.contains(r#"name = "My Keyboard""#));
         assert!(saved_toml.contains(r#"name = "Second Keyboard""#));
+    }
+
+    fn open_workspaces(config: &str) -> (tempfile::TempDir, Store, Window) {
+        let (temp, store, mut ui) = managed(config);
+        ui.state_mut().section = "workspace".into();
+        ui.run();
+        (temp, store, ui)
+    }
+
+    fn mock_monitor(name: &str, make: &str, model: &str) -> umbriel_config_core::monitors::Monitor {
+        umbriel_config_core::monitors::Monitor {
+            name: name.into(),
+            config_name: String::new(),
+            make: make.into(),
+            model: model.into(),
+            modes: Vec::new(),
+            scale: 1.0,
+            transform: "normal".into(),
+            position: umbriel_config_core::monitors::Position { x: 0, y: 0 },
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list05_workspace_name_home_monitor_and_arrangement_save_and_validate() {
+        let (_temp, store, mut ui) = open_workspaces("");
+        ui.state_mut().monitors = vec![
+            mock_monitor("DP-1", "Acme", "One"),
+            mock_monitor("HDMI-A-1", "Beta", "Two"),
+        ];
+        ui.run();
+
+        // Add a new named workspace entry -> starts with `name` ready to edit.
+        ui.get_by_label("Add entry").click();
+        ui.run();
+
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("web".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        // Named workspaces offer home_output and layout overrides, and omit index / output.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Workspace number")
+                .is_none()
+        );
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Monitor")
+                .is_none()
+        );
+        ui.get_by_role_and_label(Role::Button, "Home monitor")
+            .click();
+        ui.run();
+
+        // Starts with the first connected monitor, and can switch to another monitor from the menu.
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert_eq!(
+            value::get(&entries[0], &["home_output".into()]).and_then(Value::as_str),
+            Some("DP-1")
+        );
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Beta Two (HDMI-A-1)")
+            .click();
+        ui.run();
+
+        // Add arrangement overrides: layout.mode and layout.extent_presets.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Window arrangement")
+            .click();
+        ui.run();
+        ui.get_by_label("Window arrangement").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Splits").click();
+        ui.run();
+
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Window size steps")
+            .click();
+        ui.run();
+
+        // Save and verify real Umbriel validation accepts the generated workspace file.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "web""#));
+        assert!(saved_toml.contains(r#"home_output = "HDMI-A-1""#));
+        assert!(saved_toml.contains(r#"mode = "dwindle""#));
+
+        // Re-expand after save and verify choosing "None" for Home monitor unsets home_output
+        // instead of writing an empty string.
+        ui.get_all_by_role(Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Edit web:"))
+            })
+            .unwrap()
+            .click();
+        ui.run();
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "None").click();
+        ui.run();
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert!(value::get(&entries[0], &["home_output".into()]).is_none());
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list05_duplicate_names_are_pointed_out_before_saving() {
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("external-workspaces.toml");
+        fs::write(&ext_file, "[[workspace]]\nname = \"chat\"\n").unwrap();
+        let config = format!(
+            "[include.optional]\nfiles = [\"{}\"]\n\n[[workspace]]\nname = \"web\"\nhome_output = \"DP-1\"\n",
+            ext_file.display()
+        );
+        let (_temp, store, mut ui) = open_workspaces(&config);
+
+        // Copying a named workspace preserves settings and clears `name` to avoid instant duplicates.
+        ui.get_by_label("Copy web: Home monitor: DP-1").click();
+        ui.run();
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            value::get(&entries[1], &["name".into()]).and_then(Value::as_str),
+            Some("")
+        );
+        assert_eq!(
+            value::get(&entries[1], &["home_output".into()]).and_then(Value::as_str),
+            Some("DP-1")
+        );
+        assert!(ui.query_by_label("Duplicate name").is_none());
+
+        // Naming the copy "web" points out the duplicate immediately on both the expanded field
+        // and the collapsed first row.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("web".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("Another workspace already uses this name.");
+        assert_eq!(ui.get_all_by_label("Duplicate name").count(), 2);
+
+        // Renaming to "chat" (defined in the external include) still points out the duplicate.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("chat".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("Another workspace already uses this name.");
+        assert_eq!(ui.get_all_by_label("Duplicate name").count(), 1);
+
+        // Renaming to a unique name clears all warnings and saves cleanly through Umbriel.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("mail".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        assert!(
+            ui.query_by_label("Another workspace already uses this name.")
+                .is_none()
+        );
+        assert!(ui.query_by_label("Duplicate name").is_none());
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "web""#));
+        assert!(saved_toml.contains(r#"name = "mail""#));
     }
 }

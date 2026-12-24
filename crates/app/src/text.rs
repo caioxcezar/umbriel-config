@@ -546,6 +546,8 @@ pub mod tests {
             .chain(schema.per_monitor())
             .chain(schema.per_entry("window_rule"))
             .chain(schema.per_entry("layer_rule"))
+            .chain(schema.per_entry("input.device"))
+            .chain(schema.per_entry("workspace"))
         {
             let id = setting_id(&opt.path);
             for attribute in [None, Some("description")] {

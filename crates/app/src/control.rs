@@ -213,6 +213,8 @@ fn names_monitor(opt: &Opt) -> bool {
     opt.path.ends_with(".map_to_output")
         || opt.path.ends_with(".xwayland_primary_output")
         || opt.path.ends_with(".default_output")
+        || opt.path.ends_with(".home_output")
+        || opt.path == "workspace[].output"
 }
 
 /// A sensible value to start from when a setting has none.
@@ -230,12 +232,23 @@ pub fn initial(opt: &Opt) -> Value {
     let near = |n: f64| n.clamp(opt.min.unwrap_or(f64::MIN), opt.max.unwrap_or(f64::MAX));
     match opt.kind.as_str() {
         "bool" => Value::Boolean(false),
-        // The only whole numbers without a default are durations, which fall back to 250.
-        "int" => Value::Integer(near(250.0) as i64),
+        "int" => {
+            let start = if opt.path.ends_with("_ms") {
+                250.0
+            } else if opt.min.is_some_and(|min| min >= 1.0) {
+                opt.min.unwrap_or(1.0)
+            } else {
+                0.0
+            };
+            Value::Integer(near(start) as i64)
+        }
         // The others are factors and parts of the screen, where 1 changes nothing.
         "float" | "float_or_table" => Value::Float(near(1.0)),
         "enum" => Value::String(opt.values.first().cloned().unwrap_or_default()),
         "color" => Value::String("#FFFFFFFF".into()),
+        "float_array" if opt.min.is_some() => {
+            vec![Value::Float(near(0.5)), Value::Float(near(1.0))].into()
+        }
         "float_array" => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
             .map(Value::Float)
             .to_vec()

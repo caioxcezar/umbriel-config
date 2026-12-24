@@ -74,6 +74,9 @@ input-device-kind-touchpad = Touchpad
 input-device-duplicate = This device is already in the list.
 input-device-duplicate-attempted = “{ $device }” is already in the list.
 
+workspace-duplicate = Another workspace already uses this name.
+workspace-duplicate-badge = Duplicate name
+
 action-search = Search actions
 action-choose = Choose…
 action-write = Write it as text…
