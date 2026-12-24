@@ -1220,4 +1220,118 @@ blur = true
         let firefox_pos = saved_toml.find("^Firefox$").unwrap();
         assert!(foot_pos < firefox_pos);
     }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list02_title_bar_automatic_sizes_use_automatic_checkbox_and_lower_limits() {
+        let config = r#"
+[[window_rule]]
+match.app_id = "^Firefox$"
+title_bar_button_size = -1
+"#;
+        let (_temp, store, mut ui) = open_section("window_rule", config);
+
+        // All five window_rule title_bar_button_* options with min = -1 use auto sliders,
+        // while symmetric -1..=1 sensitivity options do not.
+        for path in [
+            "window_rule[].title_bar_button_size",
+            "window_rule[].title_bar_button_padding",
+            "window_rule[].title_bar_button_corner_radius",
+            "window_rule[].title_bar_button_glyph_size",
+            "window_rule[].title_bar_button_glyph_stroke",
+        ] {
+            let opt = ui
+                .state()
+                .schema
+                .option(path)
+                .unwrap_or_else(|| panic!("missing schema option {path}"));
+            assert_eq!(
+                control::kind(opt),
+                Some(control::Kind::Slider {
+                    auto: true,
+                    logarithmic: false,
+                }),
+                "{path} should use an automatic slider"
+            );
+        }
+        for path in ["input.device[].sensitivity", "input.touchpad.sensitivity"] {
+            let opt = ui
+                .state()
+                .schema
+                .option(path)
+                .unwrap_or_else(|| panic!("missing schema option {path}"));
+            assert_eq!(
+                control::kind(opt),
+                Some(control::Kind::Slider {
+                    auto: false,
+                    logarithmic: false,
+                }),
+                "{path} should not treat -1 as automatic"
+            );
+        }
+
+        // Expand the rule: with -1, "Automatic" is checked and no slider is shown.
+        ui.get_by_label("Edit Firefox: Title bar button size: -1")
+            .click();
+        ui.run();
+        assert_eq!(ui.query_all_by_role(Role::Slider).count(), 0);
+        ui.get_by_role_and_label(Role::CheckBox, "Automatic")
+            .click();
+        ui.run();
+
+        // Unchecking "Automatic" reveals a slider starting at 1 (NEVER_ZERO) and sets a custom size.
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["title_bar_button_size".into()]),
+            Some(&Value::Integer(8))
+        );
+        let sliders: Vec<_> = ui.query_all_by_role(Role::Slider).collect();
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(sliders[0].accesskit_node().min_numeric_value(), Some(1.0));
+
+        // Checking "Automatic" again restores -1 and hides the slider.
+        ui.get_by_role_and_label(Role::CheckBox, "Automatic")
+            .click();
+        ui.run();
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["title_bar_button_size".into()]),
+            Some(&Value::Integer(-1))
+        );
+        assert_eq!(ui.query_all_by_role(Role::Slider).count(), 0);
+
+        // Adding title_bar_button_corner_radius starts at -1 (Automatic), and unchecking it
+        // allows 0 (since corner radius is not in NEVER_ZERO).
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.event(egui::Event::Text("title_bar_button_corner_radius".into()));
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Title bar button roundness")
+            .click();
+        ui.run();
+        let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
+        assert_eq!(
+            value::get(&rules[0], &["title_bar_button_corner_radius".into()]),
+            Some(&Value::Integer(-1))
+        );
+        let auto_boxes: Vec<_> = ui
+            .query_all_by_role(Role::CheckBox)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("Automatic"))
+            .collect();
+        assert_eq!(auto_boxes.len(), 2);
+        auto_boxes[1].click();
+        ui.run();
+        let sliders: Vec<_> = ui.query_all_by_role(Role::Slider).collect();
+        assert_eq!(sliders.len(), 1);
+        assert_eq!(sliders[0].accesskit_node().min_numeric_value(), Some(0.0));
+
+        // Save and verify real Umbriel validation accepts the rule.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/window_rule.toml")).unwrap();
+        assert!(saved_toml.contains("title_bar_button_size = -1"));
+        assert!(saved_toml.contains("title_bar_button_corner_radius = 8"));
+    }
 }
