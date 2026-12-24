@@ -13,6 +13,10 @@ use super::App;
 pub(crate) struct State {
     filter: String,
     adding: Option<NewVariable>,
+    /// Stable per-row identity carried across renames so widget focus and drafts stay with the
+    /// renamed variable even when alphabetical sorting moves the row.
+    row_ids: BTreeMap<String, u64>,
+    next_row_id: u64,
     /// Invalid, reserved, empty, or duplicate rename drafts kept out of `loaded.owned`.
     pending_names: BTreeMap<String, String>,
     /// Invalid value drafts (containing NUL) kept out of `loaded.owned`.
@@ -22,8 +26,30 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn reset(&mut self) {
         self.adding = None;
+        self.row_ids.clear();
         self.pending_names.clear();
         self.pending_values.clear();
+    }
+
+    fn row_id(&mut self, name: &str) -> u64 {
+        if let Some(&id) = self.row_ids.get(name) {
+            id
+        } else {
+            let id = self.next_row_id;
+            self.next_row_id += 1;
+            self.row_ids.insert(name.to_owned(), id);
+            id
+        }
+    }
+
+    fn rename_row(&mut self, old_name: &str, new_name: &str) {
+        if let Some(id) = self.row_ids.remove(old_name) {
+            self.row_ids.insert(new_name.to_owned(), id);
+        }
+    }
+
+    fn remove_row(&mut self, name: &str) {
+        self.row_ids.remove(name);
     }
 }
 
@@ -135,6 +161,8 @@ impl App {
                     .is_some_and(|env| env.contains_key(&old_name));
                 if !exists {
                     self.environment.pending_names.remove(&old_name);
+                    self.environment.pending_values.remove(&old_name);
+                    self.environment.remove_row(&old_name);
                     continue;
                 }
                 if candidate == old_name {
@@ -146,8 +174,9 @@ impl App {
                     if let Some(pending_val) = self.environment.pending_values.remove(&old_name) {
                         self.environment
                             .pending_values
-                            .insert(candidate, pending_val);
+                            .insert(candidate.clone(), pending_val);
                     }
+                    self.environment.rename_row(&old_name, &candidate);
                     pass_changed = true;
                     changed = true;
                 }
@@ -244,48 +273,50 @@ impl App {
             .cloned()
             .unwrap_or_else(|| value.to_owned());
 
-        let field_key = format!("environment.{name}");
+        let row_id = self.environment.row_id(name);
         let mut renamed: Option<String> = None;
         let mut updated_value: Option<String> = None;
         let mut remove = false;
 
-        ui.add_enabled_ui(editable, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(self.text.get("env-name"));
-                let name_accessible = self.text.with("env-name-for", &[("name", name)]);
-                if let Some(typed) = self.draft_env_line(
-                    ui,
-                    &field_key,
-                    "name",
-                    &displayed_name,
-                    name_accessible,
-                    220.0,
-                ) {
-                    renamed = Some(typed);
-                }
+        ui.push_id(("env-row", self.generation, row_id), |ui| {
+            ui.add_enabled_ui(editable, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(self.text.get("env-name"));
+                    let name_accessible = self.text.with("env-name-for", &[("name", name)]);
+                    if let Some(typed) = self.draft_env_line(
+                        ui,
+                        row_id,
+                        "name",
+                        &displayed_name,
+                        name_accessible,
+                        220.0,
+                    ) {
+                        renamed = Some(typed);
+                    }
 
-                ui.label(self.text.get("env-value"));
-                let value_accessible = self.text.with("env-value-for", &[("name", name)]);
-                if let Some(typed) = self.draft_env_line(
-                    ui,
-                    &field_key,
-                    "value",
-                    &displayed_value,
-                    value_accessible,
-                    260.0,
-                ) {
-                    updated_value = Some(typed);
-                }
+                    ui.label(self.text.get("env-value"));
+                    let value_accessible = self.text.with("env-value-for", &[("name", name)]);
+                    if let Some(typed) = self.draft_env_line(
+                        ui,
+                        row_id,
+                        "value",
+                        &displayed_value,
+                        value_accessible,
+                        260.0,
+                    ) {
+                        updated_value = Some(typed);
+                    }
 
-                let del = ui.small_button(self.text.get("remove"));
-                let del_name = self.text.with("env-remove-name", &[("name", name)]);
-                ui.ctx()
-                    .accesskit_node_builder(del.id, |node| node.set_label(del_name));
-                if del.clicked() {
-                    self.clear_env_draft(ui, &field_key, "name");
-                    self.clear_env_draft(ui, &field_key, "value");
-                    remove = true;
-                }
+                    let del = ui.small_button(self.text.get("remove"));
+                    let del_name = self.text.with("env-remove-name", &[("name", name)]);
+                    ui.ctx()
+                        .accesskit_node_builder(del.id, |node| node.set_label(del_name));
+                    if del.clicked() {
+                        self.clear_env_draft(ui, row_id, "name");
+                        self.clear_env_draft(ui, row_id, "value");
+                        remove = true;
+                    }
+                });
             });
         });
 
@@ -293,6 +324,7 @@ impl App {
             environment::remove(&mut self.loaded.owned, name);
             self.environment.pending_names.remove(name);
             self.environment.pending_values.remove(name);
+            self.environment.remove_row(name);
             self.message.clear();
             return;
         }
@@ -310,7 +342,9 @@ impl App {
                                 .pending_values
                                 .insert(candidate.clone(), pending_val);
                         }
+                        self.environment.rename_row(name, &candidate);
                         self.message.clear();
+                        ui.ctx().request_repaint();
                         current_name = candidate;
                     }
                     Err(_) => {
@@ -365,18 +399,19 @@ impl App {
     fn draft_env_line(
         &self,
         ui: &mut egui::Ui,
-        key: &str,
+        row_id: u64,
         part: &str,
         current: &str,
         accessible_name: String,
         width: f32,
     ) -> Option<String> {
-        let id = egui::Id::unique(("env-draft", self.generation, key, part));
+        let id = egui::Id::unique(("env-draft", self.generation, row_id, part));
         let mut value = ui
             .data(|d| d.get_temp::<String>(id))
             .unwrap_or_else(|| current.to_owned());
         let response = ui.add(
             egui::TextEdit::singleline(&mut value)
+                .id_salt(("env-input", part))
                 .desired_width(width)
                 .font(egui::TextStyle::Monospace),
         );
@@ -394,8 +429,8 @@ impl App {
         (value != current).then_some(value)
     }
 
-    fn clear_env_draft(&self, ui: &egui::Ui, key: &str, part: &str) {
-        let id = egui::Id::unique(("env-draft", self.generation, key, part));
+    fn clear_env_draft(&self, ui: &egui::Ui, row_id: u64, part: &str) {
+        let id = egui::Id::unique(("env-draft", self.generation, row_id, part));
         ui.data_mut(|d| d.remove::<String>(id));
     }
 }
@@ -648,6 +683,154 @@ mod tests {
                 "Values passed to every app. Changes apply when you save, and take effect after you restart Umbriel."
             )
             .is_some()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list08_rename_then_tab_edits_renamed_variable_value() {
+        let (_temp, _store, mut ui) = open_environment("[environment]\nAAA = \"a\"\nBBB = \"b\"\n");
+
+        ui.get(By::new().label("Name for AAA").role(Role::TextInput))
+            .focus();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.run();
+        ui.get(By::new().label("Name for AAA").role(Role::TextInput))
+            .type_text("CCC");
+        ui.run();
+        ui.key_press(egui::Key::Tab);
+        ui.run();
+
+        // Focus must stay on the renamed variable's value field even after alphabetical re-sorting.
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.run();
+        ui.key_press(egui::Key::Backspace);
+        ui.run();
+        ui.input_mut().events.push(egui::Event::Text("new".into()));
+        ui.run();
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        assert_eq!(
+            environment::entries(&ui.state().loaded.owned),
+            vec![("BBB".into(), "b".into()), ("CCC".into(), "new".into()),]
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list08_rename_then_click_value_edits_renamed_variable_value() {
+        let (_temp, _store, mut ui) = open_environment("[environment]\nAAA = \"a\"\nBBB = \"b\"\n");
+
+        ui.get(By::new().label("Name for AAA").role(Role::TextInput))
+            .focus();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.run();
+        ui.get(By::new().label("Name for AAA").role(Role::TextInput))
+            .type_text("CCC");
+        ui.run();
+        ui.get(By::new().label("Value for AAA").role(Role::TextInput))
+            .click();
+        ui.run();
+
+        // Focus must stay on the renamed variable's value field even after alphabetical re-sorting.
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.run();
+        ui.key_press(egui::Key::Backspace);
+        ui.run();
+        ui.input_mut().events.push(egui::Event::Text("new".into()));
+        ui.run();
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        assert_eq!(
+            environment::entries(&ui.state().loaded.owned),
+            vec![("BBB".into(), "b".into()), ("CCC".into(), "new".into()),]
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list08_readding_old_name_after_rename_keeps_new_value() {
+        let (_temp, _store, mut ui) = open_environment("[environment]\nAAA = \"a\"\n");
+
+        ui.get(By::new().label("Name for AAA").role(Role::TextInput))
+            .focus();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.run();
+        ui.get(By::new().label("Name for AAA").role(Role::TextInput))
+            .type_text("CCC");
+        ui.run();
+        ui.key_press(egui::Key::Tab);
+        ui.run();
+
+        ui.get_by_label("Add variable").click();
+        ui.run();
+        type_into(&mut ui, "Name", "AAA");
+        type_into(&mut ui, "Value", "fresh");
+        ui.get_by_label("Add").click();
+        ui.run();
+
+        assert_eq!(
+            environment::entries(&ui.state().loaded.owned),
+            vec![("AAA".into(), "fresh".into()), ("CCC".into(), "a".into()),]
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list08_resolved_pending_rename_preserves_identity_and_clears_old_name() {
+        let (_temp, _store, mut ui) = open_environment("[environment]\nAAA = \"a\"\nBBB = \"b\"\n");
+
+        // Attempt a duplicate rename AAA -> BBB (refused and held in pending_names).
+        replace_field(&mut ui, "Name for AAA", "BBB");
+        assert_eq!(
+            environment::entries(&ui.state().loaded.owned),
+            vec![("AAA".into(), "a".into()), ("BBB".into(), "b".into())]
+        );
+
+        // Rename BBB -> DDD and Tab to its value; AAA's pending rename to BBB resolves too.
+        ui.get(By::new().label("Name for BBB").role(Role::TextInput))
+            .focus();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.run();
+        ui.get(By::new().label("Name for BBB").role(Role::TextInput))
+            .type_text("DDD");
+        ui.run();
+        ui.key_press(egui::Key::Tab);
+        ui.run();
+
+        // Typing into the focused value field must update DDD, not BBB.
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.run();
+        ui.key_press(egui::Key::Backspace);
+        ui.run();
+        ui.input_mut()
+            .events
+            .push(egui::Event::Text("updated".into()));
+        ui.run();
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        // Re-adding AAA must keep its newly entered value.
+        ui.get_by_label("Add variable").click();
+        ui.run();
+        type_into(&mut ui, "Name", "AAA");
+        type_into(&mut ui, "Value", "fresh");
+        ui.get_by_label("Add").click();
+        ui.run();
+
+        assert_eq!(
+            environment::entries(&ui.state().loaded.owned),
+            vec![
+                ("AAA".into(), "fresh".into()),
+                ("BBB".into(), "a".into()),
+                ("DDD".into(), "updated".into()),
+            ]
         );
     }
 }
