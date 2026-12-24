@@ -90,6 +90,32 @@ impl Store {
         self.state_dir.join("last-written.json")
     }
 
+    fn previews_file(&self) -> PathBuf {
+        self.state_dir.join("previews.json")
+    }
+
+    /// Active live previews recorded in the state folder.
+    pub fn previews(&self) -> Result<BTreeSet<Vec<String>>> {
+        let path = self.previews_file();
+        match fs::read(&path) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|e| Error::Parse(path, e.to_string()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) => Err(Error::Io(path, e)),
+        }
+    }
+
+    /// Records the active live previews, removing the file when none are active.
+    pub fn save_previews(&self, paths: &BTreeSet<Vec<String>>) -> Result<()> {
+        if paths.is_empty() {
+            remove_if_present(&self.previews_file())
+        } else {
+            let json = serde_json::to_string(paths).map_err(|e| Error::Internal(e.to_string()))?;
+            write_atomic(&self.previews_file(), &json)
+        }
+    }
+
     fn last_written(&self) -> Result<Option<Files>> {
         let path = self.manifest();
         match fs::read(&path) {
