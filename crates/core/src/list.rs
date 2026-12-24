@@ -154,6 +154,8 @@ pub fn summarize(entry: &Table, collection: &str, options: &[Opt]) -> Summary {
         let is_enum = opt.kind == "enum";
         if rel.first().map(String::as_str) == Some("match") {
             push_match_subject(&mut summary.subjects, opt, val, is_enum);
+        } else if matches!(val, Value::String(s) if s.trim().is_empty()) {
+            continue;
         } else {
             summary.details.push(SummaryDetail {
                 opt_path: opt.path.clone(),
@@ -388,5 +390,33 @@ mod tests {
         assert_eq!(clean_pattern("^Firefox$"), "Firefox");
         assert_eq!(clean_pattern("^firefox|chromium$"), "firefox|chromium");
         assert_eq!(clean_pattern("firefox.*"), "firefox.*");
+    }
+
+    #[test]
+    fn list06_summarize_omits_empty_string_details() {
+        let schema_opts = vec![
+            opt("scratchpad[].name", "string"),
+            opt("scratchpad[].spawn_when_empty", "string"),
+        ];
+        let mut entry = Table::new();
+        value::set(&mut entry, &["name".into()], "".into());
+        value::set(&mut entry, &["spawn_when_empty".into()], "".into());
+        let summary = summarize(&entry, "scratchpad", &schema_opts);
+        assert!(summary.subjects.is_empty());
+        assert!(summary.details.is_empty());
+
+        value::set(&mut entry, &["name".into()], "term".into());
+        let summary = summarize(&entry, "scratchpad", &schema_opts);
+        assert_eq!(summary.subjects, vec![SummarySubject::Text("term".into())]);
+        assert!(summary.details.is_empty());
+
+        value::set(&mut entry, &["spawn_when_empty".into()], "foot".into());
+        let summary = summarize(&entry, "scratchpad", &schema_opts);
+        assert_eq!(summary.subjects, vec![SummarySubject::Text("term".into())]);
+        assert_eq!(summary.details.len(), 1);
+        assert_eq!(
+            summary.details[0].opt_path,
+            "scratchpad[].spawn_when_empty"
+        );
     }
 }
