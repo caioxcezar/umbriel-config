@@ -36,7 +36,9 @@ could, milestone M2.
       custom permission, keeping existing values untouched.
     - A searchable "Add permission…" menu listing the privileged Wayland permissions supported by
       Umbriel 1.1.0 that are not yet on the rule, showing each permission's plain name, description
-      of what the app gains, and protocol name.
+      of what the app gains, and protocol name. `wp_security_context_manager_v1` (always blocked by
+      Umbriel) and `xwayland_shell_v1` (meant for the Xwayland server rather than sandboxed apps)
+      are omitted from this menu.
     - A "Custom…" option inside the menu (or custom text input) to add any other Wayland global
       name (such as one from a newer Umbriel).
     - Inline warnings when `allow_globals` is empty (Umbriel rejects rules with no permissions), or

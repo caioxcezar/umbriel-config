@@ -3438,4 +3438,56 @@ allow_globals = ["ext_future_protocol_v1"]
         assert!(saved_toml.contains("ext_another_global_v1"));
         assert!(!saved_toml.contains("wp_security_context_manager_v1"));
     }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list09_sandbox_window_icon_and_importer_permissions_have_descriptions() {
+        let (_temp, store, mut ui) = open_sandbox_rules("");
+
+        ui.get_by_label("Add entry").click();
+        ui.run();
+
+        // Search for xdg_toplevel_icon_manager_v1 in the permission menu and verify its description.
+        ui.get_by_label("Add permission to Empty entry").click();
+        ui.run();
+        ui.event(egui::Event::Text("xdg_toplevel_icon_manager_v1".into()));
+        ui.run();
+        ui.get_by_label("Lets the app set custom icons for its own windows.");
+        ui.get_by_role_and_label(Role::Button, "Set custom window icons")
+            .click();
+        ui.run();
+
+        ui.get_by_label("Set custom window icons");
+        ui.get_by_label("Lets the app set custom icons for its own windows.");
+        assert!(ui.query_by_label("Custom Wayland global.").is_none());
+
+        // Search for zxdg_importer_v2 in the permission menu and verify its description.
+        ui.get_by_label("Add permission to Allowed permissions: Set custom window icons")
+            .click();
+        ui.run();
+        ui.event(egui::Event::Text("zxdg_importer_v2".into()));
+        ui.run();
+        ui.get_by_label(
+            "Lets the app attach its windows, such as dialogs, to windows exported by other apps.",
+        );
+        ui.get_by_role_and_label(Role::Button, "Attach windows to other apps")
+            .click();
+        ui.run();
+
+        ui.get_by_label("Attach windows to other apps");
+        ui.get_by_label(
+            "Lets the app attach its windows, such as dialogs, to windows exported by other apps.",
+        );
+        assert!(ui.query_by_label("Custom Wayland global.").is_none());
+
+        // Save and confirm Umbriel validates both globals.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/security_context_rule.toml"))
+                .unwrap();
+        assert!(saved_toml.contains("xdg_toplevel_icon_manager_v1"));
+        assert!(saved_toml.contains("zxdg_importer_v2"));
+    }
 }

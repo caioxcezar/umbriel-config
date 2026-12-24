@@ -9,6 +9,9 @@ pub const BLOCKED_GLOBAL: &str = "wp_security_context_manager_v1";
 
 /// Privileged Wayland globals registered by Umbriel 1.1.0 that a sandboxed app rule may grant.
 ///
+/// Excludes [`BLOCKED_GLOBAL`] (always blocked by Umbriel) and `xwayland_shell_v1` (used only by
+/// the Xwayland server, though still enterable as a custom global if needed).
+///
 /// Each entry has a plain name and a one-sentence description of what an app gains from it in
 /// `crates/app/locales/*/settings.ftl` (`sandbox-permission-<global>`).
 pub const KNOWN_PERMISSIONS: &[&str] = &[
@@ -29,6 +32,8 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
     "ext_foreign_toplevel_list_v1",
     "ext_workspace_manager_v1",
     "umbriel_toplevel_icon_manager_v1",
+    "xdg_toplevel_icon_manager_v1",
+    "zxdg_importer_v2",
     // Input simulation, input methods and global shortcuts
     "zwp_virtual_keyboard_manager_v1",
     "zwlr_virtual_pointer_manager_v1",
@@ -180,7 +185,10 @@ mod tests {
             assert!(seen.insert(global), "{global} listed twice");
         }
         assert!(is_known_permission("zwlr_layer_shell_v1"));
+        assert!(is_known_permission("xdg_toplevel_icon_manager_v1"));
+        assert!(is_known_permission("zxdg_importer_v2"));
         assert!(!is_known_permission(BLOCKED_GLOBAL));
+        assert!(!is_known_permission("xwayland_shell_v1"));
     }
 
     #[test]
