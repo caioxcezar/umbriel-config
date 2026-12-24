@@ -994,6 +994,54 @@ setting-layer_rule-dim_behind = Dim behind panel
 setting-layer_rule-block_capture = Hide from screen sharing
     .description = Keep matching panels out of screenshots and screen sharing.
 
+# Settings each input device entry can have.
+setting-input-device-name = Device name
+    .description = Exact name of the keyboard, mouse or touchpad as reported by the system.
+setting-input-device-enabled = Enabled
+    .description = Use this input device.
+
+setting-input-device-layout = Keyboard layout
+    .description = Layout code, such as us or br. Separate several with commas.
+setting-input-device-variant = Keyboard layout variant
+    .description = Version of the layout, such as intl.
+setting-input-device-model = Keyboard model
+    .description = Hardware model, such as pc105. Usually left empty.
+setting-input-device-options = Keyboard options
+    .description = Extra key behaviour, such as caps:escape.
+setting-input-device-repeat_delay = Key repeat delay
+    .description = How long to hold a key before it repeats, in milliseconds.
+setting-input-device-repeat_rate = Key repeat speed
+    .description = Repeats per second while a key is held. 0 turns repeating off.
+
+setting-input-device-sensitivity = Pointer speed
+    .description = How fast the pointer moves, from -1 (slow) to 1 (fast).
+setting-input-device-accel_profile = Pointer acceleration
+    .description = Keep a steady speed, or go farther when you move faster.
+setting-input-device-natural_scroll = Reverse scrolling
+    .description = Content follows the direction of your fingers, as on a phone.
+setting-input-device-left_handed = Left-handed
+    .description = Swap the left and right buttons.
+
+setting-input-device-scroll_button = Scroll by holding a button
+    .description = Hold this mouse button and move the mouse to scroll.
+setting-input-device-scroll_button_lock = Click once to scroll
+    .description = Click the scroll button once to start and again to stop, instead of holding it.
+
+setting-input-device-scroll_method = Touchpad scrolling
+    .description = Scroll with two fingers, or along the edge.
+setting-input-device-tap = Tap to click
+    .description = Tap the touchpad instead of pressing it.
+setting-input-device-tap_and_drag = Tap and drag
+    .description = Tap, then touch and move to drag things.
+setting-input-device-drag_lock = Keep dragging after lifting
+    .description = Lets you lift your finger briefly during a drag. Sticky holds until the next tap.
+setting-input-device-tap_button_map = Taps with more fingers
+    .description = Which buttons one, two and three finger taps press, in that order.
+setting-input-device-click_method = Touchpad right click
+    .description = Press a corner area, or press with two fingers.
+setting-input-device-disable_while_typing = Ignore touchpad while typing
+    .description = Prevents accidental touches.
+
 # Pages of this app, below the sections of Umbriel.
 section-app-backups = Backups
     .description = Go back to earlier files

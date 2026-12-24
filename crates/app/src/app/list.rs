@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, RichText};
+use umbriel_config_core::input_devices::{self, DeviceKinds, InputDevice};
 use umbriel_config_core::layers::{self, OpenLayer};
 use umbriel_config_core::list::{self, SummarySubject};
 use umbriel_config_core::schema::Opt;
@@ -21,11 +22,14 @@ const MAX_SUMMARY_DETAILS: usize = 3;
 pub(crate) struct State {
     /// Expanded entry indices per collection path (e.g. `"window_rule"`, `"input.device"`).
     expanded: HashMap<String, BTreeSet<usize>>,
+    /// Last rejected duplicate device name typed for an `input.device` entry, by entry index.
+    duplicate_device_attempt: HashMap<usize, String>,
 }
 
 impl State {
     pub(crate) fn reset(&mut self) {
         self.expanded.clear();
+        self.duplicate_device_attempt.clear();
     }
 
     fn is_expanded(&self, collection: &str, index: usize) -> bool {
@@ -56,6 +60,13 @@ impl State {
             .collect();
         shifted.insert(copied_index);
         *set = shifted;
+        if collection == "input.device" {
+            self.duplicate_device_attempt = self
+                .duplicate_device_attempt
+                .drain()
+                .map(|(i, name)| (if i >= copied_index { i + 1 } else { i }, name))
+                .collect();
+        }
     }
 
     fn on_remove(&mut self, collection: &str, removed_index: usize) {
@@ -73,6 +84,9 @@ impl State {
                 })
                 .collect();
         }
+        if collection == "input.device" {
+            self.duplicate_device_attempt.clear();
+        }
     }
 
     fn on_swap(&mut self, collection: &str, a: usize, b: usize) {
@@ -87,6 +101,16 @@ impl State {
                     set.remove(&b);
                     set.insert(a);
                 }
+            }
+        }
+        if collection == "input.device" {
+            let err_a = self.duplicate_device_attempt.remove(&a);
+            let err_b = self.duplicate_device_attempt.remove(&b);
+            if let Some(name) = err_a {
+                self.duplicate_device_attempt.insert(b, name);
+            }
+            if let Some(name) = err_b {
+                self.duplicate_device_attempt.insert(a, name);
             }
         }
     }
@@ -109,9 +133,16 @@ impl App {
 
         let is_window_rule = opt.path == "window_rule";
         let is_layer_rule = opt.path == "layer_rule";
+        let is_input_device = opt.path == "input.device";
         let is_ordered_rule = is_window_rule || is_layer_rule;
         let mut request_refresh_windows = false;
         let mut request_refresh_layers = false;
+        let mut request_refresh_devices = false;
+        let external_devices = if is_input_device {
+            input_devices::external_names(&self.loaded.effective, &self.saved)
+        } else {
+            BTreeSet::new()
+        };
 
         let (title, description) = self.text.setting(&opt.path);
         ui.label(RichText::new(title).strong().size(15.0));
@@ -130,9 +161,44 @@ impl App {
                 .add_enabled(editable, egui::Button::new(self.text.get("list-add")))
                 .clicked()
             {
-                let index = list::add(&mut entries, Table::new());
+                let initial = if is_input_device {
+                    input_devices::blank_entry()
+                } else {
+                    Table::new()
+                };
+                let index = list::add(&mut entries, initial);
                 self.lists.on_add(&opt.path, index);
                 changed = true;
+            }
+            if is_input_device {
+                let label = self.text.get("input-device-add-connected");
+                let available = input_devices::available_devices(
+                    &self.input_devices,
+                    &entries,
+                    &external_devices,
+                    None,
+                );
+                let picked = ui
+                    .add_enabled_ui(editable, |ui| {
+                        pick_connected_device(
+                            ui,
+                            &self.text,
+                            ("input device add connected", &opt.path),
+                            &label,
+                            &label,
+                            &available,
+                            !self.input_devices.is_empty(),
+                            self.refreshing_input_devices,
+                            &mut request_refresh_devices,
+                        )
+                    })
+                    .inner;
+                if let Some(device_name) = picked {
+                    let index =
+                        list::add(&mut entries, input_devices::entry_for_device(&device_name));
+                    self.lists.on_add(&opt.path, index);
+                    changed = true;
+                }
             }
             if is_window_rule {
                 let label = self.text.get("window-rule-add-open");
@@ -187,6 +253,12 @@ impl App {
         } else {
             let mut action = None;
             let total = entries.len();
+            let entries_snapshot = if is_input_device {
+                entries.clone()
+            } else {
+                Vec::new()
+            };
+            let mut device_attempt_updates: Vec<(usize, Option<String>)> = Vec::new();
             for (i, entry) in entries.iter_mut().enumerate() {
                 let summary = format_summary(&self.text, entry, &opt.path, &options);
                 let expanded = self.lists.is_expanded(&opt.path, i);
@@ -279,11 +351,15 @@ impl App {
                                 i,
                                 &summary,
                                 entry,
+                                &entries_snapshot,
+                                &external_devices,
                                 &options,
                                 known,
                                 editable,
                                 &mut request_refresh_windows,
                                 &mut request_refresh_layers,
+                                &mut request_refresh_devices,
+                                &mut device_attempt_updates,
                             ) {
                                 changed = true;
                             }
@@ -293,10 +369,26 @@ impl App {
                 ui.separator();
             }
 
+            for (idx, attempt) in device_attempt_updates {
+                match attempt {
+                    Some(name) => {
+                        self.lists.duplicate_device_attempt.insert(idx, name);
+                    }
+                    None => {
+                        self.lists.duplicate_device_attempt.remove(&idx);
+                    }
+                }
+            }
+
             if let Some(action) = action {
                 match action {
                     ListAction::Copy(i) => {
-                        if let Some(copied) = list::copy(&mut entries, i) {
+                        let copied = if is_input_device {
+                            input_devices::copy_entry(&mut entries, i)
+                        } else {
+                            list::copy(&mut entries, i)
+                        };
+                        if let Some(copied) = copied {
                             self.lists.on_copy(&opt.path, copied);
                             changed = true;
                         }
@@ -333,6 +425,9 @@ impl App {
         if request_refresh_layers {
             self.refresh_layers(ui.ctx());
         }
+        if request_refresh_devices {
+            self.refresh_input_devices(ui.ctx());
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -343,11 +438,15 @@ impl App {
         index: usize,
         summary: &str,
         entry: &mut Table,
+        entries_snapshot: &[Table],
+        external_devices: &BTreeSet<String>,
         options: &[Opt],
         known: &Known,
         editable: bool,
         request_refresh_windows: &mut bool,
         request_refresh_layers: &mut bool,
+        request_refresh_devices: &mut bool,
+        device_attempt_updates: &mut Vec<(usize, Option<String>)>,
     ) -> bool {
         let mut changed = false;
         let present = list::present_options(entry, collection, options);
@@ -441,6 +540,81 @@ impl App {
                                     to_update = Some((rel.clone(), updated));
                                 }
                             });
+                        } else if child.path == "input.device[].name" {
+                            ui.vertical(|ui| {
+                                if let Some(new) = field.show(ui, &current) {
+                                    let is_dup = new.as_str().is_some_and(|name| {
+                                        input_devices::is_name_used(
+                                            entries_snapshot,
+                                            external_devices,
+                                            name,
+                                            Some(index),
+                                        )
+                                    });
+                                    if is_dup {
+                                        if let Some(name) = new.as_str() {
+                                            device_attempt_updates
+                                                .push((index, Some(name.to_owned())));
+                                        }
+                                    } else {
+                                        to_update = Some((rel.clone(), new));
+                                        device_attempt_updates.push((index, None));
+                                    }
+                                }
+                                let available = input_devices::available_devices(
+                                    &self.input_devices,
+                                    entries_snapshot,
+                                    external_devices,
+                                    Some(index),
+                                );
+                                let pick_label = self.text.get("input-device-pick-connected");
+                                let pick_name = self.text.with(
+                                    "input-device-pick-connected-name",
+                                    &[("summary", summary)],
+                                );
+                                if let Some(device_name) = pick_connected_device(
+                                    ui,
+                                    &self.text,
+                                    ("input device pick connected", collection, index),
+                                    &pick_label,
+                                    &pick_name,
+                                    &available,
+                                    !self.input_devices.is_empty(),
+                                    self.refreshing_input_devices,
+                                    request_refresh_devices,
+                                ) && !input_devices::is_name_used(
+                                    entries_snapshot,
+                                    external_devices,
+                                    &device_name,
+                                    Some(index),
+                                ) {
+                                    to_update = Some((rel.clone(), Value::String(device_name)));
+                                    device_attempt_updates.push((index, None));
+                                }
+                                if let Some(attempted) =
+                                    self.lists.duplicate_device_attempt.get(&index)
+                                {
+                                    ui.colored_label(
+                                        ui.visuals().warn_fg_color,
+                                        self.text.with(
+                                            "input-device-duplicate-attempted",
+                                            &[("device", attempted)],
+                                        ),
+                                    );
+                                } else if input_devices::entry_name(entry).is_some_and(|name| {
+                                    input_devices::is_name_used(
+                                        entries_snapshot,
+                                        external_devices,
+                                        name,
+                                        Some(index),
+                                    )
+                                }) {
+                                    ui.colored_label(
+                                        ui.visuals().warn_fg_color,
+                                        self.text.get("input-device-duplicate"),
+                                    );
+                                }
+                            });
                         } else if let Some(new) = field.show(ui, &current) {
                             to_update = Some((rel.clone(), new));
                         }
@@ -463,11 +637,19 @@ impl App {
             }
             if let Some(rel) = to_remove {
                 value::unset(entry, &rel);
+                if collection == "input.device" && rel.as_slice() == ["name"] {
+                    device_attempt_updates.push((index, None));
+                }
                 changed = true;
             }
         }
 
-        let available: Vec<&Opt> = list::available_options(entry, collection, options)
+        let available_all = if collection == "input.device" {
+            input_devices::available_options(entry, options, &self.input_devices)
+        } else {
+            list::available_options(entry, collection, options)
+        };
+        let available: Vec<&Opt> = available_all
             .into_iter()
             .filter(|opt| control::kind(opt).is_some())
             .collect();
@@ -624,6 +806,91 @@ fn pick_open_panel(
     ui.ctx()
         .accesskit_node_builder(menu.response.id, |node| node.set_label(accessible_name));
     menu.inner.flatten()
+}
+
+/// Menu of connected input devices read from `/sys/class/input`, with a refresh button.
+#[allow(clippy::too_many_arguments)]
+fn pick_connected_device(
+    ui: &mut egui::Ui,
+    text: &Text,
+    id_salt: impl egui::AsIdSalt,
+    button_text: &str,
+    accessible_name: &str,
+    available: &[&InputDevice],
+    any_connected: bool,
+    refreshing: bool,
+    request_refresh: &mut bool,
+) -> Option<String> {
+    let menu = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(button_text)
+        .width(220.0)
+        .height(320.0)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_width(340.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            if ui
+                .add_enabled(
+                    !refreshing,
+                    egui::Button::new(text.get("window-rule-open-refresh")).small(),
+                )
+                .clicked()
+            {
+                *request_refresh = true;
+            }
+            ui.separator();
+            let mut picked = None;
+            if !any_connected {
+                ui.weak(text.get("input-device-connected-empty"));
+            } else if available.is_empty() {
+                ui.weak(text.get("input-device-connected-all-added"));
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for device in available {
+                            let kind = format_device_kinds(text, device.kinds);
+                            let label = if kind.is_empty() {
+                                device.name.clone()
+                            } else {
+                                text.with(
+                                    "input-device-connected-item",
+                                    &[("device", &device.name), ("kind", &kind)],
+                                )
+                            };
+                            let width = ui.available_width();
+                            let button = egui::Button::selectable(false, label)
+                                .min_size(egui::vec2(width, 0.0));
+                            if ui.add(button).clicked() {
+                                picked = Some(device.name.clone());
+                            }
+                        }
+                    });
+            }
+            if picked.is_some() {
+                ui.close();
+            }
+            picked
+        });
+    ui.ctx()
+        .accesskit_node_builder(menu.response.id, |node| node.set_label(accessible_name));
+    menu.inner.flatten()
+}
+
+fn format_device_kinds(text: &Text, kinds: DeviceKinds) -> String {
+    let mut parts = Vec::new();
+    if kinds.keyboard {
+        parts.push(text.get("input-device-kind-keyboard"));
+    }
+    if kinds.mouse {
+        parts.push(text.get("input-device-kind-mouse"));
+    }
+    if kinds.touchpad {
+        parts.push(text.get("input-device-kind-touchpad"));
+    }
+    text.list(&parts)
 }
 
 /// Searchable menu of schema settings not yet present on this entry.
@@ -878,7 +1145,7 @@ mod tests {
         value::set(&mut dev, &["natural_scroll".into()], true.into());
         assert_eq!(
             format_summary(&text, &dev, "input.device", &dev_opts),
-            "Apple Magic Trackpad: Natural scroll"
+            "Apple Magic Trackpad: Reverse scrolling"
         );
 
         // Workspace: named subject + enum detail.
@@ -1047,7 +1314,7 @@ name = "Web"
 layout.mode = "scrolling"
 "#;
         let (_temp, _store, mut ui) = open_section("input", config);
-        ui.get_by_label("Trackpad: Natural scroll");
+        ui.get_by_label("Trackpad: Reverse scrolling");
 
         ui.state_mut().section = "workspace".into();
         ui.run();
@@ -1597,5 +1864,282 @@ dim_behind = 0.25
         assert!(saved_toml.contains("^waybar$"));
         assert!(saved_toml.contains("^rofi$"));
         assert!(saved_toml.contains("block_capture ="));
+    }
+
+    fn open_input_devices(config: &str) -> (tempfile::TempDir, Store, Window) {
+        let (temp, store, mut ui) = open_section("input", config);
+        // `input.device` sits near the bottom of the Input section; filter to keep it in view.
+        ui.state_mut().search = "Settings per device".into();
+        ui.run();
+        (temp, store, ui)
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list04_connected_devices_can_be_chosen_by_name() {
+        let (_temp, store, mut ui) = open_input_devices("");
+
+        // When no connected devices are found, the picker shows an empty state.
+        ui.state_mut().input_devices.clear();
+        ui.run();
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+        ui.get_by_label("No connected input devices found.");
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+
+        // Populate connected devices.
+        ui.state_mut().input_devices = vec![
+            InputDevice {
+                name: "AT Translated Set 2 keyboard".into(),
+                kinds: DeviceKinds {
+                    keyboard: true,
+                    ..Default::default()
+                },
+            },
+            InputDevice {
+                name: "PNP0C50:0b 093A:0255 Touchpad".into(),
+                kinds: DeviceKinds {
+                    touchpad: true,
+                    ..Default::default()
+                },
+            },
+        ];
+        ui.run();
+
+        // Add a connected device by name.
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "AT Translated Set 2 keyboard — Keyboard")
+            .click();
+        ui.run();
+
+        let devices = list::entries(&ui.state().loaded.owned, &["input".into(), "device".into()]);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            value::get(&devices[0], &["name".into()]).and_then(Value::as_str),
+            Some("AT Translated Set 2 keyboard")
+        );
+
+        // Switch the entry's device via "Choose connected device…".
+        ui.get_by_label("Choose a connected device for AT Translated Set 2 keyboard")
+            .click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "PNP0C50:0b 093A:0255 Touchpad — Touchpad")
+            .click();
+        ui.run();
+
+        let devices = list::entries(&ui.state().loaded.owned, &["input".into(), "device".into()]);
+        assert_eq!(
+            value::get(&devices[0], &["name".into()]).and_then(Value::as_str),
+            Some("PNP0C50:0b 093A:0255 Touchpad")
+        );
+
+        // Save and verify real Umbriel validation accepts the config.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml = fs::read_to_string(store.config_dir.join("sections/input.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "PNP0C50:0b 093A:0255 Touchpad""#));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list04_only_settings_fitting_device_kind_are_offered() {
+        let (_temp, _store, mut ui) = open_input_devices("");
+        ui.state_mut().input_devices = vec![
+            InputDevice {
+                name: "My Keyboard".into(),
+                kinds: DeviceKinds {
+                    keyboard: true,
+                    ..Default::default()
+                },
+            },
+            InputDevice {
+                name: "My Mouse".into(),
+                kinds: DeviceKinds {
+                    mouse: true,
+                    ..Default::default()
+                },
+            },
+            InputDevice {
+                name: "My Touchpad".into(),
+                kinds: DeviceKinds {
+                    touchpad: true,
+                    ..Default::default()
+                },
+            },
+        ];
+        ui.run();
+
+        // 1. Keyboard: keyboard settings are offered; mouse/touchpad settings are not.
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "My Keyboard — Keyboard")
+            .click();
+        ui.run();
+
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Keyboard layout");
+        ui.get_by_role_and_label(Role::Button, "Key repeat delay");
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Tap to click")
+                .is_none()
+        );
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Scroll by holding a button")
+                .is_none()
+        );
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Reverse scrolling")
+                .is_none()
+        );
+        // Close popup and collapse keyboard entry.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_label("Hide My Keyboard").click();
+        ui.run();
+
+        // 2. Mouse: mouse + pointer settings are offered; keyboard & touchpad-only are not.
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "My Mouse — Mouse")
+            .click();
+        ui.run();
+
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Scroll by holding a button");
+        ui.get_by_role_and_label(Role::Button, "Reverse scrolling");
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Keyboard layout")
+                .is_none()
+        );
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Tap to click")
+                .is_none()
+        );
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_label("Hide My Mouse").click();
+        ui.run();
+
+        // 3. Touchpad: touchpad + pointer settings are offered; keyboard & mouse-only are not.
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "My Touchpad — Touchpad")
+            .click();
+        ui.run();
+
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Tap to click");
+        ui.get_by_role_and_label(Role::Button, "Reverse scrolling");
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Keyboard layout")
+                .is_none()
+        );
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "Scroll by holding a button")
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list04_device_cannot_be_added_twice() {
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("external-devices.toml");
+        fs::write(&ext_file, "[[input.device]]\nname = \"External Mouse\"\n").unwrap();
+        let config = format!("[include.optional]\nfiles = [\"{}\"]\n", ext_file.display());
+        let (_temp, store, mut ui) = open_input_devices(&config);
+        ui.state_mut().input_devices = vec![
+            InputDevice {
+                name: "My Keyboard".into(),
+                kinds: DeviceKinds {
+                    keyboard: true,
+                    ..Default::default()
+                },
+            },
+            InputDevice {
+                name: "External Mouse".into(),
+                kinds: DeviceKinds {
+                    mouse: true,
+                    ..Default::default()
+                },
+            },
+        ];
+        ui.run();
+
+        // External Mouse is already defined in the external include, so only My Keyboard is offered.
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+        assert!(
+            ui.query_by_role_and_label(Role::Button, "External Mouse — Mouse")
+                .is_none()
+        );
+        ui.get_by_role_and_label(Role::Button, "My Keyboard — Keyboard")
+            .click();
+        ui.run();
+
+        // Now all connected devices are already added.
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+        ui.get_by_label("All connected devices are already added.");
+        ui.get_by_label("Add connected device…").click();
+        ui.run();
+
+        // Copying My Keyboard clears its `name` so it never creates a duplicate.
+        ui.get_by_label("Hide My Keyboard").click();
+        ui.run();
+        ui.get_by_label("Copy My Keyboard").click();
+        ui.run();
+        let devices = list::entries(&ui.state().loaded.owned, &["input".into(), "device".into()]);
+        assert_eq!(devices.len(), 2);
+        assert_eq!(
+            value::get(&devices[1], &["name".into()]).and_then(Value::as_str),
+            Some("")
+        );
+
+        // Typing a duplicate name into the copied entry is refused with an inline warning.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Device name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("My Keyboard".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("“My Keyboard” is already in the list.");
+        let devices = list::entries(&ui.state().loaded.owned, &["input".into(), "device".into()]);
+        assert_eq!(
+            value::get(&devices[1], &["name".into()]).and_then(Value::as_str),
+            Some("")
+        );
+
+        // Typing a unique name clears the warning and saves cleanly through Umbriel.
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Device name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("Second Keyboard".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        assert!(
+            ui.query_by_label("“My Keyboard” is already in the list.")
+                .is_none()
+        );
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml = fs::read_to_string(store.config_dir.join("sections/input.toml")).unwrap();
+        assert!(saved_toml.contains(r#"name = "My Keyboard""#));
+        assert!(saved_toml.contains(r#"name = "Second Keyboard""#));
     }
 }

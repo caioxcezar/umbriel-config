@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use eframe::egui;
+use umbriel_config_core::input_devices::{self, InputDevice};
 use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::merge::External;
 use umbriel_config_core::store::{Plan, Saved, Store};
@@ -39,6 +40,7 @@ pub enum Job {
     },
     RefreshWindows,
     RefreshLayers,
+    RefreshInputDevices,
 }
 
 pub enum Event {
@@ -71,6 +73,7 @@ pub enum Event {
     },
     WindowsRefreshed(Result<Vec<OpenWindow>>),
     LayersRefreshed(Result<Vec<OpenLayer>>),
+    InputDevicesRefreshed(Vec<InputDevice>),
 }
 
 /// A single background thread so previews, saves, and cleanups never race or reorder.
@@ -227,6 +230,7 @@ impl State {
             }
             Job::RefreshWindows => Event::WindowsRefreshed(self.umbriel.windows()),
             Job::RefreshLayers => Event::LayersRefreshed(self.umbriel.layers()),
+            Job::RefreshInputDevices => Event::InputDevicesRefreshed(input_devices::connected()),
         }
     }
 
