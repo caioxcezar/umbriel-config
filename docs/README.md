@@ -21,6 +21,7 @@ knows the folder's state and structure.
 | UI-011 | [Environment variables](specs/UI-011-environment-variables.md) |
 | UI-012 | [Rules for sandboxed apps](specs/UI-012-sandboxed-apps.md) |
 | UI-013 | [Effects and effect groups](specs/UI-013-effects.md) |
+| UI-014 | [Custom curves and springs](specs/UI-014-curves.md) |
 | UI-015 | [Backups and restoring](specs/UI-015-backups.md) |
 | UI-016 | [App settings](specs/UI-016-app-settings.md) |
 | UI-017 | [About](specs/UI-017-about.md) |
@@ -30,7 +31,6 @@ Reserved for specs that are not written yet. The issue that builds one writes it
 
 | ID | Spec |
 | --- | --- |
-| UI-014 | Custom curves and springs |
 | REL-001 | Packaging |
 
 - [Open questions](open-questions.md): every `UNSPECIFIED` item
