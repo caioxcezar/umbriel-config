@@ -25,6 +25,9 @@ fn main() -> ExitCode {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_app_id("umbriel-config")
             .with_inner_size([960.0, 680.0]),
+        // Handle Ctrl+C/X/V in App::raw_input_hook so the shortcut recorder still sees Ctrl+V
+        // even when the clipboard is empty.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     let result = eframe::run_native(

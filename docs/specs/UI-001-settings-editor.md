@@ -33,10 +33,11 @@ must, first milestone.
 | Curve, effect, monitor, acceleration, resolution, color profile | Menu of what exists, and "Custom…" for typing |
 | List of texts or numbers | One row each, with "Add" and "Remove" |
 | Action of a screen corner | Action picker (UI-004) |
+| Keyboard shortcuts | Shortcuts editor (UI-003) |
 | Monitor position | Draggable rectangles (UI-002) |
 | Other text | Text field |
 
-- Keybinds, rules, devices, named workspaces, scratchpads, app shortcuts, effects, custom curves and
+- Rules, devices, named workspaces, scratchpads, app shortcuts, effects, custom curves and
   environment variables show "Needs its own editor, not built yet".
 
 ## 4. Behavior

@@ -20,6 +20,7 @@ use crate::text::Text;
 use crate::trial::{Answer, Trial};
 
 mod backups;
+mod keybinds;
 
 /// How long saved monitor changes wait to be kept.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -56,6 +57,7 @@ pub struct App {
     /// Saved monitor changes the user has not decided to keep yet.
     trial: Option<Trial>,
     patience: Duration,
+    keybinds: keybinds::State,
 }
 
 impl App {
@@ -97,6 +99,7 @@ impl App {
             unfinished: Cell::new(false),
             trial: None,
             patience: PATIENCE,
+            keybinds: keybinds::State::default(),
             umbriel,
             store,
             schema,
@@ -328,6 +331,7 @@ impl App {
 
     fn discard(&mut self, ctx: &egui::Context) {
         control::action::forget_pending(ctx);
+        self.keybinds.reset();
         self.loaded.owned = self.saved.clone();
         self.message.clear();
         self.end_previews();
@@ -494,7 +498,7 @@ impl App {
         }
     }
 
-    fn options(&mut self, ui: &mut egui::Ui) {
+    fn options(&mut self, ui: &mut egui::Ui) -> bool {
         let needle = self.search.trim().to_lowercase();
         let words: Vec<_> = needle.split_whitespace().collect();
         let shown: Vec<Opt> = self
@@ -515,16 +519,22 @@ impl App {
         }
         let known = Known::read(
             &self.loaded.effective,
+            &self.loaded.owned,
             self.monitors.clone(),
             self.actions.clone(),
         );
+        let mut keybinds_shown = false;
         for opt in shown {
             if opt.path == "output" {
                 self.arrange(ui, &known);
+            } else if opt.path == "keybinds" {
+                keybinds_shown = true;
+                self.keybinds(ui, &opt, &known);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }
         }
+        keybinds_shown
     }
 
     fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
@@ -758,6 +768,13 @@ fn initial(field: &Field) -> Value {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.keybinds.is_recording() {
+            return;
+        }
+        forward_clipboard_shortcuts(ctx, raw_input);
+    }
+
     /// Unlike `ui`, this also runs while the window is hidden. The question then waits until the
     /// window is shown again.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -824,6 +841,7 @@ impl eframe::App for App {
             });
         let finish = self.closing || chosen.is_some();
         self.finish = finish;
+        let mut keybinds_shown = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -831,7 +849,7 @@ impl eframe::App for App {
                     if self.section == sidebar::BACKUPS && self.search.trim().is_empty() {
                         self.backups(ui);
                     } else {
-                        self.options(ui);
+                        keybinds_shown = self.options(ui);
                     }
                 });
         });
@@ -843,6 +861,9 @@ impl eframe::App for App {
             self.section = section;
             self.search.clear();
         }
+        if !keybinds_shown || finish {
+            self.keybinds.reset();
+        }
         self.confirm(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
         self.ask_to_keep(&ui.ctx().clone());
@@ -852,6 +873,39 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.finish_trial(Answer::Undo);
         self.end_previews();
+    }
+}
+
+/// Restores platform clipboard shortcuts when `NativeOptions::clipboard_shortcuts` is off so text
+/// fields keep Cut/Copy/Paste while the shortcut recorder receives raw `Ctrl+C/X/V` keys.
+fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    let mut requested_paste = false;
+    raw_input.events.retain_mut(|event| {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = *event
+        else {
+            return true;
+        };
+        if key == egui::Key::Cut || (modifiers.command_only() && key == egui::Key::X) {
+            *event = egui::Event::Cut;
+            true
+        } else if key == egui::Key::Copy || (modifiers.command_only() && key == egui::Key::C) {
+            *event = egui::Event::Copy;
+            true
+        } else if key == egui::Key::Paste || (modifiers.command_only() && key == egui::Key::V) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            requested_paste = true;
+            false
+        } else {
+            true
+        }
+    });
+    if requested_paste {
+        ctx.request_repaint();
     }
 }
 
