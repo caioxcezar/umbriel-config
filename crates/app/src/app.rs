@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::global_shortcuts::ReportedApp;
 use umbriel_config_core::input_devices::{self, InputDevice};
 use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::layout;
@@ -25,8 +26,10 @@ use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
 mod backups;
+mod global_shortcuts;
 mod keybinds;
 mod list;
+mod recorder;
 
 /// How long saved monitor changes wait to be kept.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -55,6 +58,10 @@ pub struct App {
     /// Connected input devices read from `/sys/class/input`, for per-device settings.
     input_devices: Vec<InputDevice>,
     refreshing_input_devices: bool,
+    /// Global application shortcuts reported by Umbriel, for app shortcuts.
+    reported_global_shortcuts: Vec<ReportedApp>,
+    refreshing_global_shortcuts: bool,
+    global_shortcuts_unavailable: bool,
     /// What shortcuts and screen corners can do.
     actions: Rc<Vec<Action>>,
     /// The one whose settings are shown, counted over connected and then absent ones.
@@ -85,6 +92,7 @@ pub struct App {
     trial: Option<Trial>,
     patience: Duration,
     keybinds: keybinds::State,
+    global_shortcuts: global_shortcuts::State,
     lists: list::State,
 }
 
@@ -117,6 +125,11 @@ impl App {
         let open_windows = umbriel.windows().unwrap_or_default();
         let open_layers = umbriel.layers().unwrap_or_default();
         let input_devices = input_devices::connected();
+        let (reported_global_shortcuts, global_shortcuts_unavailable) =
+            match umbriel.global_shortcuts() {
+                Ok(apps) => (apps, false),
+                Err(_) => (Vec::new(), true),
+            };
         let watcher = Watcher::start(
             store.clone(),
             umbriel.clone(),
@@ -139,6 +152,9 @@ impl App {
             refreshing_layers: false,
             input_devices,
             refreshing_input_devices: false,
+            reported_global_shortcuts,
+            refreshing_global_shortcuts: false,
+            global_shortcuts_unavailable,
             // Without the list, actions can still be written as text.
             actions: Rc::new(umbriel.actions().unwrap_or_default()),
             monitor: 0,
@@ -157,6 +173,7 @@ impl App {
             trial: None,
             patience: PATIENCE,
             keybinds: keybinds::State::default(),
+            global_shortcuts: global_shortcuts::State::default(),
             lists: list::State::default(),
             umbriel,
             worker,
@@ -196,6 +213,15 @@ impl App {
         self.refreshing_input_devices = true;
         self.worker
             .send(Some(ctx.clone()), Job::RefreshInputDevices);
+    }
+
+    pub(super) fn refresh_global_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.refreshing_global_shortcuts {
+            return;
+        }
+        self.refreshing_global_shortcuts = true;
+        self.worker
+            .send(Some(ctx.clone()), Job::RefreshGlobalShortcuts);
     }
 
     fn dirty(&self) -> bool {
@@ -256,6 +282,7 @@ impl App {
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
+        self.global_shortcuts.reset();
         self.lists.reset();
         Ok(())
     }
@@ -504,6 +531,19 @@ impl App {
                 self.refreshing_input_devices = false;
                 self.input_devices = devices;
             }
+            Event::GlobalShortcutsRefreshed(result) => {
+                self.refreshing_global_shortcuts = false;
+                match result {
+                    Ok(apps) => {
+                        self.reported_global_shortcuts = apps;
+                        self.global_shortcuts_unavailable = false;
+                    }
+                    Err(_) => {
+                        self.reported_global_shortcuts.clear();
+                        self.global_shortcuts_unavailable = true;
+                    }
+                }
+            }
         }
     }
 
@@ -585,6 +625,7 @@ impl App {
         }
         control::action::forget_pending(ctx);
         self.keybinds.reset();
+        self.global_shortcuts.reset();
         self.lists.reset();
         self.loaded.owned = self.saved.clone();
         self.generation += 1;
@@ -763,7 +804,7 @@ impl App {
         }
     }
 
-    fn options(&mut self, ui: &mut egui::Ui) -> bool {
+    fn options(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
         let needle = self.search.trim().to_lowercase();
         let words: Vec<_> = needle.split_whitespace().collect();
         let shown: Vec<Opt> = self
@@ -789,19 +830,23 @@ impl App {
             self.actions.clone(),
         );
         let mut keybinds_shown = false;
+        let mut global_shortcuts_shown = false;
         for opt in shown {
             if opt.path == "output" {
                 self.arrange(ui, &known);
             } else if opt.path == "keybinds" {
                 keybinds_shown = true;
                 self.keybinds(ui, &opt, &known);
+            } else if opt.path == "global_shortcuts" {
+                global_shortcuts_shown = true;
+                self.global_shortcuts(ui, &opt, &known);
             } else if opt.kind == "array_of_tables" {
                 self.list_editor(ui, &opt, &known);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }
         }
-        keybinds_shown
+        (keybinds_shown, global_shortcuts_shown)
     }
 
     fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
@@ -1063,7 +1108,7 @@ fn initial(field: &Field) -> Value {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.keybinds.is_recording() {
+        if self.keybinds.is_recording() || self.global_shortcuts.is_recording() {
             return;
         }
         forward_clipboard_shortcuts(ctx, raw_input);
@@ -1145,6 +1190,7 @@ impl eframe::App for App {
         let finish = self.closing || chosen.is_some();
         self.finish = finish;
         let mut keybinds_shown = false;
+        let mut global_shortcuts_shown = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -1152,7 +1198,7 @@ impl eframe::App for App {
                     if self.section == sidebar::BACKUPS && self.search.trim().is_empty() {
                         self.backups(ui);
                     } else {
-                        keybinds_shown = self.options(ui);
+                        (keybinds_shown, global_shortcuts_shown) = self.options(ui);
                     }
                 });
         });
@@ -1167,12 +1213,17 @@ impl eframe::App for App {
                 self.refresh_layers(ui.ctx());
             } else if section == "input" {
                 self.refresh_input_devices(ui.ctx());
+            } else if section == "global_shortcuts" {
+                self.refresh_global_shortcuts(ui.ctx());
             }
             self.section = section;
             self.search.clear();
         }
         if !keybinds_shown || finish {
             self.keybinds.reset();
+        }
+        if !global_shortcuts_shown || finish {
+            self.global_shortcuts.reset();
         }
         self.confirm(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
