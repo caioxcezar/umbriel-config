@@ -6,7 +6,6 @@ use eframe::egui::{self, RichText};
 use umbriel_config_core::Value;
 use umbriel_config_core::keybinds::{self, Bind, Defaults, Modifier};
 use umbriel_config_core::schema::Opt;
-use umbriel_config_core::store::Status;
 
 use crate::control::{Field, Known};
 
@@ -58,7 +57,7 @@ impl App {
         if self.finish {
             self.keybinds.reset();
         }
-        let editable = self.status == Status::Managed;
+        let editable = self.editable();
         let defaults = Defaults::from_schema(&self.schema);
         let external_chords = self.external_chords();
         let mod_key = keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);

@@ -25,7 +25,10 @@ impl App {
                     let folder = backup.path.to_string_lossy();
                     ui.label(RichText::new(folder).monospace().size(10.0).weak());
                 });
-                let button = ui.button(self.text.get("backup-restore"));
+                let button = ui.add_enabled(
+                    !self.saving && !self.planning,
+                    egui::Button::new(self.text.get("backup-restore")),
+                );
                 let name = self.text.with("backup-restore-name", &[("date", &date)]);
                 ui.ctx()
                     .accesskit_node_builder(button.id, |node| node.set_label(name));
@@ -53,9 +56,10 @@ impl App {
         )
     }
 
-    /// Waits while the user is asked about closing or about saved monitor changes.
+    /// Waits while the user is asked about closing, about saved monitor changes, or while a save
+    /// or setup plan is in flight.
     pub(super) fn ask_to_restore(&mut self, ctx: &egui::Context) {
-        if self.closing || self.trial.is_some() {
+        if self.closing || self.trial.is_some() || self.saving || self.planning {
             return;
         }
         let Some(backup) = self.restoring.take() else {
@@ -91,6 +95,9 @@ impl App {
     }
 
     fn restore(&mut self, ctx: &egui::Context, backup: &Backup) {
+        if self.saving || self.planning {
+            return;
+        }
         self.end_previews(Some(ctx));
         // It describes the files from before.
         self.plan = None;
@@ -98,6 +105,7 @@ impl App {
         self.saving = false;
         self.generation += 1;
         self.last_edit.clear();
+        self.confirmed.clear();
         self.message = match self.store.restore(&backup.path) {
             Ok(replaced) => match (self.reload(), replaced) {
                 (Ok(()), Some(replaced)) => self.text.with(

@@ -17,7 +17,7 @@ pub enum Job {
         path: Vec<String>,
         setting: String,
         shown: Value,
-        before: Option<Value>,
+        applied: Option<Value>,
     },
     WithdrawPreview {
         path: Vec<String>,
@@ -43,7 +43,7 @@ pub enum Event {
         seq: u64,
         path: Vec<String>,
         setting: String,
-        before: Option<Value>,
+        applied: Option<Value>,
         result: Result<()>,
         persist_error: Option<Error>,
         previewed: BTreeSet<Vec<String>>,
@@ -155,7 +155,7 @@ impl State {
                 path,
                 setting,
                 shown,
-                before,
+                applied,
             } => {
                 let result = self.umbriel.preview(&path, &shown);
                 let persist_error = if result.is_ok() {
@@ -168,7 +168,7 @@ impl State {
                     seq,
                     path,
                     setting,
-                    before,
+                    applied,
                     result,
                     persist_error,
                     previewed: self.previewed.clone(),

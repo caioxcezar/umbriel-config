@@ -49,6 +49,9 @@ pub struct App {
     generation: u64,
     next_edit: u64,
     last_edit: HashMap<Vec<String>, u64>,
+    /// Last accepted (or pre-edit) value per path while preview edits are in flight, paired with
+    /// the sequence number that established it.
+    confirmed: HashMap<Vec<String>, (u64, Option<Value>)>,
     saving: bool,
     planning: bool,
     section: String,
@@ -110,6 +113,7 @@ impl App {
             generation: 0,
             next_edit: 0,
             last_edit: HashMap::new(),
+            confirmed: HashMap::new(),
             saving: false,
             planning: false,
             plan: None,
@@ -130,6 +134,10 @@ impl App {
         Ok(app)
     }
 
+    fn editable(&self) -> bool {
+        self.status == Status::Managed && !self.saving
+    }
+
     fn dirty(&self) -> bool {
         self.loaded.owned != self.saved
     }
@@ -140,6 +148,7 @@ impl App {
         self.saved = self.loaded.owned.clone();
         self.generation += 1;
         self.last_edit.clear();
+        self.confirmed.clear();
         Ok(())
     }
 
@@ -151,6 +160,9 @@ impl App {
     }
 
     fn apply(&mut self, ctx: &egui::Context, opt: &Opt, path: &[String], new: Option<Value>) {
+        if self.saving {
+            return;
+        }
         let (path, new) = self.keep_sibling(path, new);
         self.message.clear();
         let before = value::get(&self.loaded.owned, &path).cloned();
@@ -163,7 +175,10 @@ impl App {
         }
         // A wrong resolution or a monitor turned off could leave the user without a picture.
         if self.preview && path[0] != "output" {
-            if let Some(shown) = new.or_else(|| control::default(opt)) {
+            if let Some(shown) = new.clone().or_else(|| control::default(opt)) {
+                self.confirmed
+                    .entry(path.clone())
+                    .or_insert((seq - 1, before));
                 self.worker.send(
                     Some(ctx.clone()),
                     Job::Preview {
@@ -172,10 +187,11 @@ impl App {
                         path,
                         setting: self.text.setting(&opt.path).0,
                         shown,
-                        before,
+                        applied: new,
                     },
                 );
             } else {
+                self.confirmed.remove(&path);
                 self.worker.send(
                     Some(ctx.clone()),
                     Job::WithdrawPreview {
@@ -184,6 +200,8 @@ impl App {
                     },
                 );
             }
+        } else {
+            self.confirmed.remove(&path);
         }
     }
 
@@ -235,7 +253,7 @@ impl App {
                 seq,
                 path,
                 setting,
-                before,
+                applied,
                 result,
                 persist_error,
                 previewed,
@@ -244,21 +262,41 @@ impl App {
                 if generation != self.generation {
                     return;
                 }
-                if let Err(error) = result {
-                    self.message = self.text.with(
-                        "preview-refused",
-                        &[("setting", &setting), ("reason", &self.text.error(&error))],
-                    );
-                    // If closing finished this edit, stay so that the reason can be read.
-                    self.closing = false;
-                    if self.last_edit.get(&path) == Some(&seq) {
-                        match before {
-                            Some(value) => value::set(&mut self.loaded.owned, &path, value),
-                            None => value::unset(&mut self.loaded.owned, &path),
+                let is_latest = self.last_edit.get(&path) == Some(&seq);
+                match result {
+                    Ok(()) => {
+                        if is_latest {
+                            self.last_edit.remove(&path);
+                            self.confirmed.remove(&path);
+                        } else if let Some((confirmed_seq, slot)) = self.confirmed.get_mut(&path)
+                            && seq > *confirmed_seq
+                        {
+                            *confirmed_seq = seq;
+                            *slot = applied;
+                        }
+                        if let Some(error) = persist_error {
+                            self.message = self.text.error(&error);
                         }
                     }
-                } else if let Some(error) = persist_error {
-                    self.message = self.text.error(&error);
+                    Err(error) => {
+                        self.message = self.text.with(
+                            "preview-refused",
+                            &[("setting", &setting), ("reason", &self.text.error(&error))],
+                        );
+                        // If closing finished this edit, stay so that the reason can be read.
+                        self.closing = false;
+                        if is_latest {
+                            self.last_edit.remove(&path);
+                            if let Some((_, baseline)) = self.confirmed.remove(&path) {
+                                match baseline {
+                                    Some(value) => {
+                                        value::set(&mut self.loaded.owned, &path, value);
+                                    }
+                                    None => value::unset(&mut self.loaded.owned, &path),
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Event::PreviewsUpdated {
@@ -421,6 +459,7 @@ impl App {
         self.loaded.owned = self.saved.clone();
         self.generation += 1;
         self.last_edit.clear();
+        self.confirmed.clear();
         self.message.clear();
         self.end_previews(Some(ctx));
     }
@@ -634,7 +673,7 @@ impl App {
     }
 
     fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
-        let editable = self.status == Status::Managed;
+        let editable = self.editable();
         let outputs = self.loaded.owned.get("output").and_then(Value::as_table);
         let section = |key: &String| outputs?.get(key)?.as_table();
         let keys: Vec<String> = known.monitors.iter().map(|m| m.key(outputs)).collect();
@@ -794,7 +833,7 @@ impl App {
         let from_elsewhere = !is_set && elsewhere.is_some();
         let current = own.or(elsewhere).or_else(|| control::default(field.opt));
         let mut change = None;
-        ui.add_enabled_ui(self.status == Status::Managed, |ui| {
+        ui.add_enabled_ui(self.editable(), |ui| {
             ui.spacing_mut().slider_width = 150.0;
             if is_position {
                 let shown = current.as_ref().and_then(position);
@@ -2227,5 +2266,141 @@ mod tests {
         assert_eq!(ui.state().message, "");
         assert_eq!(owned(&ui, &["layout", "gap"]), Some(13.into()));
         assert_eq!(fs::read_to_string(&log).unwrap(), "11\n12\n13\n");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe06_edits_and_restore_are_disabled_while_saving() {
+        let temp = tempfile::tempdir().unwrap();
+        let started = temp.path().join("validate-started");
+        let release = temp.path().join("validate-release");
+        let body = format!(
+            "if [ \"$1\" = config ] && [ \"$2\" = set ]; then\n\
+               exit 0\n\
+             fi\n\
+             if [ \"$1\" = config ] && [ \"$2\" = unset ]; then\n\
+               exit 0\n\
+             fi\n\
+             if [ \"$1\" = config ] && [ \"$2\" = validate ]; then\n\
+               : > \"{}\"\n\
+               while [ ! -f \"{}\" ]; do sleep 0.01; done\n\
+             fi",
+            started.display(),
+            release.display(),
+        );
+        let umbriel = wrapped_umbriel(&temp, &body, Duration::from_secs(5));
+        let (store, mut ui) = managed_with(&temp, "[layout]\ngap = 3\n", umbriel, true);
+        let original = store.backups().unwrap().remove(0);
+
+        // Apply one previewed edit and start an async Save.
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("10".into()));
+        ui.run();
+        ui.key_press(egui::Key::Enter);
+        settle(&mut ui);
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(10.into()));
+        assert!(
+            ui.state()
+                .previewed
+                .contains(&vec!["layout".to_owned(), "gap".to_owned()])
+        );
+
+        ui.get_by_label("Save").click();
+        ui.step();
+
+        let wait = std::time::Instant::now();
+        while !started.exists() {
+            assert!(
+                wait.elapsed() < Duration::from_secs(5),
+                "save validation did not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ui.state().saving);
+        assert!(!ui.state().editable());
+
+        // Setting controls are disabled while saving; clicking Reset or editing has no effect.
+        ui.get_by_label("Reset").click();
+        ui.step();
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(10.into()));
+
+        // Backup restore is also disabled while saving so it cannot race with Store::save.
+        ui.state_mut().search.clear();
+        ui.get_by_label("Backups").click();
+        ui.step();
+        ui.step();
+        let restore_label = format!("Restore the backup from {}", date(&original));
+        let restore_btn = ui.get_by_label(&restore_label);
+        assert!(restore_btn.accesskit_node().is_disabled());
+        restore_btn.click();
+        ui.step();
+        assert!(ui.query_by_label(RESTORE).is_none());
+        assert_eq!(store.backups().unwrap().len(), 1);
+
+        // Release validation and confirm the save settles cleanly with no active previews left.
+        fs::write(&release, "").unwrap();
+        settle(&mut ui);
+        ui.get_by_label("Saved.");
+        assert!(!ui.state().saving);
+        assert!(ui.state().editable());
+        assert!(!ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(10.into()));
+        assert_eq!(saved_gap(&store), 10.into());
+        assert!(ui.state().previewed.is_empty());
+        assert!(store.previews().unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe06_consecutive_failed_previews_roll_back_to_last_confirmed_value() {
+        let temp = tempfile::tempdir().unwrap();
+        let body = "if [ \"$1\" = config ] && [ \"$2\" = set ]; then\n\
+                      sleep 0.05\n\
+                      case \"$4\" in\n\
+                        15) exit 0 ;;\n\
+                        *) echo 'bad value' >&2; exit 1 ;;\n\
+                      esac\n\
+                    fi";
+        let umbriel = wrapped_umbriel(&temp, body, Duration::from_secs(5));
+        let (_store, mut ui) = managed_with(&temp, "[layout]\ngap = 3\n", umbriel, true);
+
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+
+        // 1. Two consecutive refused previews roll back to the saved value (3), not the first
+        // refused value (11).
+        for value in ["11", "12"] {
+            ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+            ui.step();
+            ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            ui.event(egui::Event::Text(value.into()));
+            ui.step();
+            ui.key_press(egui::Key::Enter);
+            ui.step();
+        }
+        settle(&mut ui);
+        ui.get_by_label_contains("bad value");
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(3.into()));
+        assert!(!ui.state().dirty());
+
+        // 2. An accepted preview (15) followed by a queued refused preview (12) rolls back to
+        // the last accepted value (15).
+        for value in ["15", "12"] {
+            ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+            ui.step();
+            ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            ui.event(egui::Event::Text(value.into()));
+            ui.step();
+            ui.key_press(egui::Key::Enter);
+            ui.step();
+        }
+        settle(&mut ui);
+        ui.get_by_label_contains("bad value");
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(15.into()));
+        assert!(ui.state().dirty());
     }
 }
