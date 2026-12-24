@@ -411,6 +411,7 @@ impl App {
             let mut workspace_monitor_updates: Vec<(usize, String, bool)> = Vec::new();
             let mut sandbox_input_updates: Vec<(usize, String)> = Vec::new();
             let mut sandbox_error_updates: Vec<(usize, Option<AddPermissionError>)> = Vec::new();
+            let mut effects_to_include: Vec<String> = Vec::new();
             for (i, entry) in entries.iter_mut().enumerate() {
                 let summary = format_summary(&self.text, entry, &opt.path, &options);
                 let expanded = self.lists.is_expanded(&opt.path, i);
@@ -548,6 +549,7 @@ impl App {
                                 &mut workspace_monitor_updates,
                                 &mut sandbox_input_updates,
                                 &mut sandbox_error_updates,
+                                &mut effects_to_include,
                             ) {
                                 changed = true;
                             }
@@ -557,6 +559,15 @@ impl App {
                 ui.separator();
             }
 
+            for effect_name in effects_to_include {
+                umbriel_config_core::effects::ensure_bundled_included(
+                    &self.loaded.owned,
+                    &mut self.loaded.effect_includes,
+                    &self.loaded.external,
+                    &self.bundled_effects,
+                    &effect_name,
+                );
+            }
             for (idx, attempt) in device_attempt_updates {
                 match attempt {
                     Some(name) => {
@@ -665,6 +676,7 @@ impl App {
         workspace_monitor_updates: &mut Vec<(usize, String, bool)>,
         sandbox_input_updates: &mut Vec<(usize, String)>,
         sandbox_error_updates: &mut Vec<(usize, Option<AddPermissionError>)>,
+        effects_to_include: &mut Vec<String>,
     ) -> bool {
         let mut changed = false;
         if collection == "security_context_rule" && sandbox::is_broad_rule(entry) {
@@ -933,6 +945,12 @@ impl App {
                                 }
                             }
                         } else if let Some(new) = field.show(ui, &current) {
+                            if child.format.as_deref() == Some("effect")
+                                && let Some(effect_name) = new.as_str()
+                                && !effect_name.is_empty()
+                            {
+                                effects_to_include.push(effect_name.to_owned());
+                            }
                             to_update = Some((rel.clone(), new));
                         }
                         let remove = ui.small_button(self.text.get("remove"));

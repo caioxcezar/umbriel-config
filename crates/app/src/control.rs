@@ -2,10 +2,13 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use eframe::egui::{self, Color32};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::effects::{self, BundledEffect};
+use umbriel_config_core::merge::External;
 use umbriel_config_core::monitors::{self, Mode, Monitor};
 use umbriel_config_core::schema::Opt;
 use umbriel_config_core::{Table, Value};
@@ -58,9 +61,14 @@ pub struct Known {
 }
 
 impl Known {
+    #[allow(clippy::too_many_arguments)]
     pub fn read(
         config: &Table,
         owned: &Table,
+        saved: &Table,
+        effect_includes: &[PathBuf],
+        external: &[External],
+        bundled_effects: &[BundledEffect],
         monitors: Vec<Monitor>,
         actions: Rc<Vec<Action>>,
     ) -> Self {
@@ -69,9 +77,6 @@ impl Known {
             table.and_then(Value::as_table).cloned().unwrap_or_default()
         };
         let names = |table: Table| table.into_iter().map(|(name, _)| name);
-        let effect = |(name, preset): (String, Value)| {
-            Some((preset.get("kind")?.as_str()?.to_owned(), name))
-        };
         let list = |section: &str| {
             let items = config.get(section).and_then(Value::as_array);
             let name = |item: &Value| Some(item.get("name")?.as_str()?.to_owned());
@@ -96,10 +101,28 @@ impl Known {
             // Not a set one can switch to: this name leaves the current one.
             (!name.is_empty() && name != "reset").then(|| name.to_owned())
         };
-        let pools: Vec<_> = table("effects", "pool")
-            .into_iter()
-            .filter_map(effect)
-            .collect();
+        let pools = effects::active_pools(owned, saved, config);
+        let mut seen_effects = BTreeSet::new();
+        let mut all_effects = Vec::new();
+        for (kind, name) in effects::active_presets(
+            owned,
+            saved,
+            config,
+            effect_includes,
+            external,
+            bundled_effects,
+        )
+        .into_iter()
+        .chain(pools.iter().cloned())
+        .chain(
+            bundled_effects
+                .iter()
+                .map(|b| (b.kind.clone(), b.name.clone())),
+        ) {
+            if seen_effects.insert((kind.clone(), name.clone())) {
+                all_effects.push((kind, name));
+            }
+        }
         Self {
             actions,
             workspaces: list("workspace"),
@@ -109,13 +132,18 @@ impl Known {
             curves: names(table("animation", "beziers"))
                 .chain(names(table("animation", "springs")))
                 .collect(),
-            effects: table("effects", "preset")
-                .into_iter()
-                .filter_map(effect)
-                .chain(pools.iter().cloned())
-                .collect(),
+            effects: all_effects,
             pools,
         }
+    }
+
+    /// Preset names (excluding pools) of the given kind.
+    pub fn presets_of_kind(&self, kind: &str) -> Vec<String> {
+        self.effects
+            .iter()
+            .filter(|(k, name)| k == kind && !self.pools.iter().any(|(_, pool)| pool == name))
+            .map(|(_, name)| name.clone())
+            .collect()
     }
 }
 
@@ -488,6 +516,7 @@ impl Field<'_> {
                 .chain(self.known.curves.iter().map(raw))
                 .collect(),
             Some("effect") => {
+                let is_overlay = self.opt.path == "effects.preset.<name>.overlay";
                 let wanted = match self.opt.path.rsplit('.').next() {
                     _ if self.opt.path.starts_with("animation.") => "animation",
                     Some("screen" | "screen_cast" | "screen_effect" | "screen_cast_effect") => {
@@ -495,11 +524,14 @@ impl Field<'_> {
                     }
                     Some("backdrop_effect") => "backdrop",
                     Some("border_effect") => "border",
-                    Some("window_effect") => "window",
+                    Some("window_effect" | "overlay") => "window",
                     Some(kind) => kind,
                     None => "",
                 };
-                let effects = self.known.effects.iter().filter(|(kind, _)| kind == wanted);
+                let effects = self.known.effects.iter().filter(|(kind, name)| {
+                    kind == wanted
+                        && (!is_overlay || !self.known.pools.iter().any(|(_, pool)| pool == name))
+                });
                 let first = if self.monitor.is_some() {
                     worded("off")
                 } else {
