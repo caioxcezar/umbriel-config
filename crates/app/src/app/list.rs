@@ -25,12 +25,37 @@ pub(crate) struct State {
     expanded: HashMap<String, BTreeSet<usize>>,
     /// Last rejected duplicate device name typed for an `input.device` entry, by entry index.
     duplicate_device_attempt: HashMap<usize, String>,
+    /// Workspace monitor fields (`"home_output"` / `"output"`) added while no monitors were known.
+    /// Shown with "None" until the user chooses a monitor or enters a custom name, without writing
+    /// an empty string into the entry.
+    pending_workspace_monitors: HashMap<usize, BTreeSet<String>>,
 }
 
 impl State {
     pub(crate) fn reset(&mut self) {
         self.expanded.clear();
         self.duplicate_device_attempt.clear();
+        self.pending_workspace_monitors.clear();
+    }
+
+    fn is_pending_workspace_monitor(&self, index: usize, rel_key: &str) -> bool {
+        self.pending_workspace_monitors
+            .get(&index)
+            .is_some_and(|keys| keys.contains(rel_key))
+    }
+
+    fn set_pending_workspace_monitor(&mut self, index: usize, rel_key: String, pending: bool) {
+        if pending {
+            self.pending_workspace_monitors
+                .entry(index)
+                .or_default()
+                .insert(rel_key);
+        } else if let Some(keys) = self.pending_workspace_monitors.get_mut(&index) {
+            keys.remove(&rel_key);
+            if keys.is_empty() {
+                self.pending_workspace_monitors.remove(&index);
+            }
+        }
     }
 
     fn is_expanded(&self, collection: &str, index: usize) -> bool {
@@ -68,6 +93,13 @@ impl State {
                 .map(|(i, name)| (if i >= copied_index { i + 1 } else { i }, name))
                 .collect();
         }
+        if collection == "workspace" {
+            self.pending_workspace_monitors = self
+                .pending_workspace_monitors
+                .drain()
+                .map(|(i, keys)| (if i >= copied_index { i + 1 } else { i }, keys))
+                .collect();
+        }
     }
 
     fn on_remove(&mut self, collection: &str, removed_index: usize) {
@@ -87,6 +119,21 @@ impl State {
         }
         if collection == "input.device" {
             self.duplicate_device_attempt.clear();
+        }
+        if collection == "workspace" {
+            self.pending_workspace_monitors = self
+                .pending_workspace_monitors
+                .drain()
+                .filter_map(|(i, keys)| {
+                    if i == removed_index {
+                        None
+                    } else if i > removed_index {
+                        Some((i - 1, keys))
+                    } else {
+                        Some((i, keys))
+                    }
+                })
+                .collect();
         }
     }
 
@@ -112,6 +159,16 @@ impl State {
             }
             if let Some(name) = err_b {
                 self.duplicate_device_attempt.insert(a, name);
+            }
+        }
+        if collection == "workspace" {
+            let mon_a = self.pending_workspace_monitors.remove(&a);
+            let mon_b = self.pending_workspace_monitors.remove(&b);
+            if let Some(keys) = mon_a {
+                self.pending_workspace_monitors.insert(b, keys);
+            }
+            if let Some(keys) = mon_b {
+                self.pending_workspace_monitors.insert(a, keys);
             }
         }
     }
@@ -268,6 +325,7 @@ impl App {
                 Vec::new()
             };
             let mut device_attempt_updates: Vec<(usize, Option<String>)> = Vec::new();
+            let mut workspace_monitor_updates: Vec<(usize, String, bool)> = Vec::new();
             for (i, entry) in entries.iter_mut().enumerate() {
                 let summary = format_summary(&self.text, entry, &opt.path, &options);
                 let expanded = self.lists.is_expanded(&opt.path, i);
@@ -383,6 +441,7 @@ impl App {
                                 &mut request_refresh_layers,
                                 &mut request_refresh_devices,
                                 &mut device_attempt_updates,
+                                &mut workspace_monitor_updates,
                             ) {
                                 changed = true;
                             }
@@ -401,6 +460,10 @@ impl App {
                         self.lists.duplicate_device_attempt.remove(&idx);
                     }
                 }
+            }
+            for (idx, rel_key, pending) in workspace_monitor_updates {
+                self.lists
+                    .set_pending_workspace_monitor(idx, rel_key, pending);
             }
 
             if let Some(action) = action {
@@ -473,9 +536,24 @@ impl App {
         request_refresh_layers: &mut bool,
         request_refresh_devices: &mut bool,
         device_attempt_updates: &mut Vec<(usize, Option<String>)>,
+        workspace_monitor_updates: &mut Vec<(usize, String, bool)>,
     ) -> bool {
         let mut changed = false;
-        let present = list::present_options(entry, collection, options);
+        let present: Vec<&Opt> = if collection == "workspace" {
+            options
+                .iter()
+                .filter(|opt| {
+                    list::relative_segments(collection, &opt.path).is_some_and(|rel| {
+                        value::get(entry, &rel).is_some()
+                            || self
+                                .lists
+                                .is_pending_workspace_monitor(index, &value::dotted(&rel))
+                    })
+                })
+                .collect()
+        } else {
+            list::present_options(entry, collection, options)
+        };
         if present.is_empty() {
             ui.weak(self.text.get("list-entry-no-settings"));
         } else {
@@ -485,10 +563,16 @@ impl App {
                 let Some(rel) = list::relative_segments(collection, &child.path) else {
                     continue;
                 };
-                let Some(current) = value::get(entry, &rel).cloned() else {
+                let rel_key = value::dotted(&rel);
+                let is_pending = collection == "workspace"
+                    && value::get(entry, &rel).is_none()
+                    && self.lists.is_pending_workspace_monitor(index, &rel_key);
+                let Some(current) = value::get(entry, &rel)
+                    .cloned()
+                    .or_else(|| is_pending.then(|| Value::String(String::new())))
+                else {
                     continue;
                 };
-                let rel_key = value::dotted(&rel);
                 let field_key = format!("{collection}[{index}].{rel_key}");
                 ui.horizontal(|ui| {
                     let (name, description) = self.text.setting(&child.path);
@@ -685,14 +769,26 @@ impl App {
             }
             if let Some((rel, new)) = to_update {
                 value::set(entry, &rel, new);
+                if collection == "workspace"
+                    && matches!(rel.as_slice(), [k] if k == "home_output" || k == "output")
+                {
+                    workspace_monitor_updates.push((index, value::dotted(&rel), false));
+                }
                 changed = true;
             }
             if let Some(rel) = to_remove {
-                value::unset(entry, &rel);
+                if value::get(entry, &rel).is_some() {
+                    value::unset(entry, &rel);
+                    changed = true;
+                }
                 if collection == "input.device" && rel.as_slice() == ["name"] {
                     device_attempt_updates.push((index, None));
                 }
-                changed = true;
+                if collection == "workspace"
+                    && matches!(rel.as_slice(), [k] if k == "home_output" || k == "output")
+                {
+                    workspace_monitor_updates.push((index, value::dotted(&rel), false));
+                }
             }
         }
 
@@ -706,6 +802,13 @@ impl App {
         let available: Vec<&Opt> = available_all
             .into_iter()
             .filter(|opt| control::kind(opt).is_some())
+            .filter(|opt| {
+                !(collection == "workspace"
+                    && list::relative_segments(collection, &opt.path).is_some_and(|rel| {
+                        self.lists
+                            .is_pending_workspace_monitor(index, &value::dotted(&rel))
+                    }))
+            })
             .collect();
         if !available.is_empty() {
             ui.add_space(4.0);
@@ -717,24 +820,26 @@ impl App {
             if let Some(chosen) = picked
                 && let Some(rel) = list::relative_segments(collection, &chosen.path)
             {
-                let initial = if chosen.path == "workspace[].home_output"
-                    || chosen.path == "workspace[].output"
-                {
-                    known
-                        .monitors
-                        .first()
-                        .map(|m| Value::String(m.name.clone()))
-                        .unwrap_or_else(|| control::initial(chosen))
-                } else if let Some(global_path) = workspaces::global_layout_path(&chosen.path)
-                    && let Some(global_opt) = self.schema.option(&global_path)
-                    && let Some(default_val) = control::default(global_opt)
-                {
-                    default_val
+                if chosen.path == "workspace[].home_output" || chosen.path == "workspace[].output" {
+                    if let Some(first) = known.monitors.first() {
+                        value::set(entry, &rel, Value::String(first.name.clone()));
+                        changed = true;
+                    } else {
+                        workspace_monitor_updates.push((index, value::dotted(&rel), true));
+                    }
                 } else {
-                    control::initial(chosen)
-                };
-                value::set(entry, &rel, initial);
-                changed = true;
+                    let initial = if let Some(global_path) =
+                        workspaces::global_layout_path(&chosen.path)
+                        && let Some(global_opt) = self.schema.option(&global_path)
+                        && let Some(default_val) = control::default(global_opt)
+                    {
+                        default_val
+                    } else {
+                        control::initial(chosen)
+                    };
+                    value::set(entry, &rel, initial);
+                    changed = true;
+                }
             }
         }
         changed
@@ -2417,5 +2522,113 @@ dim_behind = 0.25
             fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
         assert!(saved_toml.contains(r#"name = "web""#));
         assert!(saved_toml.contains(r#"name = "mail""#));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list05_workspace_monitor_without_known_monitors_never_saves_empty_string() {
+        let (_temp, store, mut ui) = open_workspaces("");
+        ui.state_mut().monitors.clear();
+        ui.run();
+
+        // Add a named workspace "web" with no known monitors.
+        ui.get_by_label("Add entry").click();
+        ui.run();
+        let name_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Workspace name"))
+            .unwrap();
+        name_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("web".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        // Adding "Home monitor" with no monitors shows "None" without storing an empty string.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Home monitor")
+            .click();
+        ui.run();
+        let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
+        assert!(value::get(&entries[0], &["home_output".into()]).is_none());
+
+        // Choosing "None" and saving succeeds through Umbriel (no empty home_output written).
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "None").click();
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(!saved_toml.contains("home_output"));
+
+        // Re-expand after save, add "Home monitor" again, and choose "Custom…" to set a monitor
+        // name, which saves cleanly.
+        ui.get_by_role_and_label(Role::Button, "Edit web").click();
+        ui.run();
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Home monitor")
+            .click();
+        ui.run();
+        ui.get_by_label("Home monitor").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Custom…").click();
+        ui.run();
+        let custom_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Home monitor"))
+            .unwrap();
+        custom_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("DP-1".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(saved_toml.contains(r#"home_output = "DP-1""#));
+
+        // Same check for numbered workspace `output` when no monitors are known.
+        let (_temp2, store2, mut ui2) = open_workspaces("[[workspace]]\nindex = 1\n");
+        ui2.state_mut().monitors.clear();
+        ui2.run();
+        ui2.get_all_by_role(Role::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Edit "))
+            })
+            .unwrap()
+            .click();
+        ui2.run();
+        ui2.get_by_label("Add setting…").click();
+        ui2.run();
+        ui2.get_by_role_and_label(Role::Button, "Monitor").click();
+        ui2.run();
+        let entries2 = list::entries(&ui2.state().loaded.owned, &["workspace".into()]);
+        assert!(value::get(&entries2[0], &["output".into()]).is_none());
+        ui2.get_by_label("Monitor").click();
+        ui2.run();
+        ui2.get_by_role_and_label(Role::Button, "None").click();
+        ui2.run();
+        // Make another change so Save is enabled and verify Umbriel accepts the entry without `output`.
+        ui2.get_by_label("Add setting…").click();
+        ui2.run();
+        ui2.get_by_role_and_label(Role::Button, "Window arrangement")
+            .click();
+        ui2.run();
+        ui2.get_by_label("Save").click();
+        settle(&mut ui2);
+        assert_eq!(ui2.state().message, "Saved.");
+        let saved_toml2 =
+            fs::read_to_string(store2.config_dir.join("sections/workspace.toml")).unwrap();
+        assert!(!saved_toml2.contains("output ="));
     }
 }
