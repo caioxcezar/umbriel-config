@@ -223,7 +223,7 @@ impl App {
     }
 
     fn save(&mut self, ctx: &egui::Context) {
-        if self.saving {
+        if self.saving || self.planning {
             return;
         }
         self.saving = true;
@@ -315,10 +315,10 @@ impl App {
                 }
             }
             Event::Planned { generation, result } => {
+                self.planning = false;
                 if generation != self.generation {
                     return;
                 }
-                self.planning = false;
                 match result {
                     Ok(plan) => self.plan = Some(plan),
                     Err(error) => self.message = self.text.error(&error),
@@ -333,10 +333,10 @@ impl App {
                 previewed,
             } => {
                 self.previewed = previewed;
+                self.saving = false;
                 if generation != self.generation {
                     return;
                 }
-                self.saving = false;
                 let loaded = result.and_then(|saved| {
                     // First of all, because the picture may be gone from now on.
                     if monitors_changed {
@@ -454,6 +454,9 @@ impl App {
     }
 
     fn discard(&mut self, ctx: &egui::Context) {
+        if self.saving || self.planning {
+            return;
+        }
         control::action::forget_pending(ctx);
         self.keybinds.reset();
         self.loaded.owned = self.saved.clone();
@@ -507,7 +510,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(text);
             if ui
-                .add_enabled(!self.planning, egui::Button::new(button))
+                .add_enabled(!self.planning && !self.saving, egui::Button::new(button))
                 .clicked()
             {
                 self.planning = true;
@@ -977,7 +980,7 @@ impl eframe::App for App {
                 }
                 if ui
                     .add_enabled(
-                        dirty && !self.saving,
+                        dirty && !self.saving && !self.planning,
                         egui::Button::new(self.text.get("discard")),
                     )
                     .clicked()
@@ -2402,5 +2405,93 @@ mod tests {
         ui.get_by_label_contains("bad value");
         assert_eq!(owned(&ui, &["layout", "gap"]), Some(15.into()));
         assert!(ui.state().dirty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe06_discard_is_disabled_while_planning_and_does_not_wedge_controls() {
+        let temp = tempfile::tempdir().unwrap();
+        let gate = temp.path().join("validate-gate");
+        let started = temp.path().join("validate-started");
+        let release = temp.path().join("validate-release");
+        let body = format!(
+            "if [ \"$1\" = config ] && [ \"$2\" = validate ] && [ -f \"{}\" ]; then\n\
+               : > \"{}\"\n\
+               while [ ! -f \"{}\" ]; do sleep 0.01; done\n\
+             fi",
+            gate.display(),
+            started.display(),
+            release.display(),
+        );
+        let umbriel = wrapped_umbriel(&temp, &body, Duration::from_secs(5));
+        let (store, mut ui) = managed_with(&temp, "[layout]\ngap = 3\n", umbriel, false);
+
+        // 1. Make an unsaved edit, then drift config.toml externally and attempt to save so the
+        //    app enters Status::Drifted while still dirty.
+        let gap = ["layout", "gap"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &gap, 10.into());
+        ui.run();
+        assert!(ui.state().dirty());
+
+        let drifted = format!(
+            "{}\n# external edit\n",
+            fs::read_to_string(store.root()).unwrap()
+        );
+        fs::write(store.root(), drifted).unwrap();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(matches!(ui.state().status, Status::Drifted(_)));
+        assert!(ui.state().dirty());
+
+        // 2. Start an async Job::Plan from the drifted banner while validate is blocked.
+        fs::write(&gate, "").unwrap();
+        ui.get_by_label("Back up and read again…").click();
+        ui.step();
+
+        let wait = std::time::Instant::now();
+        while !started.exists() {
+            assert!(
+                wait.elapsed() < Duration::from_secs(5),
+                "plan validation did not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ui.state().planning);
+        // Run one frame with `planning == true` so the top bar reflects the disabled state.
+        ui.step();
+
+        // 3. While planning is in flight, Discard, Save, and the banner button are disabled and
+        //    clicking Discard does not bump generation or wedge planning.
+        let discard_btn = ui.get_by_label("Discard");
+        assert!(discard_btn.accesskit_node().is_disabled());
+        assert!(ui.get_by_label("Save").accesskit_node().is_disabled());
+        assert!(
+            ui.get_by_label("Back up and read again…")
+                .accesskit_node()
+                .is_disabled()
+        );
+        discard_btn.click();
+        ui.step();
+        assert!(ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(10.into()));
+
+        // 4. Once Job::Plan finishes, planning clears, setup confirmation opens, and controls work.
+        fs::write(&release, "").unwrap();
+        settle(&mut ui);
+        assert!(!ui.state().planning);
+        ui.get_by_label("Back up and continue");
+        ui.get_by_label("Cancel").click();
+        ui.run();
+
+        assert!(
+            !ui.get_by_label("Back up and read again…")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(!ui.get_by_label("Discard").accesskit_node().is_disabled());
+        ui.get_by_label("Discard").click();
+        settle(&mut ui);
+        assert!(!ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(3.into()));
     }
 }
