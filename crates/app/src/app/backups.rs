@@ -84,16 +84,20 @@ impl App {
         });
         let (restore, cancel) = dialog.inner;
         if restore {
-            self.restore(&backup);
+            self.restore(ctx, &backup);
         } else if !cancel && !dialog.should_close() {
             self.restoring = Some(backup);
         }
     }
 
-    fn restore(&mut self, backup: &Backup) {
-        self.end_previews();
+    fn restore(&mut self, ctx: &egui::Context, backup: &Backup) {
+        self.end_previews(Some(ctx));
         // It describes the files from before.
         self.plan = None;
+        self.planning = false;
+        self.saving = false;
+        self.generation += 1;
+        self.last_edit.clear();
         self.message = match self.store.restore(&backup.path) {
             Ok(replaced) => match (self.reload(), replaced) {
                 (Ok(()), Some(replaced)) => self.text.with(

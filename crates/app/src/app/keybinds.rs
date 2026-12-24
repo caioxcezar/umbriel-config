@@ -1245,7 +1245,7 @@ mod tests {
     use umbriel_config_core::store::Store;
 
     use super::*;
-    use crate::app::tests::managed;
+    use crate::app::tests::{managed, settle};
 
     type Window = Harness<'static, App>;
 
@@ -1320,7 +1320,7 @@ mod tests {
         );
 
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
         let saved = store.load().unwrap().owned;
         assert_eq!(saved["keybinds"]["Mod+Return"], "overview-open".into());
@@ -1423,7 +1423,7 @@ mod tests {
         ui.run();
 
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
 
         let saved = store.load().unwrap().owned;
@@ -1490,7 +1490,7 @@ mod tests {
         );
 
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
         let saved = store.load().unwrap().owned;
         assert_eq!(saved["keybinds"]["Mod+MouseRight"], "window-close".into());
@@ -1510,7 +1510,7 @@ mod tests {
         ui.get_by_label("No shortcuts configured.");
 
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
 
         let file = fs::read_to_string(store.config_dir.join("sections/keybinds.toml")).unwrap();
@@ -1621,7 +1621,7 @@ mod tests {
         assert!(binds(&ui).get("Mod+Shift+Minus").is_none());
 
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
 
         // 2. Win modifier alias: typing Win+A when Super+A exists points out the conflict.
@@ -1995,7 +1995,7 @@ mod tests {
         );
 
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
         let saved = store.load().unwrap().owned;
         let saved_binds = saved["keybinds"].as_table().expect("keybinds table");
@@ -2041,7 +2041,7 @@ mod tests {
         assert_eq!(displayed2, vec!["Mod+Q", "Mod+W"]);
 
         ui2.get_by_label("Save").click();
-        ui2.run();
+        settle(&mut ui2);
         ui2.get_by_label("Saved.");
         let saved2 = store2.load().unwrap().owned;
         let saved_binds2 = saved2["keybinds"].as_table().expect("keybinds table");
@@ -2085,7 +2085,7 @@ mod tests {
         assert!(binds(&ui3).get("Mod+A").is_none());
 
         ui3.get_by_label("Save").click();
-        ui3.run();
+        settle(&mut ui3);
         ui3.get_by_label("Saved.");
         let saved3 = store3.load().unwrap().owned;
         let saved_binds3 = saved3["keybinds"].as_table().expect("keybinds table");

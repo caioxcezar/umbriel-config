@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use umbriel_config_core::merge::Loaded;
 use umbriel_config_core::monitors::{Monitor, number, position};
 use umbriel_config_core::schema::{Opt, Schema};
 use umbriel_config_core::store::{Backup, Plan, Status, Store};
-use umbriel_config_core::umbriel::{self, Umbriel};
+use umbriel_config_core::umbriel::Umbriel;
 use umbriel_config_core::{Error, Table, Value, value};
 
 use crate::arrange;
@@ -18,6 +18,7 @@ use crate::control::{self, Field, Known};
 use crate::sidebar;
 use crate::text::Text;
 use crate::trial::{Answer, Trial};
+use crate::worker::{Event, Job, Worker};
 
 mod backups;
 mod keybinds;
@@ -26,7 +27,9 @@ mod keybinds;
 const PATIENCE: Duration = Duration::from_secs(15);
 
 pub struct App {
+    #[cfg_attr(not(test), allow(dead_code))]
     umbriel: Umbriel,
+    worker: Worker,
     store: Store,
     schema: Schema,
     text: Text,
@@ -42,6 +45,12 @@ pub struct App {
     /// The one whose settings are shown, counted over connected and then absent ones.
     monitor: usize,
     previewed: BTreeSet<Vec<String>>,
+    /// Incremented on discard/reload/restore so stale async preview replies are ignored.
+    generation: u64,
+    next_edit: u64,
+    last_edit: HashMap<Vec<String>, u64>,
+    saving: bool,
+    planning: bool,
     section: String,
     search: String,
     message: String,
@@ -78,20 +87,31 @@ impl App {
         };
         let mut sections = schema.sections();
         Text::sort(&mut schema, &mut sections);
-        let mut app = Self {
+        let mut message = String::new();
+        let mut previewed = BTreeSet::new();
+        if preview {
+            clear_leftover_previews(&umbriel, &store, &text, &mut previewed, &mut message);
+        }
+        let worker = Worker::start(umbriel.clone(), store.clone(), previewed.clone());
+        let app = Self {
             sections,
             text,
             status,
             saved: loaded.owned.clone(),
             section: "appearance".into(),
             search: String::new(),
-            message: String::new(),
+            message,
             // Without a running compositor, only monitors in the configuration are shown.
             monitors: umbriel.monitors().unwrap_or_default(),
             // Without the list, actions can still be written as text.
             actions: Rc::new(umbriel.actions().unwrap_or_default()),
             monitor: 0,
-            previewed: BTreeSet::new(),
+            previewed,
+            generation: 0,
+            next_edit: 0,
+            last_edit: HashMap::new(),
+            saving: false,
+            planning: false,
             plan: None,
             restoring: None,
             closing: false,
@@ -101,14 +121,12 @@ impl App {
             patience: PATIENCE,
             keybinds: keybinds::State::default(),
             umbriel,
+            worker,
             store,
             schema,
             loaded,
             preview,
         };
-        if preview {
-            app.clear_leftover_previews();
-        }
         Ok(app)
     }
 
@@ -120,129 +138,53 @@ impl App {
         self.status = self.store.status()?;
         self.loaded = self.store.load()?;
         self.saved = self.loaded.owned.clone();
+        self.generation += 1;
+        self.last_edit.clear();
         Ok(())
     }
 
-    /// Ends previews recorded by an earlier run that did not exit cleanly.
-    fn clear_leftover_previews(&mut self) {
-        let stale = match self.store.previews() {
-            Ok(stale) if stale.is_empty() => return,
-            Ok(stale) => stale,
-            Err(error) => {
-                self.message = self.text.error(&error);
-                return;
-            }
-        };
-        for path in stale {
-            if let Err(error) = self.umbriel.end_stale_preview(&path) {
-                self.message = self.text.with(
-                    "preview-end-failed",
-                    &[("reason", &self.text.error(&error))],
-                );
-                self.previewed.insert(path);
-            }
-        }
-        self.persist_previews();
-    }
-
-    fn persist_previews(&mut self) {
-        if let Err(error) = self.store.save_previews(&self.previewed) {
-            self.message = self.text.error(&error);
-        }
-    }
-
-    fn end_previews(&mut self) {
-        if self.previewed.is_empty() {
+    fn end_previews(&mut self, ctx: Option<&egui::Context>) {
+        if !self.preview && self.previewed.is_empty() && !self.worker.is_busy() {
             return;
         }
-        for path in std::mem::take(&mut self.previewed) {
-            if let Err(error) = self.umbriel.end_preview(&path) {
-                self.message = self.text.with(
-                    "preview-end-failed",
-                    &[("reason", &self.text.error(&error))],
-                );
-                if !umbriel::is_gone(&error) {
-                    self.previewed.insert(path);
-                }
-            }
-        }
-        self.persist_previews();
+        self.worker.send(ctx.cloned(), Job::EndPreviews);
     }
 
-    fn apply(&mut self, opt: &Opt, path: &[String], new: Option<Value>) {
+    fn apply(&mut self, ctx: &egui::Context, opt: &Opt, path: &[String], new: Option<Value>) {
         let (path, new) = self.keep_sibling(path, new);
         self.message.clear();
+        let before = value::get(&self.loaded.owned, &path).cloned();
+        self.next_edit += 1;
+        let seq = self.next_edit;
+        self.last_edit.insert(path.clone(), seq);
+        match &new {
+            Some(new) => value::set(&mut self.loaded.owned, &path, new.clone()),
+            None => value::unset(&mut self.loaded.owned, &path),
+        }
         // A wrong resolution or a monitor turned off could leave the user without a picture.
-        if self.preview
-            && path[0] != "output"
-            && let Some(shown) = new.clone().or_else(|| control::default(opt))
-        {
-            if let Err(error) = self.umbriel.preview(&path, &shown) {
-                self.message = self.text.with(
-                    "preview-refused",
-                    &[
-                        ("setting", &self.text.setting(&opt.path).0),
-                        ("reason", &self.text.error(&error)),
-                    ],
+        if self.preview && path[0] != "output" {
+            if let Some(shown) = new.or_else(|| control::default(opt)) {
+                self.worker.send(
+                    Some(ctx.clone()),
+                    Job::Preview {
+                        generation: self.generation,
+                        seq,
+                        path,
+                        setting: self.text.setting(&opt.path).0,
+                        shown,
+                        before,
+                    },
                 );
-                // If closing finished this edit, stay so that the reason can be read.
-                self.closing = false;
-                return;
-            }
-            self.track_preview(path.clone());
-        }
-        match new {
-            Some(new) => value::set(&mut self.loaded.owned, &path, new),
-            None => {
-                value::unset(&mut self.loaded.owned, &path);
-                if control::default(opt).is_none() {
-                    self.withdraw_preview(&path);
-                }
-            }
-        }
-    }
-
-    /// Ending the preview of a table also ends those of its parts, and Umbriel refuses to end one
-    /// twice. So only the outermost of overlapping previews is remembered.
-    fn track_preview(&mut self, path: Vec<String>) {
-        if self.previewed.iter().any(|p| path.starts_with(p)) {
-            return;
-        }
-        self.previewed.retain(|p| !p.starts_with(&path));
-        self.previewed.insert(path);
-        self.persist_previews();
-    }
-
-    /// After a reset without a known default there is nothing to preview instead. Ends the previews
-    /// of the setting and its parts, and repeats that of a table it was one part of.
-    fn withdraw_preview(&mut self, path: &[String]) {
-        let affected: Vec<_> = self
-            .previewed
-            .iter()
-            .filter(|p| p.starts_with(path) || path.starts_with(p))
-            .cloned()
-            .collect();
-        if affected.is_empty() {
-            return;
-        }
-        for path in affected {
-            let result = self.umbriel.end_preview(&path).and_then(|()| {
-                self.previewed.remove(&path);
-                // Umbriel merges tables, so the removed part would survive in the old preview.
-                if let Some(rest) = value::get(&self.loaded.owned, &path) {
-                    self.umbriel.preview(&path, rest)?;
-                    self.previewed.insert(path);
-                }
-                Ok(())
-            });
-            if let Err(error) = result {
-                self.message = self.text.with(
-                    "preview-end-failed",
-                    &[("reason", &self.text.error(&error))],
+            } else {
+                self.worker.send(
+                    Some(ctx.clone()),
+                    Job::WithdrawPreview {
+                        path,
+                        owned: self.loaded.owned.clone(),
+                    },
                 );
             }
         }
-        self.persist_previews();
     }
 
     /// Scroll speed is one number or a table with one per direction. Setting one direction must
@@ -263,43 +205,139 @@ impl App {
     }
 
     fn save(&mut self, ctx: &egui::Context) {
+        if self.saving {
+            return;
+        }
+        self.saving = true;
         let monitors_changed = self.loaded.owned.get("output") != self.saved.get("output");
-        let result = self
-            .store
-            .save(
-                &self.loaded.owned,
-                &self.loaded.external,
-                &self.sections,
-                &self.umbriel,
-            )
-            .and_then(|saved| {
-                // First of all, because the picture may be gone from now on.
-                if monitors_changed {
-                    let ctx = ctx.clone();
-                    self.trial = Some(Trial::start(
-                        self.store.clone(),
-                        saved.previous,
-                        self.patience,
-                        move || ctx.request_repaint(),
-                    ));
+        self.worker.send(
+            Some(ctx.clone()),
+            Job::Save {
+                generation: self.generation,
+                owned: self.loaded.owned.clone(),
+                external: self.loaded.external.clone(),
+                sections: self.sections.clone(),
+                monitors_changed,
+            },
+        );
+    }
+
+    fn poll_worker(&mut self, ctx: &egui::Context) {
+        while let Some(event) = self.worker.try_recv() {
+            self.handle_event(ctx, event);
+        }
+    }
+
+    fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
+        match event {
+            Event::Previewed {
+                generation,
+                seq,
+                path,
+                setting,
+                before,
+                result,
+                persist_error,
+                previewed,
+            } => {
+                self.previewed = previewed;
+                if generation != self.generation {
+                    return;
                 }
-                self.reload().map(|()| saved.warnings)
-            });
-        match result {
-            Ok(warnings) => {
-                self.message = self.text.get("saved");
-                for warning in warnings {
-                    self.message.push('\n');
-                    self.message += &self.text.with("warning", &[("message", &warning.message)]);
+                if let Err(error) = result {
+                    self.message = self.text.with(
+                        "preview-refused",
+                        &[("setting", &setting), ("reason", &self.text.error(&error))],
+                    );
+                    // If closing finished this edit, stay so that the reason can be read.
+                    self.closing = false;
+                    if self.last_edit.get(&path) == Some(&seq) {
+                        match before {
+                            Some(value) => value::set(&mut self.loaded.owned, &path, value),
+                            None => value::unset(&mut self.loaded.owned, &path),
+                        }
+                    }
+                } else if let Some(error) = persist_error {
+                    self.message = self.text.error(&error);
                 }
-                self.end_previews();
             }
-            Err(error) => {
-                self.message = self
-                    .text
-                    .with("not-saved", &[("reason", &self.text.error(&error))]);
-                if let Ok(status) = self.store.status() {
-                    self.status = status;
+            Event::PreviewsUpdated {
+                error,
+                persist_error,
+                previewed,
+            } => {
+                self.previewed = previewed;
+                if let Some(error) = error {
+                    self.message = self.text.with(
+                        "preview-end-failed",
+                        &[("reason", &self.text.error(&error))],
+                    );
+                } else if let Some(error) = persist_error {
+                    self.message = self.text.error(&error);
+                }
+            }
+            Event::Planned { generation, result } => {
+                if generation != self.generation {
+                    return;
+                }
+                self.planning = false;
+                match result {
+                    Ok(plan) => self.plan = Some(plan),
+                    Err(error) => self.message = self.text.error(&error),
+                }
+            }
+            Event::Saved {
+                generation,
+                result,
+                monitors_changed,
+                preview_error,
+                persist_error,
+                previewed,
+            } => {
+                self.previewed = previewed;
+                if generation != self.generation {
+                    return;
+                }
+                self.saving = false;
+                let loaded = result.and_then(|saved| {
+                    // First of all, because the picture may be gone from now on.
+                    if monitors_changed {
+                        let ctx = ctx.clone();
+                        self.trial = Some(Trial::start(
+                            self.store.clone(),
+                            saved.previous,
+                            self.patience,
+                            move || ctx.request_repaint(),
+                        ));
+                    }
+                    self.reload().map(|()| saved.warnings)
+                });
+                match loaded {
+                    Ok(warnings) => {
+                        self.message = self.text.get("saved");
+                        for warning in warnings {
+                            self.message.push('\n');
+                            self.message +=
+                                &self.text.with("warning", &[("message", &warning.message)]);
+                        }
+                        if let Some(error) = preview_error {
+                            self.message = self.text.with(
+                                "preview-end-failed",
+                                &[("reason", &self.text.error(&error))],
+                            );
+                        } else if let Some(error) = persist_error {
+                            self.message = self.text.error(&error);
+                        }
+                    }
+                    Err(error) => {
+                        self.closing = false;
+                        self.message = self
+                            .text
+                            .with("not-saved", &[("reason", &self.text.error(&error))]);
+                        if let Ok(status) = self.store.status() {
+                            self.status = status;
+                        }
+                    }
                 }
             }
         }
@@ -330,7 +368,7 @@ impl App {
             })
             .inner;
         if let Some(answer) = answer {
-            self.finish_trial(answer);
+            self.finish_trial(Some(ctx), answer);
         } else if !left.is_zero() {
             // When the next second starts. At the end, the trial itself wakes the window.
             let next = left.subsec_nanos().max(1_000_000);
@@ -339,14 +377,18 @@ impl App {
     }
 
     /// Returns whether the changes were kept or undone, rather than stuck.
-    fn finish_trial(&mut self, answer: Answer) -> bool {
+    fn finish_trial(&mut self, ctx: Option<&egui::Context>, answer: Answer) -> bool {
         match self.trial.take() {
-            Some(trial) => self.show_outcome(trial.finish(answer)),
+            Some(trial) => self.show_outcome(ctx, trial.finish(answer)),
             None => true,
         }
     }
 
-    fn show_outcome(&mut self, outcome: Result<Answer, Error>) -> bool {
+    fn show_outcome(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        outcome: Result<Answer, Error>,
+    ) -> bool {
         let undone = match outcome {
             Ok(Answer::Keep) => return true,
             Ok(Answer::Undo) => self.reload(),
@@ -358,7 +400,7 @@ impl App {
             Ok(()) => {
                 self.message = self.text.get("keep-undone");
                 // An edit that ended after the save is gone too.
-                self.end_previews();
+                self.end_previews(ctx);
                 true
             }
             Err(error) => {
@@ -377,12 +419,14 @@ impl App {
         control::action::forget_pending(ctx);
         self.keybinds.reset();
         self.loaded.owned = self.saved.clone();
+        self.generation += 1;
+        self.last_edit.clear();
         self.message.clear();
-        self.end_previews();
+        self.end_previews(Some(ctx));
     }
 
-    fn take_over(&mut self, plan: &Plan) {
-        self.end_previews();
+    fn take_over(&mut self, ctx: &egui::Context, plan: &Plan) {
+        self.end_previews(Some(ctx));
         let result = self
             .store
             .take_over(plan)
@@ -423,11 +467,18 @@ impl App {
         };
         ui.horizontal_wrapped(|ui| {
             ui.label(text);
-            if ui.button(button).clicked() {
-                match self.store.plan(&self.sections, &self.umbriel) {
-                    Ok(plan) => self.plan = Some(plan),
-                    Err(error) => self.message = self.text.error(&error),
-                }
+            if ui
+                .add_enabled(!self.planning, egui::Button::new(button))
+                .clicked()
+            {
+                self.planning = true;
+                self.worker.send(
+                    Some(ui.ctx().clone()),
+                    Job::Plan {
+                        generation: self.generation,
+                        sections: self.sections.clone(),
+                    },
+                );
             }
         });
     }
@@ -495,7 +546,7 @@ impl App {
                 });
             });
         match choice {
-            Some(true) => self.take_over(&plan),
+            Some(true) => self.take_over(ctx, &plan),
             Some(false) => {}
             None => self.plan = Some(plan),
         }
@@ -507,10 +558,13 @@ impl App {
         if self.trial.is_some() {
             return;
         }
+        if self.closing && self.worker.is_busy() {
+            return;
+        }
         if self.closing && self.dirty() {
             self.ask_before_closing(ctx);
         }
-        if self.closing && !self.dirty() && self.trial.is_none() {
+        if self.closing && !self.dirty() && !self.worker.is_busy() && self.trial.is_none() {
             self.closing = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -533,8 +587,6 @@ impl App {
         let (save, discard, stay) = dialog.inner;
         if save {
             self.save(ctx);
-            // After a failed save the window stays, with the reason in its top bar.
-            self.closing = !self.dirty();
         } else if discard {
             self.discard(ctx);
         } else if stay || dialog.should_close() {
@@ -721,7 +773,7 @@ impl App {
         });
         ui.separator();
         if let Some(new) = change {
-            self.apply(opt, path, new);
+            self.apply(ui.ctx(), opt, path, new);
         }
     }
 
@@ -794,6 +846,33 @@ impl App {
     }
 }
 
+/// Ends previews recorded by an earlier run that did not exit cleanly.
+fn clear_leftover_previews(
+    umbriel: &Umbriel,
+    store: &Store,
+    text: &Text,
+    previewed: &mut BTreeSet<Vec<String>>,
+    message: &mut String,
+) {
+    let stale = match store.previews() {
+        Ok(stale) if stale.is_empty() => return,
+        Ok(stale) => stale,
+        Err(error) => {
+            *message = text.error(&error);
+            return;
+        }
+    };
+    for path in stale {
+        if let Err(error) = umbriel.end_stale_preview(&path) {
+            *message = text.with("preview-end-failed", &[("reason", &text.error(&error))]);
+            previewed.insert(path);
+        }
+    }
+    if let Err(error) = store.save_previews(previewed) {
+        *message = text.error(&error);
+    }
+}
+
 /// What the setting does now where that is known, so that "Set" changes nothing by itself.
 fn initial(field: &Field) -> Value {
     if let Some(monitor) = field.monitor {
@@ -822,16 +901,17 @@ impl eframe::App for App {
     /// Unlike `ui`, this also runs while the window is hidden. The question then waits until the
     /// window is shown again.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_worker(ctx);
         let close = ctx.input(|i| i.viewport().close_requested());
         let mut settled = true;
         if let Some(outcome) = self.trial.as_ref().and_then(Trial::expired) {
             self.trial = None;
-            settled = self.show_outcome(outcome);
+            settled = self.show_outcome(Some(ctx), outcome);
         } else if close {
             // Closing the window is not a decision to keep the changes.
-            settled = self.finish_trial(Answer::Undo);
+            settled = self.finish_trial(Some(ctx), Answer::Undo);
         }
-        if close && (!settled || self.dirty() || self.unfinished.get()) {
+        if close && (!settled || self.dirty() || self.unfinished.get() || self.worker.is_busy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // If undoing failed, stay so that the reason can be read.
             self.closing = settled;
@@ -848,13 +928,19 @@ impl eframe::App for App {
                 );
                 let dirty = self.dirty();
                 if ui
-                    .add_enabled(dirty, egui::Button::new(self.text.get("save")))
+                    .add_enabled(
+                        dirty && !self.saving && !self.planning,
+                        egui::Button::new(self.text.get("save")),
+                    )
                     .clicked()
                 {
                     self.save(ui.ctx());
                 }
                 if ui
-                    .add_enabled(dirty, egui::Button::new(self.text.get("discard")))
+                    .add_enabled(
+                        dirty && !self.saving,
+                        egui::Button::new(self.text.get("discard")),
+                    )
                     .clicked()
                 {
                     self.discard(ui.ctx());
@@ -915,8 +1001,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.finish_trial(Answer::Undo);
-        self.end_previews();
+        self.finish_trial(None, Answer::Undo);
+        self.end_previews(None);
+        let _ = self.worker.finish();
     }
 }
 
@@ -1000,9 +1087,9 @@ mod tests {
         let (_temp, store) = setup();
         let mut ui = harness(&store);
         ui.get_by_label("Back up and set up…").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Back up and continue").click();
-        ui.run();
+        settle(&mut ui);
         assert_eq!(store.status().unwrap(), Status::Managed);
         let backup = store.backups().unwrap().remove(0);
         assert_eq!(
@@ -1014,7 +1101,7 @@ mod tests {
         ui.run();
         ui.get_by_label("Unsaved changes");
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
         assert!(!store.load().unwrap().owned.contains_key("appearance"));
         assert_eq!(store.status().unwrap(), Status::Managed);
@@ -1079,11 +1166,11 @@ mod tests {
         check(&ui);
         ui.get_by_label(&format!("{MARK}Back up and set up…"))
             .click();
-        ui.run();
+        settle(&mut ui);
         check(&ui);
         ui.get_by_label(&format!("{MARK}Back up and continue"))
             .click();
-        ui.run();
+        settle(&mut ui);
         for section in ui.state().sections.clone() {
             ui.state_mut().section = section;
             ui.run();
@@ -1119,7 +1206,7 @@ mod tests {
         ui.run();
         set_scale(&mut ui);
         ui.get_by_label(&format!("{MARK}Save")).click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label(&format!("{MARK}{KEEP}"));
         check(&ui);
     }
@@ -1190,9 +1277,35 @@ mod tests {
         root.events.push(egui::ViewportEvent::Close);
     }
 
+    /// Waits for background `umbriel` commands to finish and processes their results.
+    pub(super) fn settle(ui: &mut Harness<'static, App>) {
+        ui.step();
+        let start = std::time::Instant::now();
+        while ui.state().worker.is_busy() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "worker did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            ui.step();
+        }
+        ui.run();
+    }
+
     /// Whether the window closes once everything that was clicked or requested is handled.
     pub(super) fn closes(ui: &mut Harness<'static, App>) -> bool {
-        for _ in 0..8 {
+        let start = std::time::Instant::now();
+        let mut idle_steps = 0;
+        while idle_steps < 8 {
+            if ui.state().worker.is_busy() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "worker did not finish"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            } else {
+                idle_steps += 1;
+            }
             let requested = ui.input().viewport().close_requested();
             ui.step();
             let commands = &ui.output().viewport_output[&egui::ViewportId::ROOT].commands;
@@ -1496,7 +1609,7 @@ mod tests {
         ui.state_mut().patience = patience;
         set_scale(&mut ui);
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         assert_eq!(saved_scale(&store), Some(2.0));
         (temp, store, ui)
     }
@@ -1551,7 +1664,7 @@ mod tests {
         value::set(&mut ui.state_mut().loaded.owned, &gap, 9.into());
         set_scale(&mut ui);
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         assert_eq!(saved_gap(&store), 9.into());
         ui.get_by_label("Undo").click();
         ui.run();
@@ -1651,7 +1764,7 @@ mod tests {
         value::set(&mut ui.state_mut().loaded.owned, &gap, 9.into());
         ui.run();
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
         assert!(ui.query_by_label(KEEP).is_none());
         assert!(close_window(&mut ui));
@@ -1680,7 +1793,7 @@ mod tests {
         assert!(ui.state().previewed.is_empty());
 
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Saved.");
         ui.get_by_label("Keep changes").click();
         ui.run();
@@ -1706,7 +1819,7 @@ mod tests {
         assert!((0.3..0.45).contains(&value), "{value}");
         assert_eq!(value, (value * 1000.0).round() / 1000.0);
         ui.get_by_label("Save").click();
-        ui.run();
+        settle(&mut ui);
         assert_eq!(
             store.load().unwrap().owned["appearance"]["drag_opacity"],
             value.into()
@@ -1797,7 +1910,7 @@ mod tests {
         let (_temp, store) = setup();
         let mut ui = harness(&store);
         ui.get_by_label("Back up and set up…").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Cancel").click();
         ui.run();
         assert_eq!(fs::read_to_string(store.root()).unwrap(), ORIGINAL);
@@ -1882,9 +1995,9 @@ mod tests {
         assert!(!ui.state().dirty());
 
         ui.get_by_label("Back up and set up…").click();
-        ui.run();
+        settle(&mut ui);
         ui.get_by_label("Back up and continue").click();
-        ui.run();
+        settle(&mut ui);
         assert_eq!(store.status().unwrap(), Status::Managed);
         assert_eq!(saved_gap(&store), 3.into());
     }
@@ -1931,5 +2044,188 @@ mod tests {
         ui.run();
         ui.get_by_label(RESTORE);
         assert_eq!(store.backups().unwrap().len(), 1);
+    }
+
+    /// Creates a wrapper script around the real `umbriel` binary that runs `body` first.
+    fn wrapped_umbriel(temp: &tempfile::TempDir, body: &str, timeout: Duration) -> Umbriel {
+        use std::os::unix::fs::PermissionsExt;
+
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|folder| folder.join("umbriel"))
+            .find(|path| path.is_file())
+            .expect("umbriel is installed");
+        let script = temp.path().join("fake-umbriel");
+        let contents = format!(
+            "#!/bin/sh\nREAL=\"{}\"\n{body}\nexec \"$REAL\" \"$@\"\n",
+            real.display()
+        );
+        fs::write(&script, contents).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        Umbriel::isolated(script, vec![("PATH".into(), path_env)]).with_timeout(timeout)
+    }
+
+    fn managed_with(
+        temp: &tempfile::TempDir,
+        config: &str,
+        umbriel: Umbriel,
+        preview: bool,
+    ) -> (Store, Harness<'static, App>) {
+        let store = Store {
+            config_dir: temp.path().join("config"),
+            state_dir: temp.path().join("state"),
+        };
+        fs::create_dir_all(&store.config_dir).unwrap();
+        fs::write(store.root(), config).unwrap();
+        let real = Umbriel::default();
+        let sections = real.schema().unwrap().sections();
+        store
+            .take_over(&store.plan(&sections, &real).unwrap())
+            .unwrap();
+        let opened = store.clone();
+        let mut ui = Harness::builder()
+            .with_size([1000.0, 1400.0])
+            .build_eframe(move |cc| {
+                sidebar::install_icons(&cc.egui_ctx);
+                App::new(umbriel, opened, preview, Text::new("en-US")).unwrap()
+            });
+        ui.state_mut().monitors = vec![monitor("DP-1", 0)];
+        (store, ui)
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe06_window_keeps_drawing_while_command_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let started = temp.path().join("started");
+        let release = temp.path().join("release");
+        let body = format!(
+            "if [ \"$1\" = config ] && [ \"$2\" = set ]; then\n\
+               : > \"{}\"\n\
+               while [ ! -f \"{}\" ]; do sleep 0.01; done\n\
+               exit 0\n\
+             fi",
+            started.display(),
+            release.display(),
+        );
+        let umbriel = wrapped_umbriel(&temp, &body, Duration::from_secs(5));
+        let (_store, mut ui) = managed_with(&temp, "[layout]\ngap = 3\n", umbriel, true);
+
+        // Trigger a live preview edit via the UI.
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("17".into()));
+        ui.run();
+        ui.key_press(egui::Key::Enter);
+        ui.step();
+
+        // Wait until the background `umbriel config set` process is actively running.
+        let wait = std::time::Instant::now();
+        while !started.exists() {
+            assert!(
+                wait.elapsed() < Duration::from_secs(5),
+                "command did not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // While the command is blocked, the window keeps drawing and responding to input.
+        assert!(ui.state().worker.is_busy());
+        let draw_start = std::time::Instant::now();
+        ui.get_by_label("Graphics cards").click();
+        for _ in 0..5 {
+            ui.step();
+        }
+        assert!(draw_start.elapsed() < Duration::from_secs(1));
+        assert_eq!(ui.state().section, "drm");
+        assert!(ui.state().worker.is_busy());
+
+        // Release the blocked command and verify it finishes cleanly.
+        fs::write(&release, "").unwrap();
+        settle(&mut ui);
+        assert!(!ui.state().worker.is_busy());
+        assert_eq!(ui.state().message, "");
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(17.into()));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe06_stuck_command_ends_after_time_limit_with_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let body = "if [ \"$1\" = config ] && { [ \"$2\" = set ] || [ \"$2\" = validate ]; }; then\n\
+                      exec sleep 30\n\
+                    fi";
+        let umbriel = wrapped_umbriel(&temp, body, Duration::from_millis(200));
+        let (_store, mut ui) = managed_with(&temp, "[layout]\ngap = 3\n", umbriel, true);
+
+        // 1. A stuck preview ends after the time limit, shows a message, and undoes the edit.
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("17".into()));
+        ui.run();
+        let start = std::time::Instant::now();
+        ui.key_press(egui::Key::Enter);
+        settle(&mut ui);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        ui.get_by_label_contains("Umbriel did not answer in time.");
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(3.into()));
+        assert!(!ui.state().dirty());
+        assert!(ui.state().previewed.is_empty());
+
+        // 2. A stuck save ends after the time limit, shows a message, and keeps unsaved changes.
+        let path = ["output", "DP-1", "scale"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &path, 2.0.into());
+        ui.run();
+        let start = std::time::Instant::now();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        ui.get_by_label("Not saved. Umbriel did not answer in time.");
+        assert!(ui.state().dirty());
+        assert!(!ui.state().saving);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe06_previews_are_applied_in_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("order.log");
+        // Make earlier previews slower than later ones; an unordered runner would apply them
+        // backwards, while a FIFO queue applies 11, then 12, then 13.
+        let body = format!(
+            "if [ \"$1\" = config ] && [ \"$2\" = set ]; then\n\
+               case \"$4\" in\n\
+                 11) sleep 0.12 ;;\n\
+                 12) sleep 0.05 ;;\n\
+               esac\n\
+               printf '%s\\n' \"$4\" >> \"{}\"\n\
+               exit 0\n\
+             fi",
+            log.display(),
+        );
+        let umbriel = wrapped_umbriel(&temp, &body, Duration::from_secs(5));
+        let (_store, mut ui) = managed_with(&temp, "[layout]\ngap = 3\n", umbriel, true);
+
+        ui.state_mut().search = "layout.gap".into();
+        ui.run();
+        for value in ["11", "12", "13"] {
+            ui.get_by_role(egui::accesskit::Role::SpinButton).click();
+            ui.step();
+            ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            ui.event(egui::Event::Text(value.into()));
+            ui.step();
+            ui.key_press(egui::Key::Enter);
+            ui.step();
+        }
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "");
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(13.into()));
+        assert_eq!(fs::read_to_string(&log).unwrap(), "11\n12\n13\n");
     }
 }
