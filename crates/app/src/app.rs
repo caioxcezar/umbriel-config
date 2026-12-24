@@ -2644,4 +2644,36 @@ mod tests {
         assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
         assert_eq!(owned(&ui, &["output", "DP-2", "scale"]), Some(1.5.into()));
     }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe07_stale_drift_event_before_sync_does_not_wedge_app() {
+        let (_temp, store, mut ui) = changed();
+        let layout_file = store.config_dir.join("sections/layout.toml");
+        let original = fs::read_to_string(&layout_file).unwrap();
+
+        // Queue a drift event from the watcher before `App::poll_watcher` runs, as happens when
+        // `watch_files` polls mid-`Store::install`.
+        fs::write(&layout_file, "[layout]\ngap = 5\n").unwrap();
+        ui.state().watcher.check_files_and_wait();
+
+        // Restore the file to match `last-written.json` and sync status as `reload()` does after a
+        // save, setup, restore, or trial undo completes.
+        fs::write(&layout_file, &original).unwrap();
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        ui.state_mut().set_status(Status::Managed);
+
+        // Polling the watcher must discard the stale drift event and keep the app editable.
+        ui.run();
+        assert_eq!(ui.state().status, Status::Managed);
+        assert!(ui.state().editable());
+        assert!(ui.query_by_label("Back up and read again…").is_none());
+
+        // A genuine outside edit afterwards is still noticed.
+        fs::write(&layout_file, "[layout]\ngap = 12\n").unwrap();
+        ui.state().watcher.check_files_and_wait();
+        ui.run();
+        assert!(matches!(ui.state().status, Status::Drifted(_)));
+        ui.get_by_label("Back up and read again…");
+    }
 }

@@ -14,21 +14,31 @@ use umbriel_config_core::umbriel::{OutputKiller, Umbriel};
 /// How often configuration files are checked and how long monitor reconnection waits.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
 
+#[derive(Debug, PartialEq)]
 pub enum WatchEvent {
     Status(Status),
     Monitors(Vec<Monitor>),
 }
 
+enum QueuedEvent {
+    Status { generation: u64, status: Status },
+    Monitors(Vec<Monitor>),
+}
+
 enum FileCommand {
-    Sync(Status),
+    Sync {
+        generation: u64,
+        status: Status,
+    },
     #[cfg(test)]
-    CheckNow,
+    CheckNow(Option<Sender<()>>),
 }
 
 /// Runs lightweight background threads for file drift and monitor hotplug/unplug.
 pub struct Watcher {
     ctx: Arc<OnceLock<egui::Context>>,
-    events: Receiver<WatchEvent>,
+    events: Receiver<QueuedEvent>,
+    status_generation: u64,
     file_tx: Option<Sender<FileCommand>>,
     monitor_stop: Arc<AtomicBool>,
     monitor_tx: Option<Sender<()>>,
@@ -80,6 +90,7 @@ impl Watcher {
         Self {
             ctx,
             events,
+            status_generation: 0,
             file_tx: Some(file_tx),
             monitor_stop,
             monitor_tx: Some(monitor_tx),
@@ -93,19 +104,43 @@ impl Watcher {
     }
 
     pub fn try_recv(&self) -> Option<WatchEvent> {
-        self.events.try_recv().ok()
+        loop {
+            match self.events.try_recv().ok()? {
+                QueuedEvent::Status { generation, status } => {
+                    if generation == self.status_generation {
+                        return Some(WatchEvent::Status(status));
+                    }
+                }
+                QueuedEvent::Monitors(monitors) => {
+                    return Some(WatchEvent::Monitors(monitors));
+                }
+            }
+        }
     }
 
-    pub fn sync_status(&self, status: Status) {
+    pub fn sync_status(&mut self, status: Status) {
+        self.status_generation += 1;
         if let Some(tx) = &self.file_tx {
-            let _ = tx.send(FileCommand::Sync(status));
+            let _ = tx.send(FileCommand::Sync {
+                generation: self.status_generation,
+                status,
+            });
         }
     }
 
     #[cfg(test)]
     pub fn check_files_now(&self) {
         if let Some(tx) = &self.file_tx {
-            let _ = tx.send(FileCommand::CheckNow);
+            let _ = tx.send(FileCommand::CheckNow(None));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn check_files_and_wait(&self) {
+        let (done_tx, done_rx) = mpsc::channel();
+        if let Some(tx) = &self.file_tx {
+            let _ = tx.send(FileCommand::CheckNow(Some(done_tx)));
+            let _ = done_rx.recv();
         }
     }
 
@@ -141,18 +176,23 @@ fn watch_files(
     mut last: Status,
     interval: Duration,
     cmd_rx: Receiver<FileCommand>,
-    events: Sender<WatchEvent>,
+    events: Sender<QueuedEvent>,
     ctx: Arc<OnceLock<egui::Context>>,
 ) {
+    let mut generation = 0u64;
     loop {
-        let check = match cmd_rx.recv_timeout(interval) {
-            Ok(FileCommand::Sync(status)) => {
+        let (check, done): (bool, Option<Sender<()>>) = match cmd_rx.recv_timeout(interval) {
+            Ok(FileCommand::Sync {
+                generation: next,
+                status,
+            }) => {
+                generation = next;
                 last = status;
-                false
+                (false, None)
             }
             #[cfg(test)]
-            Ok(FileCommand::CheckNow) => true,
-            Err(RecvTimeoutError::Timeout) => true,
+            Ok(FileCommand::CheckNow(done)) => (true, done),
+            Err(RecvTimeoutError::Timeout) => (true, None),
             Err(RecvTimeoutError::Disconnected) => break,
         };
         if check
@@ -160,9 +200,15 @@ fn watch_files(
             && status != last
         {
             last = status.clone();
-            if events.send(WatchEvent::Status(status)).is_ok() {
+            if events
+                .send(QueuedEvent::Status { generation, status })
+                .is_ok()
+            {
                 wake(&ctx);
             }
+        }
+        if let Some(done) = done {
+            let _ = done.send(());
         }
     }
 }
@@ -175,7 +221,7 @@ fn watch_monitors(
     stop: Arc<AtomicBool>,
     stop_rx: Receiver<()>,
     killer_slot: Arc<Mutex<Option<OutputKiller>>>,
-    events: Sender<WatchEvent>,
+    events: Sender<QueuedEvent>,
     ctx: Arc<OnceLock<egui::Context>>,
 ) {
     let mut connected_once = !last.is_empty();
@@ -199,7 +245,7 @@ fn watch_monitors(
                     connected_once = true;
                     if monitors != last {
                         last = monitors.clone();
-                        if events.send(WatchEvent::Monitors(monitors)).is_ok() {
+                        if events.send(QueuedEvent::Monitors(monitors)).is_ok() {
                             wake(&ctx);
                         }
                     }
@@ -215,7 +261,7 @@ fn watch_monitors(
             // If the compositor exited after we were connected, clear connected monitors.
             if (got_event || connected_once) && !last.is_empty() && umbriel.monitors().is_err() {
                 last.clear();
-                if events.send(WatchEvent::Monitors(Vec::new())).is_ok() {
+                if events.send(QueuedEvent::Monitors(Vec::new())).is_ok() {
                     wake(&ctx);
                 }
             }
@@ -224,5 +270,78 @@ fn watch_monitors(
             Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn managed_store(dir: &tempfile::TempDir, content: &str) -> Store {
+        let store = Store {
+            config_dir: dir.path().join("config"),
+            state_dir: dir.path().join("state"),
+        };
+        fs::create_dir_all(&store.config_dir).unwrap();
+        fs::create_dir_all(&store.state_dir).unwrap();
+        fs::write(store.root(), content).unwrap();
+        let manifest: BTreeMap<&str, &str> = BTreeMap::from([("config.toml", content)]);
+        fs::write(
+            store.state_dir.join("last-written.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        store
+    }
+
+    #[test]
+    fn stale_status_event_before_sync_is_discarded_and_later_drift_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = managed_store(&dir, "[layout]\ngap = 3\n");
+        let umbriel = Umbriel::isolated(PathBuf::from("/nonexistent/umbriel"), vec![]);
+        let mut watcher = Watcher::start(
+            store.clone(),
+            umbriel,
+            Status::Managed,
+            Vec::new(),
+            Duration::from_secs(60),
+        );
+
+        // Simulate a poll observing mid-save drift before `last-written.json` is updated.
+        let updated = "[layout]\ngap = 9\n";
+        fs::write(store.root(), updated).unwrap();
+        watcher.check_files_and_wait();
+
+        // Now the save finishes (manifest matches disk) and the app syncs `Status::Managed`.
+        let manifest: BTreeMap<&str, &str> = BTreeMap::from([("config.toml", updated)]);
+        fs::write(
+            store.state_dir.join("last-written.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store.status().unwrap(), Status::Managed);
+        watcher.sync_status(Status::Managed);
+
+        // The stale drift event queued before `sync_status` must be discarded.
+        assert_eq!(watcher.try_recv(), None);
+
+        // A poll while managed produces nothing.
+        watcher.check_files_and_wait();
+        assert_eq!(watcher.try_recv(), None);
+
+        // A genuine outside edit after the sync is still reported.
+        fs::write(store.root(), "[layout]\ngap = 12\n").unwrap();
+        watcher.check_files_and_wait();
+        assert_eq!(
+            watcher.try_recv(),
+            Some(WatchEvent::Status(Status::Drifted(vec![
+                "config.toml".into()
+            ])))
+        );
     }
 }
