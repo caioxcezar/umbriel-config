@@ -106,3 +106,6 @@ choice-top_left = Top left
 choice-top_right = Top right
 choice-bottom_left = Bottom left
 choice-bottom_right = Bottom right
+choice-photo = Photo
+choice-video = Video
+choice-game = Game

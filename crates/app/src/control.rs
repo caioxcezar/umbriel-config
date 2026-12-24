@@ -203,7 +203,9 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
 }
 
 fn names_monitor(opt: &Opt) -> bool {
-    opt.path.ends_with(".map_to_output") || opt.path.ends_with(".xwayland_primary_output")
+    opt.path.ends_with(".map_to_output")
+        || opt.path.ends_with(".xwayland_primary_output")
+        || opt.path.ends_with(".default_output")
 }
 
 /// A sensible value to start from when a setting has none.
@@ -464,6 +466,9 @@ impl Field<'_> {
                     Some("screen" | "screen_cast" | "screen_effect" | "screen_cast_effect") => {
                         "screen"
                     }
+                    Some("backdrop_effect") => "backdrop",
+                    Some("border_effect") => "border",
+                    Some("window_effect") => "window",
                     Some(kind) => kind,
                     None => "",
                 };
