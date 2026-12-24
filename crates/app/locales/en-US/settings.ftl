@@ -973,6 +973,27 @@ setting-window_rule-title_bar_minimize_glyph = Minimize icon color
 setting-window_rule-title_bar_minimize_glyph_hover = Minimize icon hover color
     .description = Color of the minimize icon when pointing at it.
 
+# Settings each panel rule can have.
+setting-layer_rule-match-namespace = Panel
+    .description = Matches panels by their name (namespace). Regular expressions are supported.
+setting-layer_rule-match-layer = Layer
+    .description = Matches panels placed on this stacking layer, from background up to overlay.
+setting-layer_rule-match-at_startup = At startup
+    .description = Only applies while Umbriel is starting up.
+
+setting-layer_rule-blur = Blur
+    .description = Blur what is behind matching see-through panels.
+setting-layer_rule-blur_ignore_alpha = Blur transparency threshold
+    .description = Skip blurring pixels more transparent than this value.
+setting-layer_rule-blur_optimized = Faster blur
+    .description = Reuse the shared blurred background for matching panels.
+setting-layer_rule-blur_popups = Blur popups
+    .description = Also blur behind popup menus of matching panels.
+setting-layer_rule-dim_behind = Dim behind panel
+    .description = Darken everything behind matching panels. 0 turns it off.
+setting-layer_rule-block_capture = Hide from screen sharing
+    .description = Keep matching panels out of screenshots and screen sharing.
+
 # Pages of this app, below the sections of Umbriel.
 section-app-backups = Backups
     .description = Go back to earlier files

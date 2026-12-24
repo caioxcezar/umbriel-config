@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::layout;
 use umbriel_config_core::merge::Loaded;
 use umbriel_config_core::monitors::{Monitor, number, position};
@@ -47,6 +48,9 @@ pub struct App {
     /// Currently open windows reported by Umbriel, for window rules.
     open_windows: Vec<OpenWindow>,
     refreshing_windows: bool,
+    /// Currently open panels reported by Umbriel, for panel rules.
+    open_layers: Vec<OpenLayer>,
+    refreshing_layers: bool,
     /// What shortcuts and screen corners can do.
     actions: Rc<Vec<Action>>,
     /// The one whose settings are shown, counted over connected and then absent ones.
@@ -107,6 +111,7 @@ impl App {
         // Without a running compositor, only monitors in the configuration are shown.
         let monitors = umbriel.monitors().unwrap_or_default();
         let open_windows = umbriel.windows().unwrap_or_default();
+        let open_layers = umbriel.layers().unwrap_or_default();
         let watcher = Watcher::start(
             store.clone(),
             umbriel.clone(),
@@ -125,6 +130,8 @@ impl App {
             monitors,
             open_windows,
             refreshing_windows: false,
+            open_layers,
+            refreshing_layers: false,
             // Without the list, actions can still be written as text.
             actions: Rc::new(umbriel.actions().unwrap_or_default()),
             monitor: 0,
@@ -165,6 +172,14 @@ impl App {
         }
         self.refreshing_windows = true;
         self.worker.send(Some(ctx.clone()), Job::RefreshWindows);
+    }
+
+    pub(super) fn refresh_layers(&mut self, ctx: &egui::Context) {
+        if self.refreshing_layers {
+            return;
+        }
+        self.refreshing_layers = true;
+        self.worker.send(Some(ctx.clone()), Job::RefreshLayers);
     }
 
     fn dirty(&self) -> bool {
@@ -460,6 +475,13 @@ impl App {
                 match result {
                     Ok(windows) => self.open_windows = windows,
                     Err(_) => self.open_windows.clear(),
+                }
+            }
+            Event::LayersRefreshed(result) => {
+                self.refreshing_layers = false;
+                match result {
+                    Ok(layers) => self.open_layers = layers,
+                    Err(_) => self.open_layers.clear(),
                 }
             }
         }
@@ -1121,6 +1143,8 @@ impl eframe::App for App {
         if let Some(section) = chosen {
             if section == "window_rule" {
                 self.refresh_windows(ui.ctx());
+            } else if section == "layer_rule" {
+                self.refresh_layers(ui.ctx());
             }
             self.section = section;
             self.search.clear();
