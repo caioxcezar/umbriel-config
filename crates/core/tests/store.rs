@@ -221,7 +221,13 @@ fn rejected_takeover_and_save_change_nothing() {
         .unwrap();
     let mut loaded = store.load().unwrap();
     value::set(&mut loaded.owned, &path("layout.gap"), Value::Integer(20));
-    let result = store.save(&loaded.owned, &loaded.external, &sections(), &Reject);
+    let result = store.save(
+        &loaded.owned,
+        &loaded.external,
+        &loaded.effect_includes,
+        &sections(),
+        &Reject,
+    );
     assert!(matches!(result, Err(Error::Rejected(_))));
     assert_eq!(store.status().unwrap(), Status::Managed);
     let gap = value::get(&store.load().unwrap().owned, &path("layout.gap"))
@@ -263,11 +269,23 @@ fn save_refuses_new_warnings_but_allows_old_ones() {
         Value::String("master".into()),
     );
     store
-        .save(&loaded.owned, &loaded.external, &sections(), &WarnAboutGap)
+        .save(
+            &loaded.owned,
+            &loaded.external,
+            &loaded.effect_includes,
+            &sections(),
+            &WarnAboutGap,
+        )
         .unwrap();
 
     value::set(&mut loaded.owned, &path("layout.gap"), Value::Integer(12));
-    let result = store.save(&loaded.owned, &loaded.external, &sections(), &WarnAboutGap);
+    let result = store.save(
+        &loaded.owned,
+        &loaded.external,
+        &loaded.effect_includes,
+        &sections(),
+        &WarnAboutGap,
+    );
     assert!(matches!(result, Err(Error::Rejected(_))));
 }
 
@@ -286,7 +304,13 @@ fn save_refuses_to_overwrite_outside_edits() {
 
     let drifted = vec!["sections/layout.toml".to_owned()];
     assert_eq!(store.status().unwrap(), Status::Drifted(drifted));
-    let result = store.save(&loaded.owned, &loaded.external, &sections(), &Accept);
+    let result = store.save(
+        &loaded.owned,
+        &loaded.external,
+        &loaded.effect_includes,
+        &sections(),
+        &Accept,
+    );
     assert!(matches!(result, Err(Error::Drifted(_))));
 
     // Taking over again adopts the edit, with a second backup.
@@ -393,7 +417,13 @@ fn safe03_undo_restores_the_files_from_before_a_save() {
     let mut newer = sections();
     newer.push("new_section".into());
     let saved = store
-        .save(&loaded.owned, &loaded.external, &newer, &Accept)
+        .save(
+            &loaded.owned,
+            &loaded.external,
+            &loaded.effect_includes,
+            &newer,
+            &Accept,
+        )
         .unwrap();
     let added = store.config_dir.join("sections/new_section.toml");
     assert!(added.exists());
@@ -414,7 +444,13 @@ fn safe03_undo_refuses_to_overwrite_outside_edits() {
         .unwrap();
     let loaded = store.load().unwrap();
     let saved = store
-        .save(&loaded.owned, &loaded.external, &sections(), &Accept)
+        .save(
+            &loaded.owned,
+            &loaded.external,
+            &loaded.effect_includes,
+            &sections(),
+            &Accept,
+        )
         .unwrap();
     let edited = store.config_dir.join("sections/layout.toml");
     fs::write(&edited, "[layout]\ngap = 7\n").unwrap();
@@ -738,4 +774,163 @@ fn safe05_corrupt_previews_file_returns_parse_error() {
     fs::create_dir_all(&store.state_dir).unwrap();
     fs::write(store.state_dir.join("previews.json"), "not json").unwrap();
     assert!(matches!(store.previews(), Err(Error::Parse(..))));
+}
+
+#[test]
+fn look01_bundled_effect_includes_live_in_sections_effects_toml() {
+    use umbriel_config_core::effects;
+
+    let (temp, store) = setup(&[("config.toml", "[appearance]\nprefer_no_csd = false\n")]);
+    let bundled_dir = temp.path().join("bundled/border/pulse");
+    fs::create_dir_all(&bundled_dir).unwrap();
+    fs::write(
+        bundled_dir.join("effect.toml"),
+        "[effects.preset.pulse]\nkind = \"border\"\nshader = \"shader.glsl\"\nspeed = 1.0\n",
+    )
+    .unwrap();
+    fs::write(bundled_dir.join("shader.glsl"), "// pulse").unwrap();
+
+    let bundled = effects::discover_in(&temp.path().join("bundled"));
+    assert_eq!(bundled.len(), 1);
+    let pulse = &bundled[0];
+
+    let mut secs = sections();
+    secs.push("effects".into());
+    store
+        .take_over(&store.plan(&secs, &Accept).unwrap())
+        .unwrap();
+
+    let mut loaded = store.load().unwrap();
+    effects::include_bundled(
+        &loaded.owned,
+        &mut loaded.effect_includes,
+        &loaded.external,
+        pulse,
+    );
+    value::set(
+        &mut loaded.owned,
+        &path("effects.border"),
+        Value::String("pulse".into()),
+    );
+    store
+        .save(
+            &loaded.owned,
+            &loaded.external,
+            &loaded.effect_includes,
+            &secs,
+            &Accept,
+        )
+        .unwrap();
+
+    let effects_toml = fs::read_to_string(store.config_dir.join("sections/effects.toml")).unwrap();
+    assert!(effects_toml.contains("[include]"));
+    assert!(effects_toml.contains(&pulse.include_path.to_string_lossy().into_owned()));
+    let external_toml =
+        fs::read_to_string(store.config_dir.join("sections/external.toml")).unwrap();
+    assert!(!external_toml.contains("pulse"));
+
+    // Reloading keeps the include in `effect_includes` (not `external`) and loads the preset into
+    // `effective`.
+    let reloaded = store.load().unwrap();
+    assert_eq!(reloaded.effect_includes, vec![pulse.include_path.clone()]);
+    assert!(reloaded.external.is_empty());
+    assert!(
+        reloaded
+            .effective
+            .get("effects")
+            .unwrap()
+            .get("preset")
+            .unwrap()
+            .get("pulse")
+            .is_some()
+    );
+    assert!(effects::owned_preset(&reloaded.owned, "pulse").is_none());
+    assert_eq!(store.status().unwrap(), Status::Managed);
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look01_bundled_effects_and_pools_validate_with_umbriel() {
+    use umbriel_config_core::effects;
+
+    let (_temp, store) = setup(&[("config.toml", "[appearance]\nprefer_no_csd = false\n")]);
+    let umbriel = Umbriel::default();
+    let secs = umbriel.schema().unwrap().sections();
+    store
+        .take_over(&store.plan(&secs, &umbriel).unwrap())
+        .unwrap();
+
+    let bundled = effects::discover();
+    let pulse = bundled
+        .iter()
+        .find(|b| b.name == "pulse")
+        .expect("pulse bundled effect");
+    let audio = bundled
+        .iter()
+        .find(|b| b.name == "audio")
+        .expect("audio bundled effect");
+
+    let mut loaded = store.load().unwrap();
+    // 1. Include pulse + audio, create a pool of both, and select the pool.
+    effects::add_pool(&mut loaded.owned, "my_borders", "border");
+    effects::add_pool_member(
+        &mut loaded.owned,
+        &mut loaded.effect_includes,
+        &loaded.external,
+        &bundled,
+        "my_borders",
+        &pulse.name,
+    );
+    effects::add_pool_member(
+        &mut loaded.owned,
+        &mut loaded.effect_includes,
+        &loaded.external,
+        &bundled,
+        "my_borders",
+        &audio.name,
+    );
+    value::set(
+        &mut loaded.owned,
+        &path("effects.border"),
+        Value::String("my_borders".into()),
+    );
+    store
+        .save(
+            &loaded.owned,
+            &loaded.external,
+            &loaded.effect_includes,
+            &secs,
+            &umbriel,
+        )
+        .unwrap();
+
+    // 2. Customize pulse's speed — replaces its include with owned `[effects.preset.pulse]` and
+    // still validates cleanly with Umbriel.
+    let mut loaded = store.load().unwrap();
+    effects::set_bundled_field(
+        &mut loaded.owned,
+        &mut loaded.effect_includes,
+        &mut loaded.external,
+        pulse,
+        &["speed"],
+        Value::Float(2.5),
+    );
+    store
+        .save(
+            &loaded.owned,
+            &loaded.external,
+            &loaded.effect_includes,
+            &secs,
+            &umbriel,
+        )
+        .unwrap();
+
+    let reloaded = store.load().unwrap();
+    assert_eq!(reloaded.effect_includes, vec![audio.include_path.clone()]);
+    assert_eq!(
+        effects::owned_preset(&reloaded.owned, "pulse")
+            .and_then(|p| p.get("speed"))
+            .and_then(Value::as_float),
+        Some(2.5)
+    );
 }

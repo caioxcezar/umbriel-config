@@ -70,6 +70,20 @@ impl Schema {
             .filter(move |o| o.path.starts_with(&prefix) && o.kind != "table")
     }
 
+    /// Leaf settings each effect preset (`effects.preset.<name>.*`) can have.
+    pub fn per_effect_preset(&self) -> impl Iterator<Item = &Opt> {
+        self.options
+            .iter()
+            .filter(|o| o.path.starts_with("effects.preset.<name>.") && o.kind != "table")
+    }
+
+    /// Leaf settings each effect group (`effects.pool.<name>.*`) can have.
+    pub fn per_effect_pool(&self) -> impl Iterator<Item = &Opt> {
+        self.options
+            .iter()
+            .filter(|o| o.path.starts_with("effects.pool.<name>.") && o.kind != "table")
+    }
+
     /// Top-level keys in alphabetical order, without `include`, which the app owns.
     pub fn sections(&self) -> Vec<String> {
         let names: std::collections::BTreeSet<_> = self

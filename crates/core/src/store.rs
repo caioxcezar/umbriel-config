@@ -159,7 +159,12 @@ impl Store {
 
     pub fn plan(&self, sections: &[String], validator: &dyn Validator) -> Result<Plan> {
         let loaded = self.load()?;
-        let files = layout::generate(&loaded.owned, &loaded.external, sections)?;
+        let files = layout::generate(
+            &loaded.owned,
+            &loaded.external,
+            &loaded.effect_includes,
+            sections,
+        )?;
         let (warnings, effective) = self.check(&files, validator)?;
         let keys: std::collections::BTreeSet<_> =
             loaded.effective.keys().chain(effective.keys()).collect();
@@ -202,11 +207,12 @@ impl Store {
         &self,
         values: &Table,
         external: &[External],
+        effect_includes: &[PathBuf],
         sections: &[String],
         validator: &dyn Validator,
     ) -> Result<Saved> {
         let previous = self.managed_files()?;
-        let files = layout::generate(values, external, sections)?;
+        let files = layout::generate(values, external, effect_includes, sections)?;
         let (warnings, _) = self.check(&files, validator)?;
         // Umbriel only warns about a wrong type or range and then ignores the value, so a warning
         // that was not there before means this save would not do what the user asked.

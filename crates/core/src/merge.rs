@@ -25,6 +25,8 @@ pub struct Loaded {
     pub absorbed: Vec<PathBuf>,
     /// Includes that belong to someone else: optional ones, and files outside the root's folder.
     pub external: Vec<External>,
+    /// Bundled effect files included from `sections/effects.toml` (CFG-001, UI-013).
+    pub effect_includes: Vec<PathBuf>,
     /// Required includes that do not exist.
     pub missing: Vec<PathBuf>,
 }
@@ -75,6 +77,10 @@ impl Walk<'_> {
         let (required, optional) = take_includes(&mut table, path)?;
         absolutize(&mut table, base_dir);
 
+        let effects_section = self.dir.join(crate::layout::SECTIONS).join("effects.toml");
+        let is_effects_section = path.canonicalize().unwrap_or_else(|_| path.to_owned())
+            == effects_section.canonicalize().unwrap_or(effects_section);
+
         let mut base = Table::new();
         let entries = required
             .iter()
@@ -83,6 +89,12 @@ impl Walk<'_> {
         for (raw, optional) in entries {
             let target = expand(raw, base_dir);
             if let Some(out) = &mut self.out {
+                if !optional && is_effects_section && !target.starts_with(self.dir) {
+                    if !out.effect_includes.contains(&target) {
+                        out.effect_includes.push(target);
+                    }
+                    continue;
+                }
                 if optional || !target.starts_with(self.dir) {
                     let external = External {
                         path: target,
