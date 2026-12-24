@@ -169,6 +169,23 @@ app-shortcut-conflict-in-use = Already used by another shortcut
 app-shortcut-conflict-same-app = Already used by another session of this app
 app-shortcut-conflict-other = Conflict: { $reason }
 
+env-help = Values passed to every app. Changes apply when you save, and take effect after you restart Umbriel.
+env-add = Add variable
+env-filter = Filter variables
+env-empty = No environment variables set.
+env-new-title = New variable
+env-new-add = Add
+env-name = Name
+env-value = Value
+env-name-for = Name for { $name }
+env-value-for = Value for { $name }
+env-remove-name = Remove { $name }
+env-error-empty = Enter a variable name.
+env-error-syntax = Variable names must start with a letter or underscore and use only ASCII letters, digits, and underscores.
+env-error-reserved = “{ $name }” is reserved by Umbriel and cannot be set here.
+env-error-duplicate = “{ $name }” is already in the list.
+env-error-nul = Values cannot contain a NUL character.
+
 monitors-help = Drag the monitors to match how they stand on your desk. Changes to monitors apply when you save.
 monitor-off = { $monitor }, off
 monitor-absent = { $monitor }, not connected
@@ -235,6 +252,7 @@ restore-unreadable = The backup is restored, but the app cannot read it. { $reas
 restore-failed = Could not restore the backup. { $reason }
 
 saved = Saved.
+saved-restart-env = Saved. Restart Umbriel for environment variable changes to take effect.
 not-saved = Not saved. { $reason }
 setup-done = Done.
 setup-done-backup = Done. Your files are backed up in { $folder }

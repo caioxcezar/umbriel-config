@@ -26,6 +26,7 @@ use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
 mod backups;
+mod environment;
 mod global_shortcuts;
 mod keybinds;
 mod list;
@@ -93,6 +94,7 @@ pub struct App {
     patience: Duration,
     keybinds: keybinds::State,
     global_shortcuts: global_shortcuts::State,
+    environment: environment::State,
     lists: list::State,
 }
 
@@ -174,6 +176,7 @@ impl App {
             patience: PATIENCE,
             keybinds: keybinds::State::default(),
             global_shortcuts: global_shortcuts::State::default(),
+            environment: environment::State::default(),
             lists: list::State::default(),
             umbriel,
             worker,
@@ -321,6 +324,7 @@ impl App {
         self.last_edit.clear();
         self.confirmed.clear();
         self.global_shortcuts.reset();
+        self.environment.reset();
         self.lists.reset();
         Ok(self.global_shortcuts.on_config_reloaded(
             &previous_saved,
@@ -515,6 +519,7 @@ impl App {
                 if generation != self.generation {
                     return;
                 }
+                let previous_environment = self.saved.get("environment").cloned();
                 let loaded = result.and_then(|saved| {
                     // First of all, because the picture may be gone from now on.
                     if monitors_changed {
@@ -534,7 +539,13 @@ impl App {
                         if global_shortcuts_changed {
                             self.refresh_global_shortcuts(ctx);
                         }
-                        self.message = self.text.get("saved");
+                        let environment_changed =
+                            self.saved.get("environment") != previous_environment.as_ref();
+                        self.message = if environment_changed {
+                            self.text.get("saved-restart-env")
+                        } else {
+                            self.text.get("saved")
+                        };
                         for warning in warnings {
                             self.message.push('\n');
                             self.message +=
@@ -694,6 +705,7 @@ impl App {
         control::action::forget_pending(ctx);
         self.keybinds.reset();
         self.global_shortcuts.reset();
+        self.environment.reset();
         self.lists.reset();
         self.loaded.owned = self.saved.clone();
         self.generation += 1;
@@ -882,7 +894,7 @@ impl App {
         }
     }
 
-    fn options(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
+    fn options(&mut self, ui: &mut egui::Ui) -> (bool, bool, bool) {
         let needle = self.search.trim().to_lowercase();
         let words: Vec<_> = needle.split_whitespace().collect();
         let shown: Vec<Opt> = self
@@ -909,6 +921,7 @@ impl App {
         );
         let mut keybinds_shown = false;
         let mut global_shortcuts_shown = false;
+        let mut environment_shown = false;
         for opt in shown {
             if opt.path == "output" {
                 self.arrange(ui, &known);
@@ -918,13 +931,16 @@ impl App {
             } else if opt.path == "global_shortcuts" {
                 global_shortcuts_shown = true;
                 self.global_shortcuts(ui, &opt, &known);
+            } else if opt.path == "environment" {
+                environment_shown = true;
+                self.environment(ui);
             } else if opt.kind == "array_of_tables" {
                 self.list_editor(ui, &opt, &known);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }
         }
-        (keybinds_shown, global_shortcuts_shown)
+        (keybinds_shown, global_shortcuts_shown, environment_shown)
     }
 
     fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
@@ -1270,6 +1286,7 @@ impl eframe::App for App {
         self.finish = finish;
         let mut keybinds_shown = false;
         let mut global_shortcuts_shown = false;
+        let mut environment_shown = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -1277,7 +1294,8 @@ impl eframe::App for App {
                     if self.section == sidebar::BACKUPS && self.search.trim().is_empty() {
                         self.backups(ui);
                     } else {
-                        (keybinds_shown, global_shortcuts_shown) = self.options(ui);
+                        (keybinds_shown, global_shortcuts_shown, environment_shown) =
+                            self.options(ui);
                     }
                 });
         });
@@ -1303,6 +1321,9 @@ impl eframe::App for App {
         }
         if !global_shortcuts_shown || finish {
             self.global_shortcuts.reset();
+        }
+        if !environment_shown || finish {
+            self.environment.reset();
         }
         self.confirm(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
