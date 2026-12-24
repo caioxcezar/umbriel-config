@@ -29,6 +29,8 @@ pub enum Error {
     NotManaged,
     NotABackup(std::path::PathBuf),
     CannotRunUmbriel(std::io::Error),
+    /// Umbriel did not exit within the configured time limit.
+    TimedOut,
     UnexpectedReply(String),
     /// A runtime change Umbriel refused, in its own words.
     Refused(String),

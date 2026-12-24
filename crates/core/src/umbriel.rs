@@ -1,8 +1,10 @@
 //! Calls to the installed `umbriel` binary.
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use toml::Value;
@@ -11,6 +13,9 @@ use crate::action::{self, Action};
 use crate::monitors::Monitor;
 use crate::schema::Schema;
 use crate::{Error, Result, value};
+
+/// How long any single `umbriel` call may take before it is ended.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Diagnostic {
@@ -36,6 +41,7 @@ pub struct Umbriel {
     binary: PathBuf,
     /// Replaces the inherited environment, which decides the session that calls reach.
     environment: Option<Vec<(OsString, OsString)>>,
+    timeout: Duration,
 }
 
 impl Default for Umbriel {
@@ -43,6 +49,7 @@ impl Default for Umbriel {
         Self {
             binary: "umbriel".into(),
             environment: None,
+            timeout: DEFAULT_TIMEOUT,
         }
     }
 }
@@ -53,7 +60,14 @@ impl Umbriel {
         Self {
             binary,
             environment: Some(environment),
+            timeout: DEFAULT_TIMEOUT,
         }
+    }
+
+    /// Limits how long each command may run before it is ended.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// Every call starts here, so that none escapes the chosen environment.
@@ -66,7 +80,38 @@ impl Umbriel {
     }
 
     fn run(&self, command: &mut Command) -> Result<Output> {
-        command.output().map_err(Error::CannotRunUmbriel)
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(Error::CannotRunUmbriel)?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let read_out = std::thread::spawn(move || read_pipe(stdout));
+        let read_err = std::thread::spawn(move || read_pipe(stderr));
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            match child.try_wait().map_err(Error::CannotRunUmbriel)? {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::TimedOut);
+                }
+                None => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                }
+            }
+        };
+        let stdout = read_out.join().unwrap_or_default();
+        let stderr = read_err.join().unwrap_or_default();
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
     }
 
     fn config(&self, args: &[&str]) -> Result<Output> {
@@ -144,6 +189,14 @@ impl Validator for Umbriel {
     }
 }
 
+fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        let _ = pipe.read_to_end(&mut bytes);
+    }
+    bytes
+}
+
 fn succeed(output: Output) -> Result<()> {
     if output.status.success() {
         return Ok(());
@@ -152,4 +205,30 @@ fn succeed(output: Output) -> Result<()> {
     Err(Error::Refused(
         String::from_utf8_lossy(&text).trim().to_owned(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn safe06_command_that_does_not_answer_ends_after_time_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("hang-umbriel");
+        fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)])
+            .with_timeout(Duration::from_millis(150));
+
+        let start = Instant::now();
+        let error = umbriel
+            .preview(&["layout".into(), "gap".into()], &Value::Integer(10))
+            .unwrap_err();
+        assert!(matches!(error, Error::TimedOut), "{error:?}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 }

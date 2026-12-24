@@ -4,7 +4,7 @@ use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::tests::{close_window, closes, managed, owned};
+use super::tests::{close_window, closes, managed, owned, settle};
 use super::*;
 
 type Window = Harness<'static, App>;
@@ -42,7 +42,7 @@ fn menu(ui: &mut Window, place: usize) {
 
 fn click(ui: &mut Window, label: &str) {
     ui.get_by_label(label).click();
-    ui.run();
+    settle(ui);
 }
 
 /// Picks by typing into the search field, which has the focus when the menu opens.

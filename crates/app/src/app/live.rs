@@ -11,7 +11,7 @@ use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
-use super::tests::{close_window, closes};
+use super::tests::{close_window, closes, settle};
 use super::*;
 
 const CONFIG: &str = "[general]\nxwayland = false\n[layout]\ngap = 3\n\
@@ -186,7 +186,7 @@ fn type_over(ui: &mut Harness<'static, App>, text: &str) {
     ui.event(egui::Event::Text(text.into()));
     ui.run();
     ui.key_press(egui::Key::Enter);
-    ui.run();
+    settle(ui);
 }
 
 /// Types a new gap into the number box beside the slider.
@@ -215,7 +215,7 @@ fn safe01_save_leaves_no_override() {
     let mut ui = session.open();
     type_gap(&mut ui, "17");
     ui.get_by_label("Save").click();
-    ui.run();
+    settle(&mut ui);
     ui.get_by_label("Saved.");
     session.assert_no_override("layout.gap");
     // The value now comes from the file.
@@ -229,7 +229,7 @@ fn safe01_discard_leaves_no_override() {
     let mut ui = session.open();
     type_gap(&mut ui, "17");
     ui.get_by_label("Discard").click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(session.get("layout.gap"), "3");
     session.assert_no_override("layout.gap");
 }
@@ -330,10 +330,10 @@ fn safe01_reset_without_a_default_ends_the_preview() {
     let mut ui = session.open();
     find(&mut ui, "animation.border.curve");
     ui.get_by_label("Set").click();
-    ui.run();
+    settle(&mut ui);
     assert!(session.get("animation.border.curve").contains("easeout"));
     ui.get_by_label("Reset").click();
-    ui.run();
+    settle(&mut ui);
     assert!(!ui.state().dirty());
     session.assert_no_override("animation.border.curve");
 }
@@ -346,19 +346,19 @@ fn safe01_reset_of_one_direction_keeps_the_other() {
     let mut ui = session.open();
     find(&mut ui, "input.mouse.scroll_factor.vertical");
     ui.get_by_label("Set").click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(
         session.scroll_factor(),
         serde_json::json!({ "horizontal": 2.0, "vertical": 1.0 })
     );
     ui.get_by_label("Reset").click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(
         session.scroll_factor(),
         serde_json::json!({ "horizontal": 2.0, "vertical": null })
     );
     ui.get_by_label("Discard").click();
-    ui.run();
+    settle(&mut ui);
     session.assert_no_override("input.mouse.scroll_factor");
 }
 
@@ -368,7 +368,7 @@ fn adjust_one_direction(session: &Session) -> Harness<'static, App> {
     let mut ui = session.open();
     find(&mut ui, "input.mouse.scroll_factor.vertical");
     ui.get_by_label("Set").click();
-    ui.run();
+    settle(&mut ui);
     ui.get_by_role(Role::SpinButton).click();
     ui.run();
     type_over(&mut ui, "3");
@@ -386,7 +386,7 @@ fn safe01_reset_of_an_adjusted_direction_reports_no_failure() {
     let session = Session::start();
     let mut ui = adjust_one_direction(&session);
     ui.get_by_label("Reset").click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(ui.state().message, "");
     assert_eq!(
         session.scroll_factor(),
@@ -394,7 +394,7 @@ fn safe01_reset_of_an_adjusted_direction_reports_no_failure() {
     );
     // The rest of the table is still previewed, and ends with everything else.
     ui.get_by_label("Discard").click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(ui.state().message, "");
     session.assert_no_override("input.mouse.scroll_factor");
 }
@@ -405,7 +405,7 @@ fn safe01_discard_of_an_adjusted_direction_reports_no_failure() {
     let session = Session::start();
     let mut ui = adjust_one_direction(&session);
     ui.get_by_label("Discard").click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(ui.state().message, "");
     assert_eq!(session.get("input.mouse.scroll_factor"), "2.0");
     session.assert_no_override("input.mouse.scroll_factor");
@@ -417,7 +417,7 @@ fn safe01_save_of_an_adjusted_direction_reports_no_failure() {
     let session = Session::start();
     let mut ui = adjust_one_direction(&session);
     ui.get_by_label("Save").click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(ui.state().message, "Saved.");
     session.assert_no_override("input.mouse.scroll_factor");
     // The value now comes from the file.
@@ -438,11 +438,11 @@ fn safe01_reset_of_both_directions_ends_each_preview() {
     // The first of the three rows is the setting for both directions.
     find(&mut ui, "input.mouse.scroll_factor");
     ui.get_by_label("Reset").click();
-    ui.run();
+    settle(&mut ui);
     for direction in ["horizontal", "vertical"] {
         find(&mut ui, &format!("input.mouse.scroll_factor.{direction}"));
         ui.get_by_label("Set").click();
-        ui.run();
+        settle(&mut ui);
     }
     assert_eq!(ui.state().previewed.len(), 2);
     assert_eq!(
@@ -451,7 +451,7 @@ fn safe01_reset_of_both_directions_ends_each_preview() {
     );
     find(&mut ui, "input.mouse.scroll_factor");
     ui.get_all_by_label("Reset").next().unwrap().click();
-    ui.run();
+    settle(&mut ui);
     assert_eq!(ui.state().message, "");
     let owned = &ui.state().loaded.owned;
     let path = ["input", "mouse", "scroll_factor"].map(str::to_owned);
@@ -491,7 +491,7 @@ fn safe03_without_an_answer_umbriel_uses_the_previous_monitor_settings() {
     value::set(&mut ui.state_mut().loaded.owned, &path, 2.0.into());
     ui.run();
     ui.get_by_label("Save").click();
-    ui.run();
+    settle(&mut ui);
     ui.get_by_label("Keep these changes?");
     wait_for_scale(2.0);
     // No frame is drawn while waiting.
@@ -538,7 +538,7 @@ fn key01_a_picked_action_is_previewed_and_a_refused_one_undone() {
     let mut ui = session.open();
     find(&mut ui, KEY);
     ui.get_by_label("Set").click();
-    ui.run();
+    settle(&mut ui);
     assert!(session.get(KEY).contains("overview-open"));
     for (typed, accepted) in [("workspace-next", true), ("no-such-action", false)] {
         ui.get_by_role(Role::ComboBox).click();
@@ -555,7 +555,7 @@ fn key01_a_picked_action_is_previewed_and_a_refused_one_undone() {
         assert_eq!(shown.as_deref(), Some("Next workspace"));
     }
     ui.get_by_label("Discard").click();
-    ui.run();
+    settle(&mut ui);
     session.assert_no_override(KEY);
 }
 
@@ -573,17 +573,17 @@ fn safe05_active_previews_are_recorded_and_cleared_on_clean_end() {
     assert_eq!(session.place.store.previews().unwrap(), expected);
 
     ui.get_by_label("Discard").click();
-    ui.run();
+    settle(&mut ui);
     assert!(!record.exists());
     assert!(session.place.store.previews().unwrap().is_empty());
 
     // Resetting a setting without a default withdraws and clears the record too.
     find(&mut ui, "animation.border.curve");
     ui.get_by_label("Set").click();
-    ui.run();
+    settle(&mut ui);
     assert!(record.exists());
     ui.get_by_label("Reset").click();
-    ui.run();
+    settle(&mut ui);
     assert!(!record.exists());
     assert!(session.place.store.previews().unwrap().is_empty());
 }
@@ -660,4 +660,28 @@ fn safe05_startup_handles_already_gone_previews_and_preview_off() {
     assert_eq!(app.message, "");
     assert_eq!(session.get("layout.gap"), "17");
     assert_eq!(session.place.store.previews().unwrap(), paths);
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe06_rapid_previews_apply_in_order_and_discard_cleans_up() {
+    let session = Session::start();
+    let mut ui = session.open();
+    find(&mut ui, "layout.gap");
+    for value in ["11", "12", "13"] {
+        ui.get_by_role(Role::SpinButton).click();
+        ui.step();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text(value.into()));
+        ui.step();
+        ui.key_press(egui::Key::Enter);
+        ui.step();
+    }
+    settle(&mut ui);
+    assert_eq!(ui.state().message, "");
+    assert_eq!(session.get("layout.gap"), "13");
+    ui.get_by_label("Discard").click();
+    settle(&mut ui);
+    assert_eq!(session.get("layout.gap"), "3");
+    session.assert_no_override("layout.gap");
 }

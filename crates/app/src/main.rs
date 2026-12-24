@@ -4,6 +4,7 @@ mod control;
 mod sidebar;
 mod text;
 mod trial;
+mod worker;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
