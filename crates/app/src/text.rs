@@ -118,6 +118,14 @@ impl Text {
             .unwrap_or_else(|| humanize(value))
     }
 
+    /// Plain name and description of what an app gains from a known Wayland permission global.
+    pub fn sandbox_permission(&self, global: &str) -> Option<(String, String)> {
+        let id = format!("sandbox-permission-{global}");
+        let name = self.find(&id, None, &[])?;
+        let description = self.find(&id, Some("description"), &[]).unwrap_or_default();
+        Some((name, description))
+    }
+
     /// A short text whose id has this beginning, or else a name made from the rest of the id.
     pub fn named(&self, beginning: &str, id: &str) -> String {
         self.find(&format!("{beginning}-{id}"), None, &[])
@@ -460,7 +468,8 @@ pub mod tests {
             include_str!("sidebar.rs"),
             include_str!("text.rs"),
         ]
-        .map(|file| file.split("#[cfg(test)]").next().unwrap())
+        // Only strip top-level test sections; field/method `#[cfg(test)]` items are indented.
+        .map(|file| file.split("\n#[cfg(test)]\n").next().unwrap())
         .concat();
         let quoted: HashSet<&str> = source.split('"').collect();
         for id in ids(LOCALES[0].1[0]) {
@@ -528,6 +537,31 @@ pub mod tests {
     }
 
     #[test]
+    fn list09_every_sandbox_permission_has_name_and_description() {
+        let text = Text::new("en-US");
+        let mut names = HashSet::new();
+        let mut known_ids = BTreeSet::new();
+        for &global in umbriel_config_core::sandbox::KNOWN_PERMISSIONS {
+            let (name, description) = text
+                .sandbox_permission(global)
+                .unwrap_or_else(|| panic!("{global} has no sandbox permission text"));
+            assert!(!name.is_empty(), "{global} name is empty");
+            assert!(!description.is_empty(), "{global} description is empty");
+            assert!(
+                names.insert(name.clone()),
+                "sandbox permission name {name:?} is used twice"
+            );
+            known_ids.insert(format!("sandbox-permission-{global}"));
+        }
+        for id in ids(LOCALES[0].1[1]).filter(|id| id.starts_with("sandbox-permission-")) {
+            assert!(
+                known_ids.contains(id),
+                "{id} does not match any entry in sandbox::KNOWN_PERMISSIONS"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "needs the umbriel binary"]
     fn everything_in_the_schema_has_text() {
         let schema = umbriel_config_core::umbriel::Umbriel::default()
@@ -552,6 +586,7 @@ pub mod tests {
             .chain(schema.per_entry("input.device"))
             .chain(schema.per_entry("workspace"))
             .chain(schema.per_entry("scratchpad"))
+            .chain(schema.per_entry("security_context_rule"))
         {
             let id = setting_id(&opt.path);
             for attribute in [None, Some("description")] {

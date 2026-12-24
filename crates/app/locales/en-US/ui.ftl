@@ -81,6 +81,21 @@ scratchpad-replaces-builtin = Adding your first named scratchpad replaces the bu
 scratchpad-duplicate = Another scratchpad already uses this name.
 scratchpad-duplicate-badge = Duplicate name
 
+sandbox-help = Rules add extra permissions to sandboxed apps. Changes apply when you save and take effect when an app restarts.
+sandbox-empty-permissions-badge = No permissions
+sandbox-empty-permissions-warning = Add at least one permission before saving, or Umbriel will reject this rule.
+sandbox-broad-rule-warning = No app or sandbox filter is set, so this rule applies to every sandboxed app.
+sandbox-permission-add = Add permission…
+sandbox-permission-add-name = Add permission to { $summary }
+sandbox-permission-search = Search permissions
+sandbox-permission-custom-note = Custom Wayland global.
+sandbox-permission-custom-placeholder = Wayland global name…
+sandbox-permission-custom-name = Custom Wayland global for { $summary }
+sandbox-permission-custom-add = Add custom
+sandbox-permission-blocked = Umbriel always blocks nested security contexts, so this permission cannot be granted.
+sandbox-permission-duplicate = This permission is already in the list.
+sandbox-permission-remove-name = Remove { $permission }
+
 action-search = Search actions
 action-choose = Choose…
 action-write = Write it as text…

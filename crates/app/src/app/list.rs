@@ -6,6 +6,7 @@ use eframe::egui::{self, RichText};
 use umbriel_config_core::input_devices::{self, DeviceKinds, InputDevice};
 use umbriel_config_core::layers::{self, OpenLayer};
 use umbriel_config_core::list::{self, SummarySubject};
+use umbriel_config_core::sandbox::{self, AddPermissionError};
 use umbriel_config_core::schema::Opt;
 use umbriel_config_core::scratchpads;
 use umbriel_config_core::windows::{self, OpenWindow};
@@ -30,6 +31,10 @@ pub(crate) struct State {
     /// Shown with "None" until the user chooses a monitor or enters a custom name, without writing
     /// an empty string into the entry.
     pending_workspace_monitors: HashMap<usize, BTreeSet<String>>,
+    /// Custom Wayland global input text for `security_context_rule` entries, by entry index.
+    sandbox_custom_input: HashMap<usize, String>,
+    /// Last rejected custom Wayland global submission for `security_context_rule`, by entry index.
+    sandbox_custom_error: HashMap<usize, AddPermissionError>,
 }
 
 impl State {
@@ -37,6 +42,8 @@ impl State {
         self.expanded.clear();
         self.duplicate_device_attempt.clear();
         self.pending_workspace_monitors.clear();
+        self.sandbox_custom_input.clear();
+        self.sandbox_custom_error.clear();
     }
 
     fn is_pending_workspace_monitor(&self, index: usize, rel_key: &str) -> bool {
@@ -101,6 +108,18 @@ impl State {
                 .map(|(i, keys)| (if i >= copied_index { i + 1 } else { i }, keys))
                 .collect();
         }
+        if collection == "security_context_rule" {
+            self.sandbox_custom_input = self
+                .sandbox_custom_input
+                .drain()
+                .map(|(i, text)| (if i >= copied_index { i + 1 } else { i }, text))
+                .collect();
+            self.sandbox_custom_error = self
+                .sandbox_custom_error
+                .drain()
+                .map(|(i, err)| (if i >= copied_index { i + 1 } else { i }, err))
+                .collect();
+        }
     }
 
     fn on_remove(&mut self, collection: &str, removed_index: usize) {
@@ -132,6 +151,34 @@ impl State {
                         Some((i - 1, keys))
                     } else {
                         Some((i, keys))
+                    }
+                })
+                .collect();
+        }
+        if collection == "security_context_rule" {
+            self.sandbox_custom_input = self
+                .sandbox_custom_input
+                .drain()
+                .filter_map(|(i, text)| {
+                    if i == removed_index {
+                        None
+                    } else if i > removed_index {
+                        Some((i - 1, text))
+                    } else {
+                        Some((i, text))
+                    }
+                })
+                .collect();
+            self.sandbox_custom_error = self
+                .sandbox_custom_error
+                .drain()
+                .filter_map(|(i, err)| {
+                    if i == removed_index {
+                        None
+                    } else if i > removed_index {
+                        Some((i - 1, err))
+                    } else {
+                        Some((i, err))
                     }
                 })
                 .collect();
@@ -172,6 +219,24 @@ impl State {
                 self.pending_workspace_monitors.insert(a, keys);
             }
         }
+        if collection == "security_context_rule" {
+            let in_a = self.sandbox_custom_input.remove(&a);
+            let in_b = self.sandbox_custom_input.remove(&b);
+            if let Some(text) = in_a {
+                self.sandbox_custom_input.insert(b, text);
+            }
+            if let Some(text) = in_b {
+                self.sandbox_custom_input.insert(a, text);
+            }
+            let err_a = self.sandbox_custom_error.remove(&a);
+            let err_b = self.sandbox_custom_error.remove(&b);
+            if let Some(err) = err_a {
+                self.sandbox_custom_error.insert(b, err);
+            }
+            if let Some(err) = err_b {
+                self.sandbox_custom_error.insert(a, err);
+            }
+        }
     }
 }
 
@@ -195,6 +260,7 @@ impl App {
         let is_input_device = opt.path == "input.device";
         let is_workspace = opt.path == "workspace";
         let is_scratchpad = opt.path == "scratchpad";
+        let is_sandbox_rule = opt.path == "security_context_rule";
         let is_ordered_rule = is_window_rule || is_layer_rule;
         let mut request_refresh_windows = false;
         let mut request_refresh_layers = false;
@@ -222,6 +288,8 @@ impl App {
         }
         ui.weak(self.text.get(if is_ordered_rule {
             "window-rule-help"
+        } else if is_sandbox_rule {
+            "sandbox-help"
         } else {
             "list-help"
         }));
@@ -242,6 +310,8 @@ impl App {
                     workspaces::blank_entry()
                 } else if is_scratchpad {
                     scratchpads::blank_entry()
+                } else if is_sandbox_rule {
+                    sandbox::blank_entry()
                 } else {
                     Table::new()
                 };
@@ -339,6 +409,8 @@ impl App {
             };
             let mut device_attempt_updates: Vec<(usize, Option<String>)> = Vec::new();
             let mut workspace_monitor_updates: Vec<(usize, String, bool)> = Vec::new();
+            let mut sandbox_input_updates: Vec<(usize, String)> = Vec::new();
+            let mut sandbox_error_updates: Vec<(usize, Option<AddPermissionError>)> = Vec::new();
             for (i, entry) in entries.iter_mut().enumerate() {
                 let summary = format_summary(&self.text, entry, &opt.path, &options);
                 let expanded = self.lists.is_expanded(&opt.path, i);
@@ -394,6 +466,12 @@ impl App {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
                                 self.text.get("scratchpad-duplicate-badge"),
+                            );
+                        }
+                        if is_sandbox_rule && !sandbox::has_effective_permissions(entry) {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                self.text.get("sandbox-empty-permissions-badge"),
                             );
                         }
 
@@ -468,6 +546,8 @@ impl App {
                                 &mut request_refresh_devices,
                                 &mut device_attempt_updates,
                                 &mut workspace_monitor_updates,
+                                &mut sandbox_input_updates,
+                                &mut sandbox_error_updates,
                             ) {
                                 changed = true;
                             }
@@ -490,6 +570,23 @@ impl App {
             for (idx, rel_key, pending) in workspace_monitor_updates {
                 self.lists
                     .set_pending_workspace_monitor(idx, rel_key, pending);
+            }
+            for (idx, text) in sandbox_input_updates {
+                if text.is_empty() {
+                    self.lists.sandbox_custom_input.remove(&idx);
+                } else {
+                    self.lists.sandbox_custom_input.insert(idx, text);
+                }
+            }
+            for (idx, err) in sandbox_error_updates {
+                match err {
+                    Some(err) => {
+                        self.lists.sandbox_custom_error.insert(idx, err);
+                    }
+                    None => {
+                        self.lists.sandbox_custom_error.remove(&idx);
+                    }
+                }
             }
 
             if let Some(action) = action {
@@ -566,8 +663,17 @@ impl App {
         request_refresh_devices: &mut bool,
         device_attempt_updates: &mut Vec<(usize, Option<String>)>,
         workspace_monitor_updates: &mut Vec<(usize, String, bool)>,
+        sandbox_input_updates: &mut Vec<(usize, String)>,
+        sandbox_error_updates: &mut Vec<(usize, Option<AddPermissionError>)>,
     ) -> bool {
         let mut changed = false;
+        if collection == "security_context_rule" && sandbox::is_broad_rule(entry) {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                self.text.get("sandbox-broad-rule-warning"),
+            );
+            ui.add_space(4.0);
+        }
         let present: Vec<&Opt> = if collection == "workspace" {
             options
                 .iter()
@@ -632,7 +738,9 @@ impl App {
                         ui.spacing_mut().slider_width = 150.0;
                         if control::kind(child).is_none() {
                             ui.weak(self.text.get("no-editor"));
-                        } else if child.path == "window_rule[].match.app_id" {
+                        } else if child.path == "window_rule[].match.app_id"
+                            || child.path == "security_context_rule[].match.app_id"
+                        {
                             ui.vertical(|ui| {
                                 if let Some(new) = field.show(ui, &current) {
                                     to_update = Some((rel.clone(), new));
@@ -655,6 +763,34 @@ impl App {
                                     to_update = Some((rel.clone(), updated));
                                 }
                             });
+                        } else if child.path == "security_context_rule[].allow_globals" {
+                            let globals = sandbox::allowed_globals(entry);
+                            let mut custom_input = self
+                                .lists
+                                .sandbox_custom_input
+                                .get(&index)
+                                .cloned()
+                                .unwrap_or_default();
+                            let prev_custom_input = custom_input.clone();
+                            let custom_error = self.lists.sandbox_custom_error.get(&index).copied();
+                            let mut next_error = custom_error;
+                            if let Some(updated_globals) = sandbox_permissions_editor(
+                                ui,
+                                &self.text,
+                                index,
+                                summary,
+                                &globals,
+                                &mut custom_input,
+                                &mut next_error,
+                            ) {
+                                to_update = Some((rel.clone(), sandbox::to_value(updated_globals)));
+                            }
+                            if custom_input != prev_custom_input {
+                                sandbox_input_updates.push((index, custom_input));
+                            }
+                            if next_error != custom_error {
+                                sandbox_error_updates.push((index, next_error));
+                            }
                         } else if child.path == "layer_rule[].match.namespace" {
                             ui.vertical(|ui| {
                                 if let Some(new) = field.show(ui, &current) {
@@ -834,7 +970,19 @@ impl App {
                 {
                     workspace_monitor_updates.push((index, value::dotted(&rel), false));
                 }
+                if collection == "security_context_rule" && rel.as_slice() == ["allow_globals"] {
+                    sandbox_input_updates.push((index, String::new()));
+                    sandbox_error_updates.push((index, None));
+                }
             }
+        }
+        if collection == "security_context_rule"
+            && value::get(entry, &["allow_globals".into()]).is_none()
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                self.text.get("sandbox-empty-permissions-warning"),
+            );
         }
 
         let available_all = if collection == "input.device" {
@@ -1114,6 +1262,213 @@ fn format_device_kinds(text: &Text, kinds: DeviceKinds) -> String {
     text.list(&parts)
 }
 
+/// Editor for `security_context_rule[].allow_globals`: shows granted permissions with plain
+/// names and descriptions of what the app gains, a searchable picker for known permissions, and
+/// a custom Wayland global input.
+fn sandbox_permissions_editor(
+    ui: &mut egui::Ui,
+    text: &Text,
+    index: usize,
+    summary: &str,
+    globals: &[String],
+    custom_input: &mut String,
+    custom_error: &mut Option<AddPermissionError>,
+) -> Option<Vec<String>> {
+    let mut updated = None;
+    ui.vertical(|ui| {
+        ui.set_max_width((ui.available_width() - 72.0).max(220.0));
+        let mut remove_idx = None;
+        for (g_idx, global) in globals.iter().enumerate() {
+            ui.push_id(("sandbox perm", index, g_idx), |ui| {
+                let known = text.sandbox_permission(global);
+                let display_name = known
+                    .as_ref()
+                    .map(|(name, _)| name.as_str())
+                    .unwrap_or(global.as_str());
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(display_name).strong());
+                        let remove = ui.small_button(text.get("remove"));
+                        let remove_name = text.with(
+                            "sandbox-permission-remove-name",
+                            &[("permission", display_name)],
+                        );
+                        ui.ctx()
+                            .accesskit_node_builder(remove.id, |node| node.set_label(remove_name));
+                        if remove.clicked() {
+                            remove_idx = Some(g_idx);
+                        }
+                    });
+                    if let Some((_, description)) = &known {
+                        ui.label(description);
+                        ui.label(RichText::new(global).monospace().size(10.0).weak());
+                    } else {
+                        ui.weak(text.get("sandbox-permission-custom-note"));
+                    }
+                    if sandbox::is_blocked_global(global) {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            text.get("sandbox-permission-blocked"),
+                        );
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        if let Some(rm) = remove_idx
+            && let Some(next) = sandbox::remove_permission(globals, rm)
+        {
+            updated = Some(next);
+            *custom_error = None;
+        }
+
+        if !globals
+            .iter()
+            .any(|g| !g.trim().is_empty() && !sandbox::is_blocked_global(g))
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                text.get("sandbox-empty-permissions-warning"),
+            );
+        }
+
+        let available = sandbox::available_permissions(globals);
+        if !available.is_empty()
+            && let Some(chosen) = pick_sandbox_permission(ui, text, index, summary, &available)
+            && let Ok(next) = sandbox::add_permission(globals, chosen)
+        {
+            updated = Some(next);
+            *custom_error = None;
+        }
+
+        ui.horizontal(|ui| {
+            let input_name = text.with("sandbox-permission-custom-name", &[("summary", summary)]);
+            let edit = ui.add(
+                egui::TextEdit::singleline(custom_input)
+                    .hint_text(text.get("sandbox-permission-custom-placeholder"))
+                    .desired_width(180.0),
+            );
+            ui.ctx()
+                .accesskit_node_builder(edit.id, |node| node.set_label(input_name));
+            if edit.changed() {
+                *custom_error = None;
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let add_clicked = ui
+                .small_button(text.get("sandbox-permission-custom-add"))
+                .clicked();
+            if enter || add_clicked {
+                match sandbox::add_permission(globals, custom_input) {
+                    Ok(next) => {
+                        updated = Some(next);
+                        custom_input.clear();
+                        *custom_error = None;
+                    }
+                    Err(AddPermissionError::Empty) => {
+                        *custom_error = None;
+                    }
+                    Err(err) => {
+                        *custom_error = Some(err);
+                    }
+                }
+            }
+        });
+        if let Some(err) = *custom_error {
+            let msg = match err {
+                AddPermissionError::Blocked => text.get("sandbox-permission-blocked"),
+                AddPermissionError::Duplicate => text.get("sandbox-permission-duplicate"),
+                AddPermissionError::Empty => String::new(),
+            };
+            if !msg.is_empty() {
+                ui.colored_label(ui.visuals().warn_fg_color, msg);
+            }
+        }
+    });
+    updated
+}
+
+/// Searchable menu of known Wayland permissions not yet granted on this rule.
+fn pick_sandbox_permission(
+    ui: &mut egui::Ui,
+    text: &Text,
+    index: usize,
+    summary: &str,
+    available: &[&'static str],
+) -> Option<&'static str> {
+    let label = text.get("sandbox-permission-add");
+    let accessible_name = text.with("sandbox-permission-add-name", &[("summary", summary)]);
+    let search_id = egui::Id::unique(("sandbox permission search", index));
+    let menu = egui::ComboBox::from_id_salt(("sandbox add permission", index))
+        .selected_text(label)
+        .width(220.0)
+        .height(360.0)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_width(360.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            let query = ui.data(|d| d.get_temp::<String>(search_id));
+            let opened = query.is_none();
+            let mut query = query.unwrap_or_default();
+            let search_label = text.get("sandbox-permission-search");
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut query)
+                    .hint_text(search_label.clone())
+                    .desired_width(f32::INFINITY),
+            );
+            ui.ctx()
+                .accesskit_node_builder(search.id, |node| node.set_label(search_label));
+            if opened {
+                search.request_focus();
+            }
+            let needle = query.trim().to_lowercase();
+            let words: Vec<&str> = needle.split_whitespace().collect();
+            let mut picked = None;
+            let mut shown_any = false;
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for &global in available {
+                        let (name, description) = text
+                            .sandbox_permission(global)
+                            .unwrap_or_else(|| (global.to_owned(), String::new()));
+                        let haystack = format!("{name} {description} {global}").to_lowercase();
+                        if !words.iter().all(|w| haystack.contains(w)) {
+                            continue;
+                        }
+                        shown_any = true;
+                        let width = ui.available_width();
+                        let button = egui::Button::selectable(false, RichText::new(&name).strong())
+                            .min_size(egui::vec2(width, 0.0));
+                        if ui.add(button).clicked() {
+                            picked = Some(global);
+                        }
+                        if !description.is_empty() {
+                            ui.label(&description);
+                        }
+                        ui.label(RichText::new(global).monospace().size(10.0).weak());
+                        ui.add_space(4.0);
+                    }
+                    if !shown_any {
+                        ui.label(text.get("nothing-found"));
+                    }
+                });
+            ui.data_mut(|d| d.insert_temp(search_id, query));
+            if picked.is_some() {
+                ui.close();
+            }
+            picked
+        });
+    ui.ctx()
+        .accesskit_node_builder(menu.response.id, |node| node.set_label(accessible_name));
+    if menu.inner.is_none() {
+        ui.data_mut(|d| d.remove::<String>(search_id));
+    }
+    menu.inner.flatten()
+}
+
 /// Searchable menu of schema settings not yet present on this entry.
 fn pick_setting<'a>(
     ui: &mut egui::Ui,
@@ -1260,6 +1615,13 @@ fn format_setting_value(text: &Text, opt_path: &str, value: &Value, is_enum: boo
             let formatted: Vec<String> = items
                 .iter()
                 .filter_map(|item| match item {
+                    Value::String(s) if opt_path == "security_context_rule[].allow_globals" => {
+                        Some(
+                            text.sandbox_permission(s)
+                                .map(|(perm_name, _)| perm_name)
+                                .unwrap_or_else(|| s.clone()),
+                        )
+                    }
                     Value::String(s) => Some(s.clone()),
                     Value::Integer(n) => Some(n.to_string()),
                     Value::Float(f) => Some(f.to_string()),
@@ -2837,5 +3199,295 @@ dim_behind = 0.25
             fs::read_to_string(store.config_dir.join("sections/scratchpad.toml")).unwrap();
         assert!(saved_toml.contains(r#"name = "term""#));
         assert!(saved_toml.contains(r#"name = "notes""#));
+    }
+
+    #[test]
+    fn list09_sandbox_rule_summary_uses_plain_permission_names() {
+        let text = Text::new("en-US");
+        let opts = vec![
+            opt(
+                "security_context_rule[].match.app_id",
+                "string_or_string_array",
+            ),
+            opt(
+                "security_context_rule[].match.sandbox_engine",
+                "string_or_string_array",
+            ),
+            opt("security_context_rule[].allow_globals", "string_array"),
+        ];
+
+        let blank = sandbox::blank_entry();
+        assert_eq!(
+            format_summary(&text, &blank, "security_context_rule", &opts),
+            "Empty entry"
+        );
+
+        let mut rule = sandbox::blank_entry();
+        value::set(
+            &mut rule,
+            &["match".into(), "app_id".into()],
+            "^menu\\.kando\\.Kando$".into(),
+        );
+        value::set(
+            &mut rule,
+            &["allow_globals".into()],
+            sandbox::to_value(vec!["zwlr_layer_shell_v1".into(), "ext_custom_v1".into()]),
+        );
+        assert_eq!(
+            format_summary(&text, &rule, "security_context_rule", &opts),
+            "menu.kando.Kando: Allowed permissions: Panels and overlays, ext_custom_v1"
+        );
+    }
+
+    fn open_sandbox_rules(config: &str) -> (tempfile::TempDir, Store, Window) {
+        let (temp, store, mut ui) = managed(config);
+        ui.state_mut().section = "security_context_rule".into();
+        ui.run();
+        (temp, store, ui)
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list09_sandbox_rule_can_be_added_changed_and_removed_with_descriptions() {
+        let (_temp, store, mut ui) = open_sandbox_rules("");
+
+        ui.get_by_label(
+            "Rules add extra permissions to sandboxed apps. Changes apply when you save and take effect when an app restarts.",
+        );
+
+        // Add a rule -> expands with allow_globals ready and warns about missing permissions and
+        // missing app/sandbox filters.
+        ui.get_by_label("Add entry").click();
+        ui.run();
+        ui.get_by_label("No permissions");
+        ui.get_by_label(
+            "Add at least one permission before saving, or Umbriel will reject this rule.",
+        );
+        ui.get_by_label(
+            "No app or sandbox filter is set, so this rule applies to every sandboxed app.",
+        );
+
+        // Open the permission picker: descriptions explain what an app gains from each permission.
+        ui.get_by_label("Add permission to Empty entry").click();
+        ui.run();
+        ui.get_by_label("Lets the app draw overlays, bars, docks, or menus above other windows.");
+        ui.get_by_role_and_label(Role::Button, "Panels and overlays")
+            .click();
+        ui.run();
+
+        // Permission name and description stay visible on the rule, and the empty-permissions
+        // warning disappears.
+        ui.get_by_label("Panels and overlays");
+        ui.get_by_label("Lets the app draw overlays, bars, docks, or menus above other windows.");
+        assert!(ui.query_by_label("No permissions").is_none());
+
+        // Add App and Sandbox engine filters.
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "App").click();
+        ui.run();
+        let app_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("App"))
+            .unwrap();
+        app_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("^menu\\.kando\\.Kando$".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        assert!(
+            ui.query_by_label(
+                "No app or sandbox filter is set, so this rule applies to every sandboxed app."
+            )
+            .is_none()
+        );
+
+        ui.get_by_label("Add setting…").click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Sandbox engine")
+            .click();
+        ui.run();
+        let engine_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some("Sandbox engine"))
+            .unwrap();
+        engine_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("^org\\.flatpak$".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        // Save and validate through real Umbriel.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let path = store.config_dir.join("sections/security_context_rule.toml");
+        let saved_toml = fs::read_to_string(&path).unwrap();
+        assert!(saved_toml.contains(r#"zwlr_layer_shell_v1"#));
+        assert!(saved_toml.contains(r#"org\.flatpak"#));
+        assert!(saved_toml.contains(r#"menu\.kando\.Kando"#));
+
+        // Change the rule: expand it again after save, add another permission and remove the first.
+        let summary = "menu.kando.Kando, org.flatpak: Allowed permissions: Panels and overlays";
+        ui.get_by_label(&format!("Edit {summary}")).click();
+        ui.run();
+        ui.get_by_label(&format!("Add permission to {summary}"))
+            .click();
+        ui.run();
+        ui.get_by_role_and_label(Role::Button, "Background clipboard")
+            .click();
+        ui.run();
+        ui.get_by_label("Remove Panels and overlays").click();
+        ui.run();
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml2 = fs::read_to_string(&path).unwrap();
+        assert!(!saved_toml2.contains("zwlr_layer_shell_v1"));
+        assert!(saved_toml2.contains("ext_data_control_manager_v1"));
+
+        // Remove the rule and save -> rule is gone from the section file.
+        ui.get_by_label(
+            "Remove menu.kando.Kando, org.flatpak: Allowed permissions: Background clipboard",
+        )
+        .click();
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        assert!(
+            list::entries(&ui.state().loaded.owned, &["security_context_rule".into()]).is_empty()
+        );
+        let saved_toml3 = fs::read_to_string(&path).unwrap();
+        assert!(!saved_toml3.contains("security_context_rule"));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list09_sandbox_custom_blocked_and_existing_globals_handled() {
+        let config = r#"
+[[security_context_rule]]
+match.app_id = "^org\\.example\\.App$"
+allow_globals = ["ext_future_protocol_v1"]
+"#;
+        let (_temp, store, mut ui) = open_sandbox_rules(config);
+
+        // Expand the existing rule.
+        let summary = "org.example.App: Allowed permissions: ext_future_protocol_v1";
+        ui.get_by_label(&format!("Edit {summary}")).click();
+        ui.run();
+
+        // Unknown/custom global is kept and noted as custom.
+        ui.get_by_label("ext_future_protocol_v1");
+        ui.get_by_label("Custom Wayland global.");
+
+        // Blocked nested security context global is refused with an explanation.
+        let custom_label = format!("Custom Wayland global for {summary}");
+        let custom_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(custom_label.as_str()))
+            .unwrap();
+        custom_input.click();
+        ui.run();
+        ui.event(egui::Event::Text("wp_security_context_manager_v1".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+        ui.get_by_label(
+            "Umbriel always blocks nested security contexts, so this permission cannot be granted.",
+        );
+        let entries = list::entries(&ui.state().loaded.owned, &["security_context_rule".into()]);
+        assert_eq!(
+            sandbox::allowed_globals(&entries[0]),
+            vec!["ext_future_protocol_v1".to_owned()]
+        );
+
+        // Duplicate custom global is refused.
+        let custom_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(custom_label.as_str()))
+            .unwrap();
+        custom_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("ext_future_protocol_v1".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+        ui.get_by_label("This permission is already in the list.");
+
+        // A new custom global is added and accepted by Umbriel.
+        let custom_input = ui
+            .get_all_by_role(Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(custom_label.as_str()))
+            .unwrap();
+        custom_input.click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("ext_another_global_v1".into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/security_context_rule.toml"))
+                .unwrap();
+        assert!(saved_toml.contains("ext_future_protocol_v1"));
+        assert!(saved_toml.contains("ext_another_global_v1"));
+        assert!(!saved_toml.contains("wp_security_context_manager_v1"));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list09_sandbox_window_icon_and_importer_permissions_have_descriptions() {
+        let (_temp, store, mut ui) = open_sandbox_rules("");
+
+        ui.get_by_label("Add entry").click();
+        ui.run();
+
+        // Search for xdg_toplevel_icon_manager_v1 in the permission menu and verify its description.
+        ui.get_by_label("Add permission to Empty entry").click();
+        ui.run();
+        ui.event(egui::Event::Text("xdg_toplevel_icon_manager_v1".into()));
+        ui.run();
+        ui.get_by_label("Lets the app set custom icons for its own windows.");
+        ui.get_by_role_and_label(Role::Button, "Set custom window icons")
+            .click();
+        ui.run();
+
+        ui.get_by_label("Set custom window icons");
+        ui.get_by_label("Lets the app set custom icons for its own windows.");
+        assert!(ui.query_by_label("Custom Wayland global.").is_none());
+
+        // Search for zxdg_importer_v2 in the permission menu and verify its description.
+        ui.get_by_label("Add permission to Allowed permissions: Set custom window icons")
+            .click();
+        ui.run();
+        ui.event(egui::Event::Text("zxdg_importer_v2".into()));
+        ui.run();
+        ui.get_by_label(
+            "Lets the app attach its windows, such as dialogs, to windows exported by other apps.",
+        );
+        ui.get_by_role_and_label(Role::Button, "Attach windows to other apps")
+            .click();
+        ui.run();
+
+        ui.get_by_label("Attach windows to other apps");
+        ui.get_by_label(
+            "Lets the app attach its windows, such as dialogs, to windows exported by other apps.",
+        );
+        assert!(ui.query_by_label("Custom Wayland global.").is_none());
+
+        // Save and confirm Umbriel validates both globals.
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "Saved.");
+        let saved_toml =
+            fs::read_to_string(store.config_dir.join("sections/security_context_rule.toml"))
+                .unwrap();
+        assert!(saved_toml.contains("xdg_toplevel_icon_manager_v1"));
+        assert!(saved_toml.contains("zxdg_importer_v2"));
     }
 }

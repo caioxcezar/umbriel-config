@@ -154,7 +154,9 @@ pub fn summarize(entry: &Table, collection: &str, options: &[Opt]) -> Summary {
         let is_enum = opt.kind == "enum";
         if rel.first().map(String::as_str) == Some("match") {
             push_match_subject(&mut summary.subjects, opt, val, is_enum);
-        } else if matches!(val, Value::String(s) if s.trim().is_empty()) {
+        } else if matches!(val, Value::String(s) if s.trim().is_empty())
+            || matches!(val, Value::Array(items) if items.is_empty())
+        {
             continue;
         } else {
             summary.details.push(SummaryDetail {

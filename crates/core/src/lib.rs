@@ -10,6 +10,7 @@ pub mod layout;
 pub mod list;
 pub mod merge;
 pub mod monitors;
+pub mod sandbox;
 pub mod schema;
 pub mod scratchpads;
 pub mod store;
