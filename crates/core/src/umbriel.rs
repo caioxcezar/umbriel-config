@@ -11,6 +11,7 @@ use serde::Deserialize;
 use toml::Value;
 
 use crate::action::{self, Action};
+use crate::global_shortcuts::ReportedApp;
 use crate::layers::OpenLayer;
 use crate::monitors::Monitor;
 use crate::schema::Schema;
@@ -154,6 +155,15 @@ impl Umbriel {
     /// Currently open panels (layer-shell surfaces).
     pub fn layers(&self) -> Result<Vec<OpenLayer>> {
         let output = self.run(self.command().args(["layers", "--json"]))?;
+        if !output.status.success() {
+            return succeed(output).map(|()| Vec::new());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| Error::UnexpectedReply(e.to_string()))
+    }
+
+    /// Live and remembered global application shortcuts.
+    pub fn global_shortcuts(&self) -> Result<Vec<ReportedApp>> {
+        let output = self.run(self.command().args(["global-shortcuts", "--json"]))?;
         if !output.status.success() {
             return succeed(output).map(|()| Vec::new());
         }
@@ -481,5 +491,52 @@ mod tests {
         fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
         assert!(matches!(umbriel.layers(), Err(Error::Refused(_))));
+    }
+
+    #[test]
+    fn list07_global_shortcuts_parses_umbriel_json_and_handles_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("fake-umbriel");
+        let payload = serde_json::json!([
+            {
+                "application": "com.github.wwmm.easyeffects",
+                "live": true,
+                "shortcuts": []
+            },
+            {
+                "application": "org.example.App",
+                "live": false,
+                "shortcuts": [
+                    {
+                        "id": "push-to-talk",
+                        "description": "Push to talk",
+                        "chord": "Mod+Shift+M",
+                        "candidate": "Mod+P",
+                        "pending": false,
+                        "conflict": null
+                    }
+                ]
+            }
+        ]);
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        let umbriel = Umbriel::isolated(script.clone(), vec![("PATH".into(), path_env.clone())]);
+
+        let apps = umbriel.global_shortcuts().unwrap();
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].application, "com.github.wwmm.easyeffects");
+        assert!(apps[0].live);
+        assert!(apps[0].shortcuts.is_empty());
+        assert_eq!(apps[1].application, "org.example.App");
+        assert!(!apps[1].live);
+        assert_eq!(apps[1].shortcuts.len(), 1);
+        assert_eq!(apps[1].shortcuts[0].id, "push-to-talk");
+        assert_eq!(apps[1].shortcuts[0].description, "Push to talk");
+        assert_eq!(apps[1].shortcuts[0].assigned_chord(), Some("Mod+Shift+M"));
+
+        fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
+        let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
+        assert!(matches!(umbriel.global_shortcuts(), Err(Error::Refused(_))));
     }
 }
