@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, RichText};
-use umbriel_config_core::global_shortcuts::{self, AppEntry, AppSource, ShortcutEntry};
+use umbriel_config_core::Value;
+use umbriel_config_core::global_shortcuts::{
+    self, AppEntry, AppSource, ReportedShortcut, ShortcutEntry,
+};
 use umbriel_config_core::schema::Opt;
 
 use crate::control::{Field, Known};
@@ -344,7 +347,7 @@ impl App {
             if display_name != shortcut.id {
                 ui.label(RichText::new(&shortcut.id).monospace().size(10.0).weak());
             }
-            if let Some(status) = self.shortcut_status(shortcut) {
+            for status in self.shortcut_statuses(app_id, shortcut) {
                 ui.weak(status);
             }
         });
@@ -355,6 +358,7 @@ impl App {
             app: app_id.to_owned(),
             id: shortcut.id.clone(),
         };
+        let field_key = format!("global_shortcuts.{app_id}.{}", shortcut.id);
 
         ui.add_enabled_ui(editable, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -365,6 +369,7 @@ impl App {
                 ui.ctx()
                     .accesskit_node_builder(checkbox.id, |node| node.set_label(enable_name));
                 if checkbox.changed() {
+                    Field::clear_draft::<String>(ui, &field_key, "chord");
                     if !enabled {
                         if let Some(prev) = shortcut
                             .configured
@@ -385,7 +390,10 @@ impl App {
                         {
                             self.global_shortcuts.recording = None;
                         }
-                        global_shortcuts::disable(&mut self.loaded.owned, app_id, &shortcut.id);
+                        if shortcut.configured.is_some() || shortcut.external.as_deref() != Some("")
+                        {
+                            global_shortcuts::disable(&mut self.loaded.owned, app_id, &shortcut.id);
+                        }
                     } else if let Some(prev) = self
                         .global_shortcuts
                         .last_chord
@@ -394,7 +402,25 @@ impl App {
                     {
                         self.global_shortcuts.editing_enabled.remove(&key_pair);
                         global_shortcuts::set(&mut self.loaded.owned, app_id, &shortcut.id, &prev);
-                    } else if shortcut.reported.is_some() {
+                    } else if shortcut.external.as_deref() == Some("") {
+                        if let Some(chord) = shortcut
+                            .reported
+                            .as_ref()
+                            .and_then(ReportedShortcut::assigned_chord)
+                        {
+                            self.global_shortcuts.editing_enabled.remove(&key_pair);
+                            global_shortcuts::set(
+                                &mut self.loaded.owned,
+                                app_id,
+                                &shortcut.id,
+                                chord,
+                            );
+                        } else {
+                            self.global_shortcuts
+                                .editing_enabled
+                                .insert(key_pair.clone());
+                        }
+                    } else if shortcut.reported.is_some() || shortcut.external.is_some() {
                         self.global_shortcuts.editing_enabled.remove(&key_pair);
                         global_shortcuts::remove(&mut self.loaded.owned, app_id, &shortcut.id);
                     } else {
@@ -406,7 +432,6 @@ impl App {
 
                 ui.add_enabled_ui(enabled, |ui| {
                     let chord_label = ui.label(self.text.get("shortcut-chord")).id;
-                    let field_key = format!("global_shortcuts.{app_id}.{}", shortcut.id);
                     let field = Field {
                         opt,
                         key: &field_key,
@@ -417,17 +442,24 @@ impl App {
                         finish: self.finish,
                         unfinished: &self.unfinished,
                     };
-                    if let Some(typed) = field.line(ui, "chord", shortcut.displayed_chord()) {
+                    let displayed = if enabled {
+                        shortcut.displayed_chord()
+                    } else {
+                        ""
+                    };
+                    if let Some(typed) = field.line(ui, "chord", displayed)
+                        && !checkbox.changed()
+                    {
                         let typed = typed.trim();
                         if typed.is_empty() {
-                            if shortcut.reported.is_some() {
+                            self.global_shortcuts.editing_enabled.remove(&key_pair);
+                            if shortcut.reported.is_some() || shortcut.external.is_some() {
                                 global_shortcuts::remove(
                                     &mut self.loaded.owned,
                                     app_id,
                                     &shortcut.id,
                                 );
                             } else {
-                                self.global_shortcuts.editing_enabled.remove(&key_pair);
                                 global_shortcuts::disable(
                                     &mut self.loaded.owned,
                                     app_id,
@@ -473,6 +505,7 @@ impl App {
                         ui.ctx()
                             .accesskit_node_builder(reset.id, |node| node.set_label(name));
                         if reset.clicked() {
+                            Field::clear_draft::<String>(ui, &field_key, "chord");
                             self.global_shortcuts.editing_enabled.remove(&key_pair);
                             self.global_shortcuts.last_chord.remove(&key_pair);
                             if self
@@ -493,6 +526,7 @@ impl App {
                         ui.ctx()
                             .accesskit_node_builder(del.id, |node| node.set_label(name));
                         if del.clicked() {
+                            Field::clear_draft::<String>(ui, &field_key, "chord");
                             self.global_shortcuts.editing_enabled.remove(&key_pair);
                             self.global_shortcuts.last_chord.remove(&key_pair);
                             if self
@@ -516,21 +550,36 @@ impl App {
         });
     }
 
-    fn shortcut_status(&self, shortcut: &ShortcutEntry) -> Option<String> {
+    fn saved_global_shortcut(&self, app_id: &str, id: &str) -> Option<&str> {
+        self.saved
+            .get("global_shortcuts")
+            .and_then(Value::as_table)
+            .and_then(|apps| apps.get(app_id))
+            .and_then(Value::as_table)
+            .and_then(|shortcuts| shortcuts.get(id))
+            .and_then(Value::as_str)
+    }
+
+    fn shortcut_statuses(&self, app_id: &str, shortcut: &ShortcutEntry) -> Vec<String> {
+        let mut statuses = Vec::new();
         if shortcut.is_disabled() {
-            return Some(self.text.get("app-shortcut-status-disabled"));
+            statuses.push(self.text.get("app-shortcut-status-disabled"));
+            if shortcut.configured.is_none() && shortcut.external.is_some() {
+                statuses.push(self.text.get("set-elsewhere"));
+            }
+            return statuses;
         }
         if shortcut.configured.is_none() && shortcut.external.is_some() {
-            return Some(self.text.get("set-elsewhere"));
+            statuses.push(self.text.get("set-elsewhere"));
         }
-        if shortcut.configured.is_none()
-            && let Some(rep) = &shortcut.reported
-        {
+        let matches_saved =
+            shortcut.configured.as_deref() == self.saved_global_shortcut(app_id, &shortcut.id);
+        if matches_saved && let Some(rep) = &shortcut.reported {
             if rep.pending {
-                return Some(self.text.get("app-shortcut-status-pending"));
+                statuses.push(self.text.get("app-shortcut-status-pending"));
             }
             if let Some(conflict) = rep.conflict_kind() {
-                return Some(match conflict {
+                statuses.push(match conflict {
                     "reserved" => self.text.get("app-shortcut-conflict-reserved"),
                     "in_use" => self.text.get("app-shortcut-conflict-in-use"),
                     "unassigned" => self.text.get("app-shortcut-status-unassigned"),
@@ -538,12 +587,11 @@ impl App {
                         .text
                         .with("app-shortcut-conflict-other", &[("reason", other)]),
                 });
-            }
-            if rep.assigned_chord().is_none() {
-                return Some(self.text.get("app-shortcut-status-unassigned"));
+            } else if !rep.pending && rep.assigned_chord().is_none() {
+                statuses.push(self.text.get("app-shortcut-status-unassigned"));
             }
         }
-        None
+        statuses
     }
 
     fn app_recorder_ui(&mut self, ui: &mut egui::Ui, target: &RecordTarget) -> Option<String> {
@@ -975,5 +1023,193 @@ mod tests {
                 assert!(named, "control without accessible name: {node:?}");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list07_disabling_wins_over_unfinished_chord_edit() {
+        use eframe::egui::accesskit::Toggled;
+
+        let (_temp, _store, mut ui) = open_global_shortcuts("", sample_reported());
+
+        // Type a new chord into Push to talk without pressing Enter.
+        let inputs: Vec<_> = ui
+            .get_all_by_role(Role::TextInput)
+            .filter(|n| n.value().as_deref() == Some("Mod+P"))
+            .collect();
+        inputs[0].click();
+        drop(inputs);
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("Mod+Shift+M".into()));
+        ui.run();
+
+        // Click "Enable Push to talk" with a separate pointer press and release.
+        let checkbox_center = ui.get_by_label("Enable Push to talk").rect().center();
+        ui.event(egui::Event::PointerButton {
+            pos: checkbox_center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        ui.run();
+        ui.event(egui::Event::PointerButton {
+            pos: checkbox_center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        ui.run();
+
+        assert_eq!(
+            configured_chord(&ui, "org.example.App", "push-to-talk").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            ui.get_by_label("Enable Push to talk")
+                .accesskit_node()
+                .toggled(),
+            Some(Toggled::False)
+        );
+        ui.get_by_label("Turned off");
+
+        // Re-enabling must not resurrect the discarded draft.
+        ui.get_by_label("Enable Push to talk").click();
+        ui.run();
+        assert_eq!(
+            configured_chord(&ui, "org.example.App", "push-to-talk"),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list07_external_disabled_shortcut_is_shown_off_and_can_be_reenabled() {
+        use eframe::egui::accesskit::Toggled;
+
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("external.toml");
+        std::fs::write(
+            &ext_file,
+            "[global_shortcuts.\"org.example.App\"]\n\"push-to-talk\" = \"\"\n",
+        )
+        .unwrap();
+        let config = format!("[include]\nfiles = [{:?}]\n", ext_file.to_str().unwrap());
+
+        let reported = vec![ReportedApp {
+            application: "org.example.App".into(),
+            live: true,
+            shortcuts: vec![ReportedShortcut {
+                id: "push-to-talk".into(),
+                description: "Push to talk".into(),
+                chord: None,
+                candidate: None,
+                pending: false,
+                conflict: None,
+            }],
+        }];
+
+        let (_temp, _store, mut ui) = open_global_shortcuts(&config, reported);
+
+        // Disabled by the external file: checkbox unchecked, both statuses shown.
+        assert_eq!(
+            ui.get_by_label("Enable Push to talk")
+                .accesskit_node()
+                .toggled(),
+            Some(Toggled::False)
+        );
+        ui.get_by_label("Turned off");
+        ui.get_by_label("Set by another file");
+        assert_eq!(
+            configured_chord(&ui, "org.example.App", "push-to-talk"),
+            None
+        );
+
+        // Re-enabling opens the row for input so an owned override can replace the external "".
+        ui.get_by_label("Enable Push to talk").click();
+        ui.run();
+        assert_eq!(
+            ui.get_by_label("Enable Push to talk")
+                .accesskit_node()
+                .toggled(),
+            Some(Toggled::True)
+        );
+        ui.get_by_label("Record shortcut for Push to talk").click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::ALT, egui::Key::K);
+        ui.run();
+        assert_eq!(
+            configured_chord(&ui, "org.example.App", "push-to-talk").as_deref(),
+            Some("Alt+K")
+        );
+        assert!(ui.query_by_label("Turned off").is_none());
+        assert!(ui.query_by_label("Set by another file").is_none());
+
+        // Reset removes the owned override, so the external "" takes effect again.
+        ui.get_by_label("Reset Push to talk").click();
+        ui.run();
+        assert_eq!(
+            configured_chord(&ui, "org.example.App", "push-to-talk"),
+            None
+        );
+        assert_eq!(
+            ui.get_by_label("Enable Push to talk")
+                .accesskit_node()
+                .toggled(),
+            Some(Toggled::False)
+        );
+        ui.get_by_label("Turned off");
+        ui.get_by_label("Set by another file");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn list07_reported_status_is_shown_for_saved_overrides() {
+        let reported = vec![ReportedApp {
+            application: "org.example.App".into(),
+            live: true,
+            shortcuts: vec![
+                ReportedShortcut {
+                    id: "push-to-talk".into(),
+                    description: "Push to talk".into(),
+                    chord: None,
+                    candidate: Some("Mod+Q".into()),
+                    pending: false,
+                    conflict: Some("reserved".into()),
+                },
+                ReportedShortcut {
+                    id: "toggle-overlay".into(),
+                    description: "Toggle overlay".into(),
+                    chord: None,
+                    candidate: Some("Mod+O".into()),
+                    pending: true,
+                    conflict: None,
+                },
+            ],
+        }];
+
+        let (_temp, _store, mut ui) = open_global_shortcuts(
+            "[global_shortcuts.\"org.example.App\"]\n\
+             \"push-to-talk\" = \"Mod+Q\"\n\
+             \"toggle-overlay\" = \"Mod+O\"\n",
+            reported,
+        );
+
+        // Both reported statuses are shown even though both shortcuts have saved overrides.
+        ui.get_by_label("Reserved by Umbriel");
+        ui.get_by_label("Waiting for approval in Umbriel");
+
+        // An unsaved edit to push-to-talk hides its potentially stale conflict status while
+        // keeping toggle-overlay's saved pending status visible.
+        ui.get_by_label("Record shortcut for Push to talk").click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::ALT, egui::Key::P);
+        ui.run();
+        assert_eq!(
+            configured_chord(&ui, "org.example.App", "push-to-talk").as_deref(),
+            Some("Alt+P")
+        );
+        assert!(ui.query_by_label("Reserved by Umbriel").is_none());
+        ui.get_by_label("Waiting for approval in Umbriel");
     }
 }

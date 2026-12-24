@@ -91,18 +91,21 @@ pub struct ShortcutEntry {
 }
 
 impl ShortcutEntry {
-    /// Whether this shortcut is explicitly turned off (`""`) in the owned configuration.
+    /// The override value currently in effect (owned configuration first, then external file).
+    pub fn effective_override(&self) -> Option<&str> {
+        self.configured.as_deref().or(self.external.as_deref())
+    }
+
+    /// Whether this shortcut is explicitly turned off (`""`) in the effective configuration
+    /// (owned override, or an included file when not overridden in owned).
     pub fn is_disabled(&self) -> bool {
-        self.configured.as_deref() == Some("")
+        self.effective_override() == Some("")
     }
 
     /// The chord to show in the editor field (empty when turned off or unassigned).
     pub fn displayed_chord(&self) -> &str {
-        if let Some(configured) = self.configured.as_deref() {
-            return configured;
-        }
-        if let Some(external) = self.external.as_deref() {
-            return external;
+        if let Some(override_chord) = self.effective_override() {
+            return override_chord;
         }
         self.reported
             .as_ref()
@@ -403,5 +406,42 @@ mod tests {
         assert_eq!(parsed[1].shortcuts[0].assigned_chord(), None);
         assert!(parsed[1].shortcuts[0].pending);
         assert_eq!(parsed[1].shortcuts[0].conflict_kind(), Some("reserved"));
+    }
+
+    #[test]
+    fn list07_external_disabled_is_disabled_until_overridden_in_owned() {
+        let reported = vec![ReportedApp {
+            application: "org.example.App".into(),
+            live: true,
+            shortcuts: vec![ReportedShortcut {
+                id: "push-to-talk".into(),
+                description: "Push to talk".into(),
+                chord: None,
+                candidate: None,
+                pending: false,
+                conflict: None,
+            }],
+        }];
+
+        let mut owned = Table::new();
+        let saved = Table::new();
+        let mut effective = Table::new();
+        disable(&mut effective, "org.example.App", "push-to-talk");
+
+        let merged = merge(&reported, &owned, &saved, &effective);
+        let entry = &merged[0].shortcuts[0];
+        assert_eq!(entry.configured, None);
+        assert_eq!(entry.external.as_deref(), Some(""));
+        assert!(entry.is_disabled());
+        assert_eq!(entry.displayed_chord(), "");
+
+        // Setting a non-empty owned override re-enables it.
+        set(&mut owned, "org.example.App", "push-to-talk", "Mod+K");
+        let merged = merge(&reported, &owned, &saved, &effective);
+        let entry = &merged[0].shortcuts[0];
+        assert_eq!(entry.configured.as_deref(), Some("Mod+K"));
+        assert_eq!(entry.external.as_deref(), Some(""));
+        assert!(!entry.is_disabled());
+        assert_eq!(entry.displayed_chord(), "Mod+K");
     }
 }

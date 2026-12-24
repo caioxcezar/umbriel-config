@@ -794,6 +794,12 @@ impl Field<'_> {
         result
     }
 
+    /// Discards any unfinished edit stored in egui's memory for `(key, part)`.
+    pub(crate) fn clear_draft<T: Send + Sync + 'static>(ui: &mut egui::Ui, key: &str, part: &str) {
+        let id = egui::Id::unique(("draft", key, part));
+        ui.data_mut(|d| d.remove::<T>(id));
+    }
+
     /// Keeps an unfinished edit in egui's memory until the user lets go of the control. `part`
     /// tells the controls of one setting apart.
     pub fn draft<T: Clone + PartialEq + Send + Sync + 'static>(
