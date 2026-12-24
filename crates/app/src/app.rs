@@ -18,6 +18,7 @@ use crate::control::{self, Field, Known};
 use crate::sidebar;
 use crate::text::Text;
 use crate::trial::{Answer, Trial};
+use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
 mod backups;
@@ -30,6 +31,7 @@ pub struct App {
     #[cfg_attr(not(test), allow(dead_code))]
     umbriel: Umbriel,
     worker: Worker,
+    watcher: Watcher,
     store: Store,
     schema: Schema,
     text: Text,
@@ -96,6 +98,15 @@ impl App {
             clear_leftover_previews(&umbriel, &store, &text, &mut previewed, &mut message);
         }
         let worker = Worker::start(umbriel.clone(), store.clone(), previewed.clone());
+        // Without a running compositor, only monitors in the configuration are shown.
+        let monitors = umbriel.monitors().unwrap_or_default();
+        let watcher = Watcher::start(
+            store.clone(),
+            umbriel.clone(),
+            status.clone(),
+            monitors.clone(),
+            watch::DEFAULT_INTERVAL,
+        );
         let app = Self {
             sections,
             text,
@@ -104,8 +115,7 @@ impl App {
             section: "appearance".into(),
             search: String::new(),
             message,
-            // Without a running compositor, only monitors in the configuration are shown.
-            monitors: umbriel.monitors().unwrap_or_default(),
+            monitors,
             // Without the list, actions can still be written as text.
             actions: Rc::new(umbriel.actions().unwrap_or_default()),
             monitor: 0,
@@ -126,6 +136,7 @@ impl App {
             keybinds: keybinds::State::default(),
             umbriel,
             worker,
+            watcher,
             store,
             schema,
             loaded,
@@ -142,10 +153,55 @@ impl App {
         self.loaded.owned != self.saved
     }
 
+    fn set_status(&mut self, status: Status) {
+        self.status = status.clone();
+        self.watcher.sync_status(status);
+    }
+
+    fn monitor_keys(&self) -> impl Iterator<Item = String> {
+        let outputs = self.loaded.owned.get("output").and_then(Value::as_table);
+        let keys: Vec<String> = self.monitors.iter().map(|m| m.key(outputs)).collect();
+        let absent: Vec<String> = outputs
+            .into_iter()
+            .flat_map(Table::keys)
+            .filter(|key| !keys.contains(key))
+            .cloned()
+            .collect();
+        keys.into_iter().chain(absent)
+    }
+
+    fn set_monitors(&mut self, monitors: Vec<Monitor>) {
+        if self.monitors == monitors {
+            return;
+        }
+        let selected_key = self.monitor_keys().nth(self.monitor);
+        self.monitors = monitors;
+        let keys: Vec<String> = self.monitor_keys().collect();
+        self.monitor = selected_key
+            .and_then(|key| keys.iter().position(|k| k == &key))
+            .unwrap_or_else(|| self.monitor.min(keys.len().saturating_sub(1)));
+    }
+
+    fn poll_watcher(&mut self) {
+        while let Some(event) = self.watcher.try_recv() {
+            match event {
+                WatchEvent::Status(status) => {
+                    if !self.saving {
+                        self.status = status;
+                    }
+                }
+                WatchEvent::Monitors(monitors) => {
+                    self.set_monitors(monitors);
+                }
+            }
+        }
+    }
+
     fn reload(&mut self) -> Result<(), Error> {
-        self.status = self.store.status()?;
+        let status = self.store.status()?;
         self.loaded = self.store.load()?;
         self.saved = self.loaded.owned.clone();
+        self.set_status(status);
         self.generation += 1;
         self.last_edit.clear();
         self.confirmed.clear();
@@ -373,7 +429,7 @@ impl App {
                             .text
                             .with("not-saved", &[("reason", &self.text.error(&error))]);
                         if let Ok(status) = self.store.status() {
-                            self.status = status;
+                            self.set_status(status);
                         }
                     }
                 }
@@ -446,7 +502,7 @@ impl App {
                     .text
                     .with("keep-undo-failed", &[("reason", &self.text.error(&error))]);
                 if let Ok(status) = self.store.status() {
-                    self.status = status;
+                    self.set_status(status);
                 }
                 false
             }
@@ -943,7 +999,9 @@ impl eframe::App for App {
     /// Unlike `ui`, this also runs while the window is hidden. The question then waits until the
     /// window is shown again.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.watcher.attach(ctx);
         self.poll_worker(ctx);
+        self.poll_watcher();
         let close = ctx.input(|i| i.viewport().close_requested());
         let mut settled = true;
         if let Some(outcome) = self.trial.as_ref().and_then(Trial::expired) {
@@ -1043,6 +1101,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.watcher.stop();
         self.finish_trial(None, Answer::Undo);
         self.end_previews(None);
         let _ = self.worker.finish();
@@ -2493,5 +2552,96 @@ mod tests {
         settle(&mut ui);
         assert!(!ui.state().dirty());
         assert_eq!(owned(&ui, &["layout", "gap"]), Some(3.into()));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe07_outside_file_edit_shows_banner_and_keeps_unsaved_changes() {
+        let (_temp, store, mut ui) = changed();
+        let layout_file = store.config_dir.join("sections/layout.toml");
+        let original = fs::read_to_string(&layout_file).unwrap();
+
+        fs::write(&layout_file, "[layout]\ngap = 5\n").unwrap();
+        ui.state().watcher.check_files_now();
+        let start = std::time::Instant::now();
+        while !matches!(ui.state().status, Status::Drifted(_)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "drift was not noticed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            ui.step();
+        }
+        ui.run();
+        ui.get_by_label(
+            "A file was changed outside the app: sections/layout.toml. Unsaved changes here will be lost.",
+        );
+        ui.get_by_label("Back up and read again…");
+        ui.get_by_label("Unsaved changes");
+        assert!(ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+
+        // Reverting the outside edit clears the banner and still keeps unsaved changes.
+        fs::write(&layout_file, original).unwrap();
+        ui.state().watcher.check_files_now();
+        let start = std::time::Instant::now();
+        while ui.state().status != Status::Managed {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "recovery was not noticed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            ui.step();
+        }
+        ui.run();
+        assert!(ui.query_by_label("Back up and read again…").is_none());
+        assert!(ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn safe07_monitor_changes_update_arrangement_and_keep_unsaved_changes() {
+        let (_temp, _store, mut ui) = managed(
+            "[layout]\ngap = 3\n[output.DP-1]\nposition = [0, 0]\n[output.DP-2]\nscale = 1.0\n",
+        );
+        ui.state_mut().section = "output".into();
+        ui.state_mut().monitor = 1; // DP-2
+        let gap = ["layout", "gap"].map(str::to_owned);
+        let dp2_scale = ["output", "DP-2", "scale"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &gap, 9.into());
+        value::set(&mut ui.state_mut().loaded.owned, &dp2_scale, 1.5.into());
+        ui.run();
+
+        // Connecting a new monitor adds it to the arrangement and preserves selection and edits.
+        ui.state_mut().set_monitors(vec![
+            monitor("DP-1", 0),
+            monitor("DP-2", 1920),
+            monitor("DP-3", 3840),
+        ]);
+        ui.run();
+        assert_eq!(ui.get_all_by_label("DP-3").count(), 2);
+        assert_eq!(ui.state().monitor, 1);
+        assert!(ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+        assert_eq!(owned(&ui, &["output", "DP-2", "scale"]), Some(1.5.into()));
+
+        // Disconnecting DP-1 keeps DP-2 selected and moves configured DP-1 to absent.
+        ui.state_mut()
+            .set_monitors(vec![monitor("DP-2", 0), monitor("DP-3", 1920)]);
+        ui.run();
+        assert_eq!(ui.state().monitor, 0);
+        ui.get_by_label("DP-1, not connected");
+        assert!(ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+        assert_eq!(owned(&ui, &["output", "DP-2", "scale"]), Some(1.5.into()));
+
+        // Disconnecting DP-2 moves it to absent without losing its unsaved settings.
+        ui.state_mut().set_monitors(vec![monitor("DP-3", 0)]);
+        ui.run();
+        ui.get_by_label("DP-2, not connected");
+        assert!(ui.state().dirty());
+        assert_eq!(owned(&ui, &["layout", "gap"]), Some(9.into()));
+        assert_eq!(owned(&ui, &["output", "DP-2", "scale"]), Some(1.5.into()));
     }
 }

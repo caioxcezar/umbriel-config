@@ -685,3 +685,64 @@ fn safe06_rapid_previews_apply_in_order_and_discard_cleans_up() {
     assert_eq!(session.get("layout.gap"), "3");
     session.assert_no_override("layout.gap");
 }
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn safe07_live_monitor_connect_and_disconnect_updates_arrangement() {
+    let session = Session::start();
+    let mut ui = session.open();
+    ui.state_mut().section = "output".into();
+    let gap = ["layout", "gap"].map(str::to_owned);
+    let scale = ["output", "HEADLESS-1", "scale"].map(str::to_owned);
+    value::set(&mut ui.state_mut().loaded.owned, &gap, 9.into());
+    value::set(&mut ui.state_mut().loaded.owned, &scale, 1.5.into());
+    ui.run();
+    assert_eq!(ui.get_all_by_label("HEADLESS-1").count(), 2);
+
+    let run = |args: &[&str]| {
+        let output = session.place.umbriel.command().args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+
+    // Connect a second output while the app is open.
+    run(&["output-create", "HEADLESS-2", "1280x720@60"]);
+    let start = Instant::now();
+    while !ui.state().monitors.iter().any(|m| m.name == "HEADLESS-2") {
+        assert!(
+            start.elapsed() < PATIENCE,
+            "connected monitor was not noticed: {:?}",
+            ui.state().monitors
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        ui.step();
+    }
+    ui.run();
+    assert_eq!(ui.get_all_by_label("HEADLESS-2").count(), 2);
+    assert!(ui.state().dirty());
+    assert_eq!(ui.state().loaded.owned["layout"]["gap"], 9.into());
+    assert_eq!(
+        ui.state().loaded.owned["output"]["HEADLESS-1"]["scale"],
+        1.5.into()
+    );
+
+    // Disconnect it again and verify it leaves the arrangement while unsaved edits stay.
+    run(&["output-destroy", "HEADLESS-2"]);
+    let start = Instant::now();
+    while ui.state().monitors.iter().any(|m| m.name == "HEADLESS-2") {
+        assert!(
+            start.elapsed() < PATIENCE,
+            "removed monitor was not noticed: {:?}",
+            ui.state().monitors
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        ui.step();
+    }
+    ui.run();
+    assert_eq!(ui.query_all_by_label("HEADLESS-2").count(), 0);
+    assert!(ui.state().dirty());
+    assert_eq!(ui.state().loaded.owned["layout"]["gap"], 9.into());
+    assert_eq!(
+        ui.state().loaded.owned["output"]["HEADLESS-1"]["scale"],
+        1.5.into()
+    );
+}
