@@ -1304,7 +1304,7 @@ impl eframe::App for App {
             ui.ctx().stop_dragging();
         }
         if let Some(section) = chosen {
-            if section == "window_rule" {
+            if section == "window_rule" || section == "security_context_rule" {
                 self.refresh_windows(ui.ctx());
             } else if section == "layer_rule" {
                 self.refresh_layers(ui.ctx());

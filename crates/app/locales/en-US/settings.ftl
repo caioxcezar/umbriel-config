@@ -1206,6 +1206,64 @@ setting-scratchpad-layout-struts-left = Reserved space, left
 setting-scratchpad-layout-struts-right = Reserved space, right
     .description = Extra empty space kept at the right of the screen. Negative values let windows go past it.
 
+# Settings each rule for sandboxed apps can have.
+setting-security_context_rule-match-app_id = App
+    .description = Pattern matching the app ID. Leave unset to match any app.
+setting-security_context_rule-match-sandbox_engine = Sandbox engine
+    .description = Pattern matching the sandbox engine, such as org.flatpak. Leave unset to match any sandbox.
+setting-security_context_rule-allow_globals = Allowed permissions
+    .description = Extra Wayland permissions granted to matching sandboxed apps. At least one is required.
+
+# Known Wayland permissions that sandboxed app rules can grant.
+sandbox-permission-zwlr_layer_shell_v1 = Panels and overlays
+    .description = Lets the app draw overlays, bars, docks, or menus above other windows.
+sandbox-permission-ext_data_control_manager_v1 = Background clipboard
+    .description = Lets the app read and change your clipboard even while it is in the background.
+sandbox-permission-zwlr_data_control_manager_v1 = Background clipboard (older protocol)
+    .description = Lets the app read and change your clipboard in the background using the older wlroots protocol.
+sandbox-permission-ext_image_copy_capture_manager_v1 = Screen and window capture
+    .description = Lets the app capture frames of your screens or windows without asking through the desktop portal.
+sandbox-permission-ext_output_image_capture_source_manager_v1 = Monitor capture sources
+    .description = Lets the app select whole monitors as sources for direct screen capture.
+sandbox-permission-ext_foreign_toplevel_image_capture_source_manager_v1 = Window capture sources
+    .description = Lets the app select windows belonging to other apps as sources for direct capture.
+sandbox-permission-zwlr_screencopy_manager_v1 = Screen capture (wlroots)
+    .description = Lets the app take screenshots or record your screen without asking through the desktop portal.
+sandbox-permission-umbriel_capture_scale_manager_v1 = Capture scaling
+    .description = Lets the app request custom scaling when capturing screens or windows in Umbriel.
+sandbox-permission-umbriel_output_region_capture_manager_v1 = Screen region capture
+    .description = Lets the app capture specific regions of a monitor directly in Umbriel.
+sandbox-permission-zwlr_foreign_toplevel_manager_v1 = Control other apps’ windows
+    .description = Lets the app see, focus, minimize, maximize, or close windows belonging to other apps.
+sandbox-permission-ext_foreign_toplevel_list_v1 = See other open windows
+    .description = Lets the app read the list, titles, and app IDs of open windows from other apps.
+sandbox-permission-ext_workspace_manager_v1 = See and switch workspaces
+    .description = Lets the app read workspace names and switch between workspaces.
+sandbox-permission-umbriel_toplevel_icon_manager_v1 = Read other apps’ window icons
+    .description = Lets the app read the window icons of other open apps in Umbriel.
+sandbox-permission-zwp_virtual_keyboard_manager_v1 = Simulate keyboard typing
+    .description = Lets the app type keystrokes into any app on your behalf.
+sandbox-permission-zwlr_virtual_pointer_manager_v1 = Simulate mouse input
+    .description = Lets the app move and click the pointer in any app on your behalf.
+sandbox-permission-zwp_input_method_manager_v2 = System input method
+    .description = Lets the app act as an input method and intercept keyboard input for other apps.
+sandbox-permission-umbriel_input_capture_manager_v1 = Capture input at screen edges
+    .description = Lets the app capture mouse and keyboard input when the pointer reaches a screen edge.
+sandbox-permission-umbriel_global_shortcuts_manager_v1 = System-wide shortcuts
+    .description = Lets the app register global keyboard shortcuts directly with Umbriel.
+sandbox-permission-zxdg_output_manager_v1 = Detailed monitor layout
+    .description = Lets the app read exact logical monitor positions and sizes.
+sandbox-permission-zwlr_output_manager_v1 = Manage monitors
+    .description = Lets the app read and change monitor layout, resolution, scale, and refresh rate.
+sandbox-permission-zwlr_gamma_control_manager_v1 = Screen color and brightness
+    .description = Lets the app change display gamma, color temperature, and software brightness.
+sandbox-permission-wp_drm_lease_device_v1 = Direct display access
+    .description = Lets the app take direct control of a connected display, such as a VR headset.
+sandbox-permission-ext_session_lock_manager_v1 = Lock the screen
+    .description = Lets the app lock the screen and cover all other windows.
+sandbox-permission-ext_idle_notifier_v1 = Detect inactivity
+    .description = Lets the app detect when you stop using the keyboard and mouse.
+
 # Pages of this app, below the sections of Umbriel.
 section-app-backups = Backups
     .description = Go back to earlier files
