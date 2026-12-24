@@ -15,6 +15,7 @@ knows the folder's state and structure.
 | UI-005 | [Window rules](specs/UI-005-window-rules.md) |
 | UI-006 | [Panel rules](specs/UI-006-panel-rules.md) |
 | UI-007 | [Settings per input device](specs/UI-007-input-devices.md) |
+| UI-008 | [Named workspaces](specs/UI-008-named-workspaces.md) |
 | UI-015 | [Backups and restoring](specs/UI-015-backups.md) |
 | UI-016 | [App settings](specs/UI-016-app-settings.md) |
 | UI-017 | [About](specs/UI-017-about.md) |
@@ -24,7 +25,6 @@ Reserved for specs that are not written yet. The issue that builds one writes it
 
 | ID | Spec |
 | --- | --- |
-| UI-008 | Named workspaces |
 | UI-009 | Scratchpads |
 | UI-010 | App shortcuts |
 | UI-011 | Environment variables |
