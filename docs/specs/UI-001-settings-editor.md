@@ -94,8 +94,11 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
   size keeps the rest.
 - **Keyboard layouts and variants** belong together by position, and Umbriel refuses a variant its
   layout lacks, or more variants than layouts. So a variant moves and goes with its layout, a replaced
-  layout starts without one, and both settings are previewed in one step. Resetting the layouts also
-  resets the variants. No more than four layouts can be added, because XKB drops the others.
+  layout starts without one, and both settings are previewed in one step. Choosing the same layout
+  again is not a replacement. Resetting the layouts also resets the variants. Resetting the variants
+  saves them as empty when an external file has variants for other layouts than the chosen ones. No
+  more than four layouts can be added, because XKB drops the others. Of several typed at once, those
+  beyond the fourth are left out.
 - "Reset" removes the value, so the default applies. The default is previewed where it is known;
   otherwise the setting's preview ends.
 

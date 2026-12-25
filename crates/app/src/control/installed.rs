@@ -180,7 +180,7 @@ impl Field<'_> {
             }
         }
         ui.data_mut(|d| d.insert_temp(adding_id, adding));
-        new
+        new.filter(|new| new != current)
     }
 
     fn variants(&self, ui: &mut egui::Ui, current: &Layouts) -> Option<Layouts> {

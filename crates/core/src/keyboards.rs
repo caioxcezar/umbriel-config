@@ -132,17 +132,29 @@ impl Layouts {
     }
 
     /// Replaces the layout at `index`, or adds one at the end. A new layout starts without a
-    /// variant. Several typed with commas become several.
+    /// variant, and one that stays keeps its own. Several typed with commas become several, as far
+    /// as there is room for them.
     pub fn put(&mut self, index: usize, codes: &str) {
+        let count = self.0.len();
+        let mut replaced = self.0.get(index).cloned();
+        // A list that is too long already can still have its layouts replaced one by one.
+        let room = match replaced {
+            Some(_) => (MAX_LAYOUTS + 1).saturating_sub(count).max(1),
+            None => MAX_LAYOUTS.saturating_sub(count),
+        };
         let codes = codes.split(',').map(str::trim).filter(|c| !c.is_empty());
         let new: Vec<_> = codes
-            .map(|code| Layout {
-                code: code.to_owned(),
-                variant: String::new(),
+            .take(room)
+            .map(|code| {
+                let same = replaced.take_if(|old| old.code == code);
+                same.unwrap_or_else(|| Layout {
+                    code: code.to_owned(),
+                    variant: String::new(),
+                })
             })
             .collect();
         if !new.is_empty() {
-            let end = (index + 1).min(self.0.len());
+            let end = (index + 1).min(count);
             self.0.splice(index.min(end)..end, new);
         }
     }
@@ -237,5 +249,34 @@ mod tests {
         assert_eq!(layouts.codes(), "de,fr,br,us");
         layouts.put(0, " , ");
         assert_eq!(layouts.codes(), "de,fr,br,us");
+    }
+
+    #[test]
+    fn look03_typed_layouts_stop_at_the_limit() {
+        let put = |layout: &str, index, codes: &str| {
+            let mut layouts = Layouts::parse(layout, "");
+            layouts.put(index, codes);
+            layouts.codes()
+        };
+        assert_eq!(put("", 0, "a,b,c,d,e"), "a,b,c,d");
+        assert_eq!(put("us,br,de", 3, "fr,es"), "us,br,de,fr");
+        assert_eq!(put("us,br,de", 0, "fr,es,it"), "fr,es,br,de");
+        assert_eq!(put("us,br,de,fr", 3, "es,it"), "us,br,de,es");
+        assert_eq!(put("us,br,de,fr", 4, "es"), "us,br,de,fr");
+        // Written by hand, with more than XKB uses.
+        assert_eq!(put("a,b,c,d,e,f", 1, "us,br"), "a,us,c,d,e,f");
+    }
+
+    #[test]
+    fn look03_a_layout_that_stays_keeps_its_variant() {
+        let put = |codes: &str| {
+            let mut layouts = Layouts::parse("us,br", "intl,dvorak");
+            layouts.put(0, codes);
+            (layouts.codes(), layouts.variants())
+        };
+        assert_eq!(put("us"), ("us,br".into(), "intl,dvorak".into()));
+        assert_eq!(put("de, us"), ("de,us,br".into(), ",intl,dvorak".into()));
+        assert_eq!(put("us,us"), ("us,us,br".into(), "intl,,dvorak".into()));
+        assert_eq!(put("de"), ("de,br".into(), ",dvorak".into()));
     }
 }

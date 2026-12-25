@@ -204,6 +204,95 @@ fn look03_no_more_layouts_than_xkb_uses() {
 
 #[test]
 #[ignore = "needs the umbriel binary"]
+fn look03_typing_several_layouts_stops_at_the_limit() {
+    let config = "[input.keyboard]\nlayout = \"us,br,de\"\n";
+    let (_temp, store, mut ui) = open(config, "input.keyboard.layout");
+    click(&mut ui, "Add a keyboard layout");
+    choose(&mut ui, "Keyboard layout 4", "Custom…");
+    type_custom(&mut ui, "Keyboard layout 4", "fr,es");
+    ui.get_by_label("No more than 4 layouts can be used.");
+    choose(&mut ui, "Keyboard layout 1", "Custom…");
+    type_custom(&mut ui, "Keyboard layout 1", "es,it");
+    save(&mut ui);
+    let saved = store.load().unwrap().owned;
+    assert_eq!(saved["input"]["keyboard"]["layout"], "es,br,de,fr".into());
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look03_choosing_the_same_layout_again_keeps_its_variant() {
+    let config = "[input.keyboard]\nlayout = \"us\"\nvariant = \"intl\"\n";
+    let (_temp, _store, mut ui) = open(config, "input.keyboard.layout");
+    choose(&mut ui, "Keyboard layout 1", "Custom…");
+    choose(&mut ui, "Keyboard layout 1", "English (US)");
+    assert_eq!(keyboard(&ui), pair("us", "intl"));
+    // The text field closed.
+    assert!(
+        ui.query_by_role_and_label(Role::TextInput, "Keyboard layout 1")
+            .is_none()
+    );
+    assert!(!ui.state().dirty());
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look03_resetting_variants_does_not_mix_in_an_external_one() {
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("keyboard.toml");
+    let external = "[input.keyboard]\nlayout = \"us\"\nvariant = \"intl\"\n";
+    std::fs::write(&file, external).unwrap();
+    let config = format!(
+        "[include.optional]\nfiles = [{:?}]\n",
+        file.to_str().unwrap()
+    );
+    let (_temp, store, mut ui) = open(&config, "input.keyboard.layout");
+    let show = |ui: &mut Window, key: &str| {
+        ui.state_mut().search = format!("input.keyboard.{key}");
+        ui.run();
+    };
+    let effective = |store: &Store| {
+        let keyboard = store.load().unwrap().effective["input"]["keyboard"].clone();
+        ["layout", "variant"].map(|key| keyboard[key].as_str().unwrap().to_owned())
+    };
+    choose(&mut ui, "Keyboard layout 1", "Portuguese (Brazil)");
+    assert_eq!(keyboard(&ui), pair("br", ""));
+    show(&mut ui, "variant");
+    click(&mut ui, "Reset");
+    assert_eq!(keyboard(&ui), pair("br", ""));
+    save(&mut ui);
+    assert_eq!(effective(&store), ["br", ""]);
+
+    // The same once the app's own values are saved and hide those of the external file.
+    choose(
+        &mut ui,
+        "Variant of Portuguese (Brazil)",
+        "Portuguese (Brazil, no dead keys)",
+    );
+    click(&mut ui, "Reset");
+    assert_eq!(keyboard(&ui), pair("br", ""));
+
+    // Without layouts of its own, the app shows and keeps the external pair.
+    show(&mut ui, "layout");
+    click(&mut ui, "Reset");
+    assert_eq!(keyboard(&ui), (None, None));
+    show(&mut ui, "variant");
+    ui.get_by_role_and_label(Role::ComboBox, "Variant of English (US)");
+    show(&mut ui, "layout");
+    choose(&mut ui, "Keyboard layout 1", "Portuguese (Brazil)");
+    assert_eq!(keyboard(&ui), pair("br", ""));
+
+    // The external variant does belong to the layout it comes with.
+    choose(&mut ui, "Keyboard layout 1", "English (US)");
+    show(&mut ui, "variant");
+    click(&mut ui, "Reset");
+    assert_eq!(keyboard(&ui), (Some("us".into()), None));
+    ui.get_by_role_and_label(Role::ComboBox, "Variant of English (US)");
+    save(&mut ui);
+    assert_eq!(effective(&store), ["us", "intl"]);
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
 fn look03_resetting_layouts_leaves_no_variant_behind() {
     let config = "[input.keyboard]\nlayout = \"us\"\nvariant = \"intl\"\nrepeat_rate = 30\n";
     let (_temp, _store, mut ui) = open(config, "input.keyboard.layout");

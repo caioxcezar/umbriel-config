@@ -503,25 +503,45 @@ impl App {
         self.message.clear();
         let path = ["input", "keyboard"].map(str::to_owned).to_vec();
         let before = value::get(&self.loaded.owned, &path).cloned();
-        let old = self.keyboard_layouts().to_table();
-        let reset = new.is_none();
-        let shown = match (new, part) {
-            (Some(Value::Table(new)), _) => new,
-            (_, Keyboard::Layouts) => Layouts::default().to_table(),
-            (_, Keyboard::Variants) => {
-                Table::from_iter([("variant".to_owned(), Value::String(String::new()))])
-            }
-        };
-        for (key, value) in &shown {
+        let [layout, variant] = ["layout", "variant"].map(|key| {
             let mut path = path.clone();
-            path.push(key.clone());
-            if reset {
-                value::unset(&mut self.loaded.owned, &path);
-            } else if old.get(key) != Some(value) || value::get(&self.loaded.owned, &path).is_some()
-            {
-                value::set(&mut self.loaded.owned, &path, value.clone());
+            path.push(key.to_owned());
+            path
+        });
+        match (new, part) {
+            (Some(new), _) => {
+                for path in [layout, variant] {
+                    let Some(value) = new.get(&path[2]) else {
+                        continue;
+                    };
+                    let is_set = value::get(&self.loaded.owned, &path).is_some();
+                    if is_set || self.external_value(&path) != Some(value) {
+                        value::set(&mut self.loaded.owned, &path, value.clone());
+                    }
+                }
+            }
+            (None, Keyboard::Layouts) => {
+                value::unset(&mut self.loaded.owned, &layout);
+                value::unset(&mut self.loaded.owned, &variant);
+            }
+            (None, Keyboard::Variants) => {
+                let codes = |value: Option<&Value>| {
+                    Layouts::parse(value.and_then(Value::as_str).unwrap_or_default(), "").codes()
+                };
+                let own = value::get(&self.loaded.owned, &layout);
+                let other_layout =
+                    own.is_some() && codes(own) != codes(self.external_value(&layout));
+                if other_layout && self.external_value(&variant).is_some() {
+                    // The variant of an external file belongs to the layout in that file.
+                    let none = Value::String(String::new());
+                    value::set(&mut self.loaded.owned, &variant, none);
+                } else {
+                    value::unset(&mut self.loaded.owned, &variant);
+                }
             }
         }
+        // After a reset, what an external file sets applies.
+        let shown = self.keyboard_layouts().to_table();
         self.next_edit += 1;
         let seq = self.next_edit;
         self.last_edit.insert(path.clone(), seq);
@@ -1323,11 +1343,20 @@ impl App {
             .flatten()
     }
 
+    /// What the external files set, also where the app's own value hides it. The last file wins.
+    fn external_value(&self, path: &[String]) -> Option<&Value> {
+        let files = self.loaded.external_entries.iter().rev();
+        files
+            .filter(|(file, _)| self.loaded.external.contains(file))
+            .find_map(|(_, values)| value::get(values, path))
+    }
+
     /// The layouts and variants in use for all keyboards.
     fn keyboard_layouts(&self) -> Layouts {
         let [layout, variant] = ["layout", "variant"].map(|key| {
             let path = ["input", "keyboard", key].map(str::to_owned);
-            let value = value::get(&self.loaded.owned, &path).or_else(|| self.elsewhere(&path));
+            let value =
+                value::get(&self.loaded.owned, &path).or_else(|| self.external_value(&path));
             value.and_then(Value::as_str).unwrap_or_default()
         });
         Layouts::parse(layout, variant)
