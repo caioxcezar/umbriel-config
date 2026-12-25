@@ -72,23 +72,41 @@ impl Spring {
         }
     }
 
-    /// Estimates a display duration (in seconds) long enough to show the spring settling.
+    /// How long Umbriel runs this spring, in seconds: until the energy left in it is negligible,
+    /// and at most ten seconds.
     pub fn display_duration(self) -> f64 {
-        let k = self.stiffness.max(1e-6);
-        let zeta = self.damping.max(1e-6);
-        let w0 = k.sqrt();
-        // Time constant for decay to ~0.2% (ln(500) ≈ 6.21).
-        let decay_rate = if zeta <= 1.0 {
-            zeta * w0
-        } else {
-            w0 * (zeta - (zeta * zeta - 1.0).sqrt())
+        const SETTLED: f64 = 1e-4;
+        const LONGEST: f64 = 10.0;
+        let w0 = self.stiffness.max(1e-6).sqrt();
+        let remaining = |t: f64| {
+            let step = 1e-4 / w0;
+            let velocity = (self.eval(t + step) - self.eval(t - step)) / (2.0 * step);
+            (1.0 - self.eval(t)).hypot(velocity / w0)
         };
-        let raw = if decay_rate > 1e-6 {
-            6.21 / decay_rate
-        } else {
-            2.0
-        };
-        raw.clamp(0.15, 3.0)
+        let mut settled = (1.0 / w0).min(LONGEST);
+        while settled < LONGEST && remaining(settled) > SETTLED {
+            settled = (settled * 2.0).min(LONGEST);
+        }
+        if remaining(settled) > SETTLED {
+            return LONGEST;
+        }
+        let mut unsettled = 0.0;
+        for _ in 0..30 {
+            let middle = 0.5 * (unsettled + settled);
+            if remaining(middle) > SETTLED {
+                unsettled = middle;
+            } else {
+                settled = middle;
+            }
+        }
+        settled
+    }
+
+    /// Points needed to draw every swing of this spring over `duration` seconds.
+    fn sample_steps(self, duration: f64) -> usize {
+        let swing = (1.0 - self.damping * self.damping).max(0.0).sqrt();
+        let cycles = self.stiffness.max(0.0).sqrt() * swing * duration / (2.0 * PI);
+        (cycles * 16.0).ceil() as usize
     }
 }
 
@@ -139,7 +157,7 @@ impl Easing {
     pub fn eval(self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         const C1: f64 = 1.70158;
-        const C2: f64 = C1 * 1.525;
+        const C2: f64 = C1 * 1.525 + 1.0;
         const C3: f64 = C1 + 1.0;
         const C4: f64 = (2.0 * PI) / 3.0;
         const C5: f64 = (2.0 * PI) / 4.5;
@@ -287,7 +305,8 @@ fn bounce_out(mut t: f64) -> f64 {
 }
 
 impl Curve {
-    /// Samples `steps + 1` points `(x, y)` with `x` increasing from `0.0` to `1.0`.
+    /// Samples at least `steps + 1` points `(x, y)` with `x` increasing from `0.0` to `1.0`.
+    /// Springs that swing often get more, so that no swing is lost.
     pub fn sample(self, steps: usize) -> Vec<(f64, f64)> {
         let steps = steps.max(2);
         let mut points = Vec::with_capacity(steps + 1);
@@ -303,6 +322,7 @@ impl Curve {
             }
             Self::Spring(spring) => {
                 let duration = spring.display_duration();
+                let steps = steps.max(spring.sample_steps(duration));
                 for i in 0..=steps {
                     let x = i as f64 / steps as f64;
                     let y = spring.eval(x * duration);
@@ -318,6 +338,13 @@ impl Curve {
         }
         points
     }
+}
+
+/// Whether a setting that says `reference` means the custom curve or spring called `name`.
+/// Umbriel ignores the case of ASCII letters here, but not `-`, `_` or spaces, which it only
+/// ignores in the names of its own curves.
+pub fn same_name(reference: &str, name: &str) -> bool {
+    reference.eq_ignore_ascii_case(name)
 }
 
 /// Active custom curves and springs (owned plus external, excluding deleted ones).
@@ -346,17 +373,21 @@ impl ActiveCurves {
         all.into_iter().collect()
     }
 
+    /// The custom curve or spring that `name` refers to. Umbriel looks at the curves first.
+    pub fn custom(&self, name: &str) -> Option<Curve> {
+        let bezier = self.beziers.iter().find(|(own, _)| same_name(name, own));
+        let spring = || self.springs.iter().find(|(own, _)| same_name(name, own));
+        bezier
+            .map(|(_, &pts)| Curve::Bezier(pts))
+            .or_else(|| spring().map(|(_, &spring)| Curve::Spring(spring)))
+    }
+
     /// Resolves a curve name or inline expression against these custom curves and Umbriel's
     /// built-in curves.
     pub fn resolve(&self, name: &str) -> Option<Curve> {
-        let trimmed = name.trim();
-        if let Some(&pts) = self.beziers.get(trimmed) {
-            return Some(Curve::Bezier(pts));
-        }
-        if let Some(&spring) = self.springs.get(trimmed) {
-            return Some(Curve::Spring(spring));
-        }
-        parse_inline(trimmed).or_else(|| resolve_builtin(trimmed))
+        self.custom(name)
+            .or_else(|| resolve_builtin(name))
+            .or_else(|| parse_inline(name.trim()))
     }
 }
 
@@ -387,30 +418,25 @@ pub fn parse_inline(text: &str) -> Option<Curve> {
     None
 }
 
-/// Resolves a built-in Umbriel curve name (ignoring case, `-`, and `_`).
+/// Resolves a built-in Umbriel curve name (ignoring case, `-`, `_` and spaces).
+///
+/// Umbriel does not report these shapes, so they are copied from `src/core/animation.cpp` of
+/// Umbriel 1.1.0.
 pub fn resolve_builtin(name: &str) -> Option<Curve> {
     let key: String = name
+        .trim()
         .chars()
-        .filter(|c| *c != '-' && *c != '_')
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
         .map(|c| c.to_ascii_lowercase())
         .collect();
+    let spring = |damping, stiffness| Curve::Spring(Spring { stiffness, damping });
     Some(match key.as_str() {
         "linear" => Curve::Bezier([0.0, 0.0, 1.0, 1.0]),
-        "ease" => Curve::Bezier([0.25, 0.1, 0.25, 1.0]),
-        "easein" => Curve::Bezier([0.42, 0.0, 1.0, 1.0]),
-        "easeout" | "default" => Curve::Bezier([0.0, 0.0, 0.58, 1.0]),
-        "easeinout" => Curve::Bezier([0.42, 0.0, 0.58, 1.0]),
-        "smooth" => Curve::Bezier([0.4, 0.0, 0.2, 1.0]),
-        "snappy" => Curve::Bezier([0.2, 0.0, 0.0, 1.0]),
-        "stiff" => Curve::Spring(Spring {
-            stiffness: 1000.0,
-            damping: 1.0,
-        }),
-        "overshoot" => Curve::Bezier([0.34, 1.56, 0.64, 1.0]),
-        "bouncy" => Curve::Spring(Spring {
-            stiffness: 300.0,
-            damping: 0.55,
-        }),
+        "snappy" | "default" => Curve::Bezier([0.05, 0.9, 0.1, 1.05]),
+        "defaultspring" => spring(0.75, 100.0),
+        "bouncy" => spring(0.5, 120.0),
+        "smooth" => spring(0.9, 90.0),
+        "stiff" => spring(0.8, 200.0),
         "bounce" | "easeoutbounce" => Curve::Easing(Easing::OutBounce),
         "easeinbounce" => Curve::Easing(Easing::InBounce),
         "easeinoutbounce" => Curve::Easing(Easing::InOutBounce),
@@ -418,28 +444,29 @@ pub fn resolve_builtin(name: &str) -> Option<Curve> {
         "easeinelastic" => Curve::Easing(Easing::InElastic),
         "easeinoutelastic" => Curve::Easing(Easing::InOutElastic),
         "easeinquad" => Curve::Easing(Easing::InQuad),
-        "easeoutquad" => Curve::Easing(Easing::OutQuad),
+        "easeoutquad" | "quad" => Curve::Easing(Easing::OutQuad),
         "easeinoutquad" => Curve::Easing(Easing::InOutQuad),
-        "easeincubic" => Curve::Easing(Easing::InCubic),
-        "easeoutcubic" => Curve::Easing(Easing::OutCubic),
-        "easeinoutcubic" => Curve::Easing(Easing::InOutCubic),
+        "easeincubic" | "easein" => Curve::Easing(Easing::InCubic),
+        "easeoutcubic" | "easeout" | "ease" | "cubic" => Curve::Easing(Easing::OutCubic),
+        "easeinoutcubic" | "easeinout" => Curve::Easing(Easing::InOutCubic),
         "easeinquart" => Curve::Easing(Easing::InQuart),
-        "easeoutquart" => Curve::Easing(Easing::OutQuart),
+        "easeoutquart" | "quart" => Curve::Easing(Easing::OutQuart),
         "easeinoutquart" => Curve::Easing(Easing::InOutQuart),
         "easeinquint" => Curve::Easing(Easing::InQuint),
-        "easeoutquint" => Curve::Easing(Easing::OutQuint),
+        "easeoutquint" => Curve::Bezier([0.23, 1.0, 0.32, 1.0]),
+        "quint" => Curve::Easing(Easing::OutQuint),
         "easeinoutquint" => Curve::Easing(Easing::InOutQuint),
         "easeinsine" => Curve::Easing(Easing::InSine),
         "easeoutsine" => Curve::Easing(Easing::OutSine),
         "easeinoutsine" => Curve::Easing(Easing::InOutSine),
         "easeinexpo" => Curve::Easing(Easing::InExpo),
-        "easeoutexpo" => Curve::Easing(Easing::OutExpo),
+        "easeoutexpo" | "expo" => Curve::Easing(Easing::OutExpo),
         "easeinoutexpo" => Curve::Easing(Easing::InOutExpo),
         "easeincirc" => Curve::Easing(Easing::InCirc),
-        "easeoutcirc" => Curve::Easing(Easing::OutCirc),
+        "easeoutcirc" | "circ" => Curve::Easing(Easing::OutCirc),
         "easeinoutcirc" => Curve::Easing(Easing::InOutCirc),
         "easeinback" => Curve::Easing(Easing::InBack),
-        "easeoutback" => Curve::Easing(Easing::OutBack),
+        "easeoutback" | "overshoot" | "back" => Curve::Easing(Easing::OutBack),
         "easeinoutback" => Curve::Easing(Easing::InOutBack),
         _ => return None,
     })
@@ -526,22 +553,25 @@ pub fn external_springs(
         .collect()
 }
 
-/// Names of custom curves and springs currently saved on disk (present in `effective`).
-pub fn saved_curve_names(effective: &Table) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    if let Some(table) = subtable(effective, "beziers") {
-        names.extend(table.keys().cloned());
-    }
-    if let Some(table) = subtable(effective, "springs") {
-        names.extend(table.keys().cloned());
-    }
-    names
+/// Whether a custom curve or spring that `name` refers to is saved on disk (in `effective`).
+pub fn is_saved(name: &str, effective: &Table) -> bool {
+    ["beziers", "springs"]
+        .into_iter()
+        .filter_map(|key| subtable(effective, key))
+        .any(|table| table.keys().any(|own| same_name(name, own)))
 }
 
 /// Rounds a float to at most three decimals (matching UI-001).
 pub fn round3(n: f64) -> f64 {
     let r = (n * 1000.0).round() / 1000.0;
-    if r == 0.0 { 0.0 } else { r }
+    if !r.is_finite() {
+        // Too large to have decimals.
+        n
+    } else if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
 }
 
 /// Sets `animation.beziers.<name>`, clamping `x1` and `x2` to `[0.0, 1.0]` and rounding to 3
@@ -613,7 +643,7 @@ pub fn validate_name(
         return Err(NameError::Empty);
     }
     let active = ActiveCurves::read(owned, saved, effective);
-    if active.beziers.contains_key(name) || active.springs.contains_key(name) {
+    if active.custom(name).is_some() {
         return Err(NameError::Duplicate);
     }
     Ok(name.to_owned())
@@ -644,14 +674,16 @@ pub fn usages(
         }
         let segments = opt.segments();
         if let Some(own) = value::get(owned, &segments).and_then(Value::as_str) {
-            if own == name {
+            if same_name(own, name) {
                 found.push(CurveUsage {
                     path: opt.path.clone(),
                     external: false,
                 });
             }
         } else if value::get(saved, &segments).is_none()
-            && value::get(effective, &segments).and_then(Value::as_str) == Some(name)
+            && value::get(effective, &segments)
+                .and_then(Value::as_str)
+                .is_some_and(|theirs| same_name(theirs, name))
         {
             found.push(CurveUsage {
                 path: opt.path.clone(),
@@ -824,6 +856,9 @@ mod tests {
             })
         );
 
+        // Values too large for decimals stay as they are.
+        assert_eq!(round3(f64::MAX), f64::MAX);
+
         let active = ActiveCurves::read(&owned, &saved, &effective);
         assert_eq!(active.names(), vec!["ext_bez", "silk", "snap"]);
 
@@ -880,5 +915,143 @@ mod tests {
                 external: false,
             }]
         );
+    }
+
+    #[test]
+    fn look02_custom_names_ignore_case_like_umbriel() {
+        let schema = test_schema();
+        let mut owned = Table::new();
+        let empty = Table::new();
+        let spring = Spring {
+            stiffness: 500.0,
+            damping: 0.7,
+        };
+        set_spring(&mut owned, "silk", spring);
+        let curve = ["animation".into(), "curve".into()];
+        value::set(&mut owned, &curve, "Silk".into());
+        let windows = ["animation".into(), "windows_in".into(), "curve".into()];
+        let mut effective = Table::new();
+        value::set(&mut effective, &windows, "SILK".into());
+
+        let active = ActiveCurves::read(&owned, &empty, &effective);
+        assert_eq!(active.resolve("Silk"), Some(Curve::Spring(spring)));
+        assert_eq!(active.resolve("si-lk"), None);
+        assert_eq!(active.resolve(" silk "), None);
+        assert_eq!(
+            validate_name("SILK", &owned, &empty, &effective),
+            Err(NameError::Duplicate)
+        );
+        assert_eq!(
+            validate_name("si-lk", &owned, &empty, &effective),
+            Ok("si-lk".into())
+        );
+        let found = usages("silk", &schema, &owned, &empty, &effective);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(usages("si-lk", &schema, &owned, &empty, &effective).is_empty());
+        assert!(is_saved("Silk", &owned));
+        assert!(!is_saved("si-lk", &owned));
+
+        // With both kinds under one name, Umbriel takes the curve.
+        set_bezier(&mut owned, "SILK", DEFAULT_BEZIER);
+        let active = ActiveCurves::read(&owned, &empty, &empty);
+        assert_eq!(active.resolve("silk"), Some(Curve::Bezier(DEFAULT_BEZIER)));
+    }
+
+    #[test]
+    fn look02_builtin_curves_have_umbriels_shapes() {
+        let spring = |damping, stiffness| Curve::Spring(Spring { stiffness, damping });
+        for (name, expected) in [
+            ("linear", Curve::Bezier([0.0, 0.0, 1.0, 1.0])),
+            ("ease", Curve::Easing(Easing::OutCubic)),
+            ("easein", Curve::Easing(Easing::InCubic)),
+            ("easeout", Curve::Easing(Easing::OutCubic)),
+            ("easeinout", Curve::Easing(Easing::InOutCubic)),
+            ("smooth", spring(0.9, 90.0)),
+            ("snappy", Curve::Bezier([0.05, 0.9, 0.1, 1.05])),
+            ("default", Curve::Bezier([0.05, 0.9, 0.1, 1.05])),
+            ("stiff", spring(0.8, 200.0)),
+            ("overshoot", Curve::Easing(Easing::OutBack)),
+            ("bouncy", spring(0.5, 120.0)),
+            ("defaultspring", spring(0.75, 100.0)),
+            ("bounce", Curve::Easing(Easing::OutBounce)),
+            ("elastic", Curve::Easing(Easing::OutElastic)),
+            ("easeoutquint", Curve::Bezier([0.23, 1.0, 0.32, 1.0])),
+            ("quint", Curve::Easing(Easing::OutQuint)),
+            ("Ease In-Out_Back", Curve::Easing(Easing::InOutBack)),
+        ] {
+            assert_eq!(resolve_builtin(name), Some(expected), "{name}");
+        }
+        // Umbriel's version of this one reaches further than the usual formula.
+        assert!((Easing::InOutBack.eval(0.25) - -0.162_181_843_75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn springs_are_drawn_until_they_settle() {
+        for (stiffness, damping) in [(90.0, 0.9), (120.0, 0.5), (4.0, 1.0), (10000.0, 0.05)] {
+            let spring = Spring { stiffness, damping };
+            let points = Curve::Spring(spring).sample(48);
+            let last = points.last().unwrap();
+            assert_eq!(last.0, 1.0);
+            assert!((last.1 - 1.0).abs() < 1e-3, "{spring:?} {last:?}");
+        }
+        let slowest = Spring {
+            stiffness: 1.0,
+            damping: 5.0,
+        };
+        assert_eq!(slowest.display_duration(), 10.0);
+        // A stiff, barely damped spring swings many times, and every swing is drawn.
+        let ringing = Spring {
+            stiffness: 10000.0,
+            damping: 0.05,
+        };
+        let points = Curve::Spring(ringing).sample(48);
+        let crossings = points
+            .windows(2)
+            .filter(|pair| (pair[0].1 < 1.0) != (pair[1].1 < 1.0))
+            .count();
+        assert!(crossings > 40, "{crossings}");
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_builtin_curves_are_the_same_kind_in_umbriel() {
+        use crate::umbriel::{Umbriel, Validator};
+
+        let umbriel = Umbriel::default();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        let mut names: Vec<String> = [
+            "linear",
+            "ease",
+            "smooth",
+            "snappy",
+            "default",
+            "stiff",
+            "overshoot",
+            "bouncy",
+            "default-spring",
+        ]
+        .map(String::from)
+        .into();
+        names.extend(["easein", "ease-out", "ease in out"].map(String::from));
+        for kind in [
+            "quad", "cubic", "quart", "quint", "expo", "circ", "back", "elastic", "bounce",
+        ] {
+            names.push(kind.into());
+            names.extend(["in", "out", "inout"].map(|way| format!("ease{way}{kind}")));
+        }
+        names.extend(["in", "out", "inout"].map(|way| format!("ease{way}sine")));
+        for name in names {
+            let curve = resolve_builtin(&name).unwrap_or_else(|| panic!("{name} is not drawn"));
+            let config = format!("[animation]\ncurve = \"{name}\"\nduration_ms = 300\n");
+            std::fs::write(&path, config).unwrap();
+            let diagnostics = umbriel.validate(&path).unwrap();
+            // Umbriel only mentions the duration when the curve is a spring.
+            let spring = diagnostics
+                .iter()
+                .any(|d| d.message.contains("is a spring"));
+            assert_eq!(diagnostics.len(), usize::from(spring), "{diagnostics:?}");
+            assert_eq!(matches!(curve, Curve::Spring(_)), spring, "{name}");
+        }
     }
 }

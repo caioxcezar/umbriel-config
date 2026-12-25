@@ -15,6 +15,8 @@ should, third milestone.
     curve menu.
   - The graph draws the `[0, 1]` baseline and target lines, the curve path, and start/end points,
     expanding vertically when a curve overshoots below `0` or above `1`.
+  - Built-in curves have the shapes of Umbriel 1.1.0. Springs are drawn until they settle, for at
+    most ten seconds, as Umbriel plays them.
   - The menu lists the built-in curves, all active custom curves and custom springs (including
     unsaved ones), and "Custom…" for typing any other Umbriel curve name or inline syntax
     (`x1,y1,x2,y2` or `spring:damping,stiffness`).
@@ -49,18 +51,24 @@ should, third milestone.
 - **In-use removal warning:**
   - A modal dialog asking for confirmation before removing a custom curve or spring that is
     currently referenced by one or more curve settings, naming the settings by their plain names,
-    with "Remove" and "Cancel".
+    with "Remove anyway" and "Cancel".
 
 ## 4. Behavior
 - **Name validation:** Curve and spring names must be non-empty and must not collide with any
   existing custom curve or custom spring name (owned or external).
+- **Matching names:** As in Umbriel, a setting refers to a custom curve or spring whatever the case
+  of its ASCII letters: `Silk` means `silk`, but `si-lk` does not. This holds for the graph, the
+  in-use check, name collisions and live preview. Built-in names also ignore `-`, `_` and spaces.
 - **Defaults for new entries:** A new custom curve starts at `[0.25, 0.1, 0.25, 1.0]` and expands
   for editing. A new custom spring starts at `stiffness = 300.0`, `damping = 0.8` (clamped to the
   schema limits) and expands for editing.
 - **Handle dragging and rounding:** Dragging a Bézier handle clamps `x` to `[0.0, 1.0]` (which
   Umbriel requires) while allowing `y` to overshoot outside `[0.0, 1.0]`. Values are rounded to at
-  most three decimals. Dragging marks an unfinished edit and commits on release, section switch, or
-  window close.
+  most three decimals. The scale of the graph stays fixed during a drag and the handle stays inside
+  the graph; dragging again or typing reaches further. Dragging marks an unfinished edit and commits
+  on release, section switch, or window close.
+- **Opening an editor** changes nothing, also when a value is outside what the controls offer. The
+  number boxes for `y` have no limit, as in Umbriel.
 - **In-use check:** Removing a custom curve or spring checks every `format = "curve"` setting in
   the schema (both owned and external). If none reference it, it is removed immediately. If any
   reference it, the warning dialog appears; cancelling or pressing Escape leaves everything
@@ -87,4 +95,7 @@ CFG-001.
 CFG-001, UI-001, I18N-001.
 
 ## 8. Sources
-`umbriel config schema --json` and `umbriel config validate --json` in Umbriel 1.1.0.
+`umbriel config schema --json` and `umbriel config validate --json` in Umbriel 1.1.0. Shapes of the
+built-in curves, and how names are matched:
+https://github.com/noctalia-dev/umbriel/blob/v1.1.0/src/core/animation.cpp and
+https://github.com/noctalia-dev/umbriel/blob/v1.1.0/src/config/fields_animation.cpp

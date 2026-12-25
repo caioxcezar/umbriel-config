@@ -438,8 +438,8 @@ impl App {
                     &self.saved,
                     &self.loaded.effective,
                 );
-                (active.beziers.contains_key(name) || active.springs.contains_key(name))
-                    && !core_curves::saved_curve_names(&self.loaded.effective).contains(name)
+                active.custom(name).is_some()
+                    && !core_curves::is_saved(name, &self.loaded.effective)
             });
         // A wrong resolution or a monitor turned off could leave the user without a picture.
         if self.preview && path[0] != "output" && !unsaved_effect && !unsaved_curve {

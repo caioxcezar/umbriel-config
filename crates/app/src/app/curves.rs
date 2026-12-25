@@ -641,6 +641,7 @@ fn bezier_editor_canvas(
 ) -> Option<[f64; 4]> {
     let draft_id = egui::Id::unique(("bezier-draft", name));
     let held_id = egui::Id::unique(("bezier-held", name));
+    let scale_id = egui::Id::unique(("bezier-scale", name));
 
     let mut held = ui.data(|d| d.get_temp::<bool>(held_id)).unwrap_or(false);
     let mut pts = if held {
@@ -661,9 +662,17 @@ fn bezier_editor_canvas(
         });
 
         let inner = rect.shrink2(Vec2::new(18.0, 18.0));
-        // Keep enough vertical headroom for overshoot handles.
-        let y_min = (-0.5_f64).min(pts[1].min(pts[3]) - 0.15);
-        let y_max = (1.5_f64).max(pts[1].max(pts[3]) + 0.15);
+        // Keep enough vertical headroom for overshoot handles. The scale stays as it was when a
+        // drag began: following the dragged point would move it again under a still pointer.
+        let (y_min, y_max) = held
+            .then(|| ui.data(|d| d.get_temp::<(f64, f64)>(scale_id)))
+            .flatten()
+            .unwrap_or_else(|| {
+                (
+                    (-0.5_f64).min(pts[1].min(pts[3]) - 0.15),
+                    (1.5_f64).max(pts[1].max(pts[3]) + 0.15),
+                )
+            });
 
         let to_screen = |x: f64, y: f64| -> Pos2 {
             let nx = x.clamp(0.0, 1.0) as f32;
@@ -675,8 +684,10 @@ fn bezier_editor_canvas(
         };
         let from_screen = |pos: Pos2| -> (f64, f64) {
             let nx = ((pos.x - inner.left()) / inner.width()).clamp(0.0, 1.0) as f64;
-            let ny = ((inner.bottom() - pos.y) / inner.height()) as f64;
-            let y = (y_min + ny * (y_max - y_min)).clamp(-2.0, 3.0);
+            // A handle stays in the graph. Further out is reached by dragging again or typing.
+            let ny =
+                ((inner.bottom() - pos.y.clamp(rect.top(), rect.bottom())) / inner.height()) as f64;
+            let y = y_min + ny * (y_max - y_min);
             (curves::round3(nx), curves::round3(y))
         };
 
@@ -721,12 +732,14 @@ fn bezier_editor_canvas(
             unfinished.set(true);
             ui.data_mut(|d| {
                 d.insert_temp(draft_id, pts);
+                d.insert_temp(scale_id, (y_min, y_max));
                 d.insert_temp(held_id, true);
             });
         } else if any_stopped || (held && finish) {
             held = false;
             ui.data_mut(|d| {
                 d.remove::<[f64; 4]>(draft_id);
+                d.remove::<(f64, f64)>(scale_id);
                 d.insert_temp(held_id, false);
             });
             if pts != current {
@@ -790,14 +803,16 @@ fn bezier_editor_canvas(
             ui.horizontal_wrapped(|ui| {
                 let fields = [
                     (0usize, "X1", 0.0..=1.0, "curves-x1-name"),
-                    (1usize, "Y1", -5.0..=5.0, "curves-y1-name"),
+                    (1usize, "Y1", f64::MIN..=f64::MAX, "curves-y1-name"),
                     (2usize, "X2", 0.0..=1.0, "curves-x2-name"),
-                    (3usize, "Y2", -5.0..=5.0, "curves-y2-name"),
+                    (3usize, "Y2", f64::MIN..=f64::MAX, "curves-y2-name"),
                 ];
                 for (i, prefix, range, acc_key) in fields {
                     let resp = ui.add(
                         egui::DragValue::new(&mut typed[i])
                             .range(range)
+                            // Showing a value must not change it.
+                            .clamp_existing_to_range(false)
                             .speed(0.01)
                             .max_decimals(3)
                             .prefix(format!("{prefix}: ")),
@@ -872,6 +887,7 @@ fn spring_editor_panel(
                             stiffness_range.0..=stiffness_range.1,
                         )
                         .logarithmic(k_log)
+                        .clamping(egui::SliderClamping::Edits)
                         .show_value(false)
                         .trailing_fill(true),
                     )
@@ -880,6 +896,7 @@ fn spring_editor_panel(
                     .add(
                         egui::DragValue::new(&mut spring.stiffness)
                             .range(stiffness_range.0..=stiffness_range.1)
+                            .clamp_existing_to_range(false)
                             .speed(1.0)
                             .max_decimals(3),
                     )
@@ -904,6 +921,7 @@ fn spring_editor_panel(
                 let slider_resp = ui
                     .add(
                         egui::Slider::new(&mut spring.damping, damping_range.0..=damping_range.1)
+                            .clamping(egui::SliderClamping::Edits)
                             .show_value(false)
                             .trailing_fill(true),
                     )
@@ -912,6 +930,7 @@ fn spring_editor_panel(
                     .add(
                         egui::DragValue::new(&mut spring.damping)
                             .range(damping_range.0..=damping_range.1)
+                            .clamp_existing_to_range(false)
                             .speed(0.01)
                             .max_decimals(3),
                     )
@@ -1275,5 +1294,185 @@ spare = [0.4, 0.0, 0.2, 1.0]
 
         let reloaded = store.load().unwrap();
         assert!(curves::owned_beziers(&reloaded.owned).is_empty());
+    }
+
+    /// The heights of the drawn curve in the graph with this name, scaled so that 0 and 1 are
+    /// where the curve starts and ends.
+    fn drawn_heights(ui: &Harness<'static, App>, label: &str) -> Vec<f32> {
+        let graph = ui.get_by_label(label).rect();
+        let points = ui
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Path(path)
+                    if path.points.len() > 40
+                        && path.points.iter().all(|p| graph.expand(1.0).contains(*p)) =>
+                {
+                    Some(path.points.clone())
+                }
+                _ => None,
+            })
+            .expect("a drawn curve");
+        let (start, end) = (points[0].y, points[points.len() - 1].y);
+        points
+            .iter()
+            .map(|p| (p.y - start) / (end - start))
+            .collect()
+    }
+
+    fn highest(heights: &[f32]) -> f32 {
+        heights.iter().copied().fold(f32::MIN, f32::max)
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_graph_has_the_shape_of_the_chosen_curve() {
+        let peak = |config: &str| {
+            let (_temp, _store, mut ui) = open_animation(config);
+            ui.state_mut().search = "animation.curve".into();
+            ui.run();
+            highest(&drawn_heights(&ui, "Curve graph for Default curve"))
+        };
+        let builtin = |name: &str| peak(&format!("[animation]\ncurve = \"{name}\"\n"));
+        // How far a spring goes past its target follows from its damping alone.
+        let past = |damping: f32| {
+            1.0 + (-std::f32::consts::PI * damping / (1.0 - damping * damping).sqrt()).exp()
+        };
+        assert!((builtin("easeout") - 1.0).abs() < 0.005);
+        assert!((builtin("bouncy") - past(0.5)).abs() < 0.02);
+        assert!((builtin("defaultspring") - past(0.75)).abs() < 0.01);
+        assert!((builtin("overshoot") - 1.1).abs() < 0.01);
+        // The reference is written in another case than the spring.
+        let custom = "[animation]\ncurve = \"Silk\"\n\
+                      [animation.springs.silk]\nstiffness = 300.0\ndamping = 0.3\n";
+        assert!((peak(custom) - past(0.3)).abs() < 0.02);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_curve_in_use_under_another_case_warns_before_removal() {
+        let config = "[animation]\ncurve = \"Silk\"\n\
+                      [animation.beziers]\nsilk = [0.25, 0.1, 0.25, 1.0]\n";
+        let (_temp, store, mut ui) = open_animation(config);
+        ui.state_mut().search = "animation.beziers".into();
+        ui.run();
+
+        ui.get_by_label("Add curve").click();
+        ui.run();
+        type_into(&mut ui, "Name", "SILK");
+        assert!(ui.get_by_label("Add").accesskit_node().is_disabled());
+        ui.get_by_label("Cancel").click();
+        ui.run();
+
+        ui.get_by_label("Remove curve “silk”").click();
+        ui.run();
+        assert!(ui.query_by_label("Remove curve?").is_some());
+        assert!(curves::owned_beziers(&ui.state().loaded.owned).contains_key("silk"));
+        ui.get_by_label("Remove anyway").click();
+        ui.run();
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        assert!(ui.query_by_label("Saved.").is_some());
+        assert!(store.load().unwrap().owned.get("animation").is_none());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_unsaved_curve_chosen_in_another_case_is_not_previewed() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = "[animation]\ncurve = \"easeout\"\n";
+        let (_store, mut ui) = managed_with(&temp, config, Umbriel::default(), true);
+        curves::set_bezier(
+            &mut ui.state_mut().loaded.owned,
+            "silk",
+            curves::DEFAULT_BEZIER,
+        );
+        let path = ["animation".to_owned(), "curve".to_owned()];
+        let opt = ui.state().schema.option("animation.curve").unwrap().clone();
+        let ctx = ui.ctx.clone();
+        ui.state_mut().apply(&ctx, &opt, &path, Some("Silk".into()));
+        // A preview would be on its way now, and be refused.
+        assert!(!ui.state().confirmed.contains_key(path.as_slice()));
+        settle(&mut ui);
+        let chosen = value::get(&ui.state().loaded.owned, &path).and_then(Value::as_str);
+        assert_eq!(chosen, Some("Silk"));
+        assert!(ui.state().message.is_empty(), "{}", ui.state().message);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_dragged_handle_stays_under_a_still_pointer() {
+        let config = "[animation.beziers]\nsilk = [0.25, 0.1, 0.25, 1.0]\n";
+        for (label, y, direction) in [
+            ("Second control handle for silk", 3, -1.0),
+            ("First control handle for silk", 1, 1.0),
+        ] {
+            let (_temp, _store, mut ui) = open_animation(config);
+            ui.state_mut().search = "animation.beziers".into();
+            ui.run();
+            ui.get_by_label("Edit curve “silk”").click();
+            ui.run();
+
+            let start = ui.get_by_label(label).rect().center();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            // Past the headroom the graph starts with, where the scale used to follow the handle.
+            let target = start + egui::vec2(0.0, direction * 45.0);
+            ui.event(egui::Event::PointerMoved(start));
+            ui.event(button(start, true));
+            ui.step();
+            ui.event(egui::Event::PointerMoved(target));
+            ui.step();
+            ui.step();
+            let place = ui.get_by_label(label).rect().center();
+            assert!((place.y - target.y).abs() < 1.0, "{place:?} {target:?}");
+            for i in 0..20 {
+                let nudge = egui::vec2(0.5 * (i % 2) as f32, 0.0);
+                ui.event(egui::Event::PointerMoved(target + nudge));
+                ui.step();
+            }
+            let place = ui.get_by_label(label).rect().center();
+            assert!((place.y - target.y).abs() < 1.0, "{place:?} {target:?}");
+            ui.event(button(target, false));
+            ui.run();
+
+            let points = curves::owned_beziers(&ui.state().loaded.owned)["silk"];
+            // 134 points of height show two units.
+            let start_y = [0.25, 0.1, 0.25, 1.0][y];
+            let expected = start_y - f64::from(direction) * 45.0 * 2.0 / 134.0;
+            assert!((points[y] - expected).abs() < 0.02, "{points:?} {expected}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_opening_an_editor_changes_nothing() {
+        let config = "[animation.beziers]\nsilk = [0.25, 7.0, 0.25, -100.0]\n\
+                      [animation.springs.snap]\nstiffness = 1234.5678\ndamping = 0.12345\n";
+        let (_temp, _store, mut ui) = open_animation(config);
+        for (path, name) in [
+            ("animation.beziers", "Edit curve “silk”"),
+            ("animation.springs", "Edit curve “snap”"),
+        ] {
+            ui.state_mut().search = path.into();
+            ui.run();
+            ui.get_by_label(name).click();
+            ui.run();
+            assert!(!ui.state().dirty(), "{path}");
+        }
+        // Springs outside Umbriel's limits only come from files it already complains about.
+        let owned = &mut ui.state_mut().loaded.owned;
+        let odd = Spring {
+            stiffness: 20000.0,
+            damping: 9.0,
+        };
+        curves::set_spring(owned, "snap", odd);
+        ui.run();
+        assert_eq!(curves::owned_springs(&ui.state().loaded.owned)["snap"], odd);
     }
 }
