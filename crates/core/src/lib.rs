@@ -6,6 +6,7 @@ pub mod effects;
 pub mod environment;
 pub mod fonts;
 pub mod global_shortcuts;
+pub mod graphics;
 pub mod input_devices;
 pub mod installed;
 pub mod keybinds;
