@@ -1,6 +1,7 @@
 //! Custom cubic Bézier curves (`animation.beziers`), custom springs (`animation.springs`),
 //! curve graph rendering, and in-use removal warnings (UI-014).
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -130,14 +131,44 @@ pub(crate) fn draw_curve_preview(
     response
 }
 
-fn format_bezier_summary(pts: [f64; 4]) -> String {
-    format!(
-        "{}, {}, {}, {}",
-        format_num(pts[0]),
-        format_num(pts[1]),
-        format_num(pts[2]),
-        format_num(pts[3])
-    )
+/// What the editors of custom curves and springs share.
+struct Editor<'a> {
+    editable: bool,
+    /// Take the edit now, because the editor is about to go away.
+    finish: bool,
+    unfinished: &'a Cell<bool>,
+    /// Part of the key of every draft, so that Discard and reloading drop them.
+    generation: u64,
+    text: &'a Text,
+}
+
+impl Editor<'_> {
+    fn draft_id(&self, kind: &str, name: &str) -> egui::Id {
+        egui::Id::unique((kind, self.generation, name))
+    }
+
+    /// Keeps `draft` while its control is in use, and hands the edit over in the first frame it is
+    /// not. This does not wait for an event of the control: a click that ends an edit can also move
+    /// or hide the control, which then never reports it.
+    fn settle<T: Copy + PartialEq + Send + Sync + 'static, S: Send + Sync + Clone + 'static>(
+        &self,
+        ui: &egui::Ui,
+        id: egui::Id,
+        in_use: bool,
+        current: T,
+        draft: T,
+        with: S,
+    ) -> Option<T> {
+        if in_use && !self.finish {
+            if draft != current {
+                self.unfinished.set(true);
+            }
+            ui.data_mut(|d| d.insert_temp(id, (draft, with)));
+            return None;
+        }
+        ui.data_mut(|d| d.remove::<(T, S)>(id));
+        (draft != current).then_some(draft)
+    }
 }
 
 fn format_num(n: f64) -> String {
@@ -199,7 +230,7 @@ impl App {
                         &preview_label,
                     );
                     ui.label(RichText::new(&curve_name).strong());
-                    ui.weak(format_bezier_summary(pts));
+                    ui.weak(self.bezier_summary(pts));
                     ui.weak(self.text.get("set-elsewhere"));
                 });
             });
@@ -261,6 +292,14 @@ impl App {
             });
             ui.separator();
         }
+    }
+
+    fn bezier_summary(&self, pts: [f64; 4]) -> String {
+        let [x1, y1, x2, y2] = pts.map(format_num);
+        self.text.with(
+            "curves-bezier-summary",
+            &[("x1", &x1), ("y1", &y1), ("x2", &x2), ("y2", &y2)],
+        )
     }
 
     fn spring_summary(&self, spring: Spring) -> String {
@@ -358,6 +397,17 @@ impl App {
         }
     }
 
+    /// `leaving` tells that this frame is the last one of the editor.
+    fn curve_editor(&self, editable: bool, leaving: bool) -> Editor<'_> {
+        Editor {
+            editable,
+            finish: self.finish || leaving,
+            unfinished: &self.unfinished,
+            generation: self.generation,
+            text: &self.text,
+        }
+    }
+
     fn owned_bezier_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -379,7 +429,7 @@ impl App {
                     &preview_label,
                 );
                 ui.label(RichText::new(curve_name).strong());
-                ui.weak(format_bezier_summary(pts));
+                ui.weak(self.bezier_summary(pts));
 
                 let (btn_text, btn_acc) = if expanded {
                     (
@@ -414,15 +464,8 @@ impl App {
 
             if expanded {
                 ui.add_space(6.0);
-                if let Some(updated) = bezier_editor_canvas(
-                    ui,
-                    curve_name,
-                    pts,
-                    editable,
-                    self.finish,
-                    &self.unfinished,
-                    &self.text,
-                ) {
+                let editor = self.curve_editor(editable, toggle_expand || request_remove);
+                if let Some(updated) = bezier_editor_canvas(ui, curve_name, pts, &editor) {
                     curves::set_bezier(&mut self.loaded.owned, curve_name, updated);
                     self.message.clear();
                 }
@@ -505,16 +548,14 @@ impl App {
                 let d_min = damping_opt.and_then(|o| o.min).unwrap_or(0.01);
                 let d_max = damping_opt.and_then(|o| o.max).unwrap_or(5.0);
 
+                let editor = self.curve_editor(editable, toggle_expand || request_remove);
                 if let Some(updated) = spring_editor_panel(
                     ui,
                     spring_name,
                     spring,
                     (k_min, k_max),
                     (d_min, d_max),
-                    editable,
-                    self.finish,
-                    &self.unfinished,
-                    &self.text,
+                    &editor,
                 ) {
                     curves::set_spring(&mut self.loaded.owned, spring_name, updated);
                     self.message.clear();
@@ -634,22 +675,13 @@ fn bezier_editor_canvas(
     ui: &mut egui::Ui,
     name: &str,
     current: [f64; 4],
-    editable: bool,
-    finish: bool,
-    unfinished: &std::cell::Cell<bool>,
-    text: &Text,
+    editor: &Editor,
 ) -> Option<[f64; 4]> {
-    let draft_id = egui::Id::unique(("bezier-draft", name));
-    let held_id = egui::Id::unique(("bezier-held", name));
-    let scale_id = egui::Id::unique(("bezier-scale", name));
-
-    let mut held = ui.data(|d| d.get_temp::<bool>(held_id)).unwrap_or(false);
-    let mut pts = if held {
-        ui.data(|d| d.get_temp::<[f64; 4]>(draft_id))
-            .unwrap_or(current)
-    } else {
-        current
-    };
+    let &Editor { editable, text, .. } = editor;
+    let draft_id = editor.draft_id("bezier-draft", name);
+    // The points and the scale of the graph during a drag.
+    let held = ui.data(|d| d.get_temp::<([f64; 4], (f64, f64))>(draft_id));
+    let mut pts = held.map_or(current, |(pts, _)| pts);
 
     let mut commit: Option<[f64; 4]> = None;
 
@@ -664,15 +696,15 @@ fn bezier_editor_canvas(
         let inner = rect.shrink2(Vec2::new(18.0, 18.0));
         // Keep enough vertical headroom for overshoot handles. The scale stays as it was when a
         // drag began: following the dragged point would move it again under a still pointer.
-        let (y_min, y_max) = held
-            .then(|| ui.data(|d| d.get_temp::<(f64, f64)>(scale_id)))
-            .flatten()
-            .unwrap_or_else(|| {
+        let (y_min, y_max) = held.map_or_else(
+            || {
                 (
                     (-0.5_f64).min(pts[1].min(pts[3]) - 0.15),
                     (1.5_f64).max(pts[1].max(pts[3]) + 0.15),
                 )
-            });
+            },
+            |(_, scale)| scale,
+        );
 
         let to_screen = |x: f64, y: f64| -> Pos2 {
             let nx = x.clamp(0.0, 1.0) as f32;
@@ -692,7 +724,6 @@ fn bezier_editor_canvas(
         };
 
         let mut any_dragging = false;
-        let mut any_stopped = false;
 
         let handle_specs = [
             (0usize, 1usize, "curves-handle-1-name", "p1"),
@@ -722,30 +753,9 @@ fn bezier_editor_canvas(
                     pts[yi] = ny;
                 }
             }
-            if editable && resp.drag_stopped() {
-                any_stopped = true;
-            }
         }
 
-        if any_dragging {
-            held = true;
-            unfinished.set(true);
-            ui.data_mut(|d| {
-                d.insert_temp(draft_id, pts);
-                d.insert_temp(scale_id, (y_min, y_max));
-                d.insert_temp(held_id, true);
-            });
-        } else if any_stopped || (held && finish) {
-            held = false;
-            ui.data_mut(|d| {
-                d.remove::<[f64; 4]>(draft_id);
-                d.remove::<(f64, f64)>(scale_id);
-                d.insert_temp(held_id, false);
-            });
-            if pts != current {
-                commit = Some(pts);
-            }
-        }
+        commit = editor.settle(ui, draft_id, any_dragging, current, pts, (y_min, y_max));
 
         // Paint the canvas.
         if ui.is_rect_visible(rect) {
@@ -802,10 +812,30 @@ fn bezier_editor_canvas(
         ui.add_enabled_ui(editable, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let fields = [
-                    (0usize, "X1", 0.0..=1.0, "curves-x1-name"),
-                    (1usize, "Y1", f64::MIN..=f64::MAX, "curves-y1-name"),
-                    (2usize, "X2", 0.0..=1.0, "curves-x2-name"),
-                    (3usize, "Y2", f64::MIN..=f64::MAX, "curves-y2-name"),
+                    (
+                        0usize,
+                        text.get("curves-x1-prefix"),
+                        0.0..=1.0,
+                        "curves-x1-name",
+                    ),
+                    (
+                        1usize,
+                        text.get("curves-y1-prefix"),
+                        f64::MIN..=f64::MAX,
+                        "curves-y1-name",
+                    ),
+                    (
+                        2usize,
+                        text.get("curves-x2-prefix"),
+                        0.0..=1.0,
+                        "curves-x2-name",
+                    ),
+                    (
+                        3usize,
+                        text.get("curves-y2-prefix"),
+                        f64::MIN..=f64::MAX,
+                        "curves-y2-name",
+                    ),
                 ];
                 for (i, prefix, range, acc_key) in fields {
                     let resp = ui.add(
@@ -815,7 +845,7 @@ fn bezier_editor_canvas(
                             .clamp_existing_to_range(false)
                             .speed(0.01)
                             .max_decimals(3)
-                            .prefix(format!("{prefix}: ")),
+                            .prefix(prefix),
                     );
                     let acc = text.with(acc_key, &[("name", name)]);
                     ui.ctx()
@@ -836,28 +866,19 @@ fn bezier_editor_canvas(
 }
 
 /// Live spring graph plus two sliders (stiffness and damping) bounded by the schema.
-#[allow(clippy::too_many_arguments)]
 fn spring_editor_panel(
     ui: &mut egui::Ui,
     name: &str,
     current: Spring,
     stiffness_range: (f64, f64),
     damping_range: (f64, f64),
-    editable: bool,
-    finish: bool,
-    unfinished: &std::cell::Cell<bool>,
-    text: &Text,
+    editor: &Editor,
 ) -> Option<Spring> {
-    let draft_id = egui::Id::unique(("spring-draft", name));
-    let held_id = egui::Id::unique(("spring-held", name));
-
-    let mut held = ui.data(|d| d.get_temp::<bool>(held_id)).unwrap_or(false);
-    let mut spring = if held {
-        ui.data(|d| d.get_temp::<Spring>(draft_id))
-            .unwrap_or(current)
-    } else {
-        current
-    };
+    let &Editor { editable, text, .. } = editor;
+    let draft_id = editor.draft_id("spring-draft", name);
+    let mut spring = ui
+        .data(|d| d.get_temp::<(Spring, ())>(draft_id))
+        .map_or(current, |(spring, ())| spring);
 
     let mut commit: Option<Spring> = None;
 
@@ -872,8 +893,6 @@ fn spring_editor_panel(
         ui.add_space(6.0);
 
         let mut any_active = false;
-        let mut any_finished = false;
-        let mut changed = false;
 
         ui.add_enabled_ui(editable, |ui| {
             // Stiffness slider (logarithmic when range is wide, matching UI-001).
@@ -904,13 +923,9 @@ fn spring_editor_panel(
                 for resp in [slider_resp, box_resp] {
                     if resp.changed() {
                         spring.stiffness = curves::round3(spring.stiffness);
-                        changed = true;
                     }
                     if resp.dragged() || resp.has_focus() {
                         any_active = true;
-                    }
-                    if resp.drag_stopped() || resp.lost_focus() {
-                        any_finished = true;
                     }
                 }
             });
@@ -938,35 +953,15 @@ fn spring_editor_panel(
                 for resp in [slider_resp, box_resp] {
                     if resp.changed() {
                         spring.damping = curves::round3(spring.damping);
-                        changed = true;
                     }
                     if resp.dragged() || resp.has_focus() {
                         any_active = true;
-                    }
-                    if resp.drag_stopped() || resp.lost_focus() {
-                        any_finished = true;
                     }
                 }
             });
         });
 
-        if any_active && !finish {
-            held = true;
-            unfinished.set(true);
-            ui.data_mut(|d| {
-                d.insert_temp(draft_id, spring);
-                d.insert_temp(held_id, true);
-            });
-        } else if any_finished || (held && finish) || (changed && !any_active) {
-            held = false;
-            ui.data_mut(|d| {
-                d.remove::<Spring>(draft_id);
-                d.insert_temp(held_id, false);
-            });
-            if spring != current {
-                commit = Some(spring);
-            }
-        }
+        commit = editor.settle(ui, draft_id, any_active, current, spring, ());
     });
 
     commit
@@ -1474,5 +1469,146 @@ spare = [0.4, 0.0, 0.2, 1.0]
         curves::set_spring(owned, "snap", odd);
         ui.run();
         assert_eq!(curves::owned_springs(&ui.state().loaded.owned)["snap"], odd);
+    }
+
+    const SNAP: &str = "[animation.springs.snap]\nstiffness = 300.0\ndamping = 0.8\n";
+
+    /// A click as a person makes it: pressing and releasing are in separate frames.
+    fn slow_click(ui: &mut Harness<'static, App>, label: &str) {
+        let pos = ui.get_by_label(label).rect().center();
+        ui.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            ui.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            ui.step();
+        }
+        ui.run();
+    }
+
+    fn open_snap_editor(config: &str) -> (tempfile::TempDir, Store, Harness<'static, App>) {
+        let (temp, store, mut ui) = open_animation(config);
+        ui.state_mut().search = "animation.springs".into();
+        ui.run();
+        slow_click(&mut ui, "Edit curve “snap”");
+        (temp, store, ui)
+    }
+
+    fn type_damping(ui: &mut Harness<'static, App>, damping: &str) {
+        let pos = ui
+            .get(By::new().label("Damping").role(Role::SpinButton))
+            .rect()
+            .center();
+        ui.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            ui.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            ui.step();
+        }
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text(damping.into()));
+        ui.run();
+        assert!(ui.state().unfinished.get(), "the edit is in progress");
+    }
+
+    fn snap_damping(ui: &Harness<'static, App>) -> f64 {
+        curves::owned_springs(&ui.state().loaded.owned)["snap"].damping
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_spring_edit_is_kept_when_the_next_click_moves_or_hides_the_editor() {
+        for next in ["Add spring", "Hide curve “snap”"] {
+            let (_temp, _store, mut ui) = open_snap_editor(SNAP);
+            type_damping(&mut ui, "1.05");
+            slow_click(&mut ui, next);
+            assert_eq!(snap_damping(&ui), 1.05, "{next}");
+            assert!(ui.state().dirty(), "{next}");
+        }
+
+        // The same for a slider moved with the keyboard.
+        let (_temp, _store, mut ui) = open_snap_editor(SNAP);
+        ui.get(By::new().label("Damping").role(Role::Slider))
+            .focus();
+        ui.run();
+        ui.key_press(egui::Key::ArrowRight);
+        ui.run();
+        slow_click(&mut ui, "Add spring");
+        assert!(snap_damping(&ui) > 0.8);
+        assert!(ui.state().dirty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_discarded_spring_edit_does_not_return() {
+        let (_temp, _store, mut ui) = open_snap_editor(SNAP);
+        // Something else to discard, which is what enables the button.
+        curves::set_bezier(
+            &mut ui.state_mut().loaded.owned,
+            "silk",
+            curves::DEFAULT_BEZIER,
+        );
+        ui.run();
+        type_damping(&mut ui, "1.05");
+        slow_click(&mut ui, "Discard");
+        assert!(!ui.state().dirty());
+
+        slow_click(&mut ui, "Edit curve “snap”");
+        let shown = ui.get(By::new().label("Damping").role(Role::SpinButton));
+        assert_eq!(shown.accesskit_node().numeric_value(), Some(0.8));
+        ui.state_mut().search.clear();
+        ui.run();
+        slow_click(&mut ui, "Colors");
+        assert_eq!(snap_damping(&ui), 0.8);
+        assert!(!ui.state().dirty());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look02_dragged_curve_is_dropped_by_discard_and_kept_by_leaving() {
+        let config = "[animation.beziers]\nsilk = [0.25, 0.1, 0.25, 1.0]\n";
+        for discard in [true, false] {
+            let (_temp, _store, mut ui) = open_animation(config);
+            ui.state_mut().search = "animation.beziers".into();
+            ui.run();
+            slow_click(&mut ui, "Edit curve “silk”");
+            let start = ui
+                .get_by_label("First control handle for silk")
+                .rect()
+                .center();
+            ui.event(egui::Event::PointerMoved(start));
+            ui.event(egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            ui.step();
+            ui.event(egui::Event::PointerMoved(start + egui::vec2(30.0, -35.0)));
+            ui.step();
+            assert!(ui.state().unfinished.get());
+
+            // The pointer is still down, as when the keyboard is used during a drag.
+            if discard {
+                let ctx = ui.ctx.clone();
+                ui.state_mut().discard(&ctx);
+                ui.step();
+                ui.get_by_label("Edit curve “silk”").click_accesskit();
+            } else {
+                ui.get_by_label("Hide curve “silk”").click_accesskit();
+            }
+            ui.step();
+            ui.step();
+            let points = curves::owned_beziers(&ui.state().loaded.owned)["silk"];
+            assert_eq!(points == [0.25, 0.1, 0.25, 1.0], discard, "{points:?}");
+        }
     }
 }

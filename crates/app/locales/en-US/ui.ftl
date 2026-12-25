@@ -252,6 +252,13 @@ curves-x1-name = First handle X for { $name }
 curves-y1-name = First handle Y for { $name }
 curves-x2-name = Second handle X for { $name }
 curves-y2-name = Second handle Y for { $name }
+# Shown before the number in a small box.
+curves-x1-prefix = { "X1: " }
+curves-y1-prefix = { "Y1: " }
+curves-x2-prefix = { "X2: " }
+curves-y2-prefix = { "Y2: " }
+# The coordinates of both handles.
+curves-bezier-summary = { $x1 }, { $y1 }, { $x2 }, { $y2 }
 curves-spring-stiffness = Stiffness
 curves-spring-damping = Damping
 curves-spring-summary = Stiffness { $stiffness }, Damping { $damping }

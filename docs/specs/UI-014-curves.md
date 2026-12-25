@@ -67,6 +67,10 @@ should, third milestone.
   most three decimals. The scale of the graph stays fixed during a drag and the handle stays inside
   the graph; dragging again or typing reaches further. Dragging marks an unfinished edit and commits
   on release, section switch, or window close.
+- **Spring edits** stay unfinished while a slider or number box is in use, and commit as soon as it
+  is not, whatever ended the edit: also when the same click moves or hides the editor.
+- **Leaving an editor:** "Hide" commits an unfinished edit. Discard and reloading drop it, so it does
+  not return when the editor is opened again.
 - **Opening an editor** changes nothing, also when a value is outside what the controls offer. The
   number boxes for `y` have no limit, as in Umbriel.
 - **In-use check:** Removing a custom curve or spring checks every `format = "curve"` setting in
