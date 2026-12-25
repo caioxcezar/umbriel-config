@@ -84,38 +84,7 @@ impl Umbriel {
     }
 
     fn run(&self, command: &mut Command) -> Result<Output> {
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(Error::CannotRunUmbriel)?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let read_out = std::thread::spawn(move || read_pipe(stdout));
-        let read_err = std::thread::spawn(move || read_pipe(stderr));
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait().map_err(Error::CannotRunUmbriel)? {
-                Some(status) => break status,
-                None if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::TimedOut);
-                }
-                None => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
-                }
-            }
-        };
-        let stdout = read_out.join().unwrap_or_default();
-        let stderr = read_err.join().unwrap_or_default();
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        run_limited(command, self.timeout)
     }
 
     fn config(&self, args: &[&str]) -> Result<Output> {
@@ -315,6 +284,42 @@ impl Validator for Umbriel {
         }
         Ok(report.diagnostics)
     }
+}
+
+/// Runs a command to its end, or ends it after `timeout`.
+pub(crate) fn run_limited(command: &mut Command, timeout: Duration) -> Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::CannotRunUmbriel)?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let read_out = std::thread::spawn(move || read_pipe(stdout));
+    let read_err = std::thread::spawn(move || read_pipe(stderr));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().map_err(Error::CannotRunUmbriel)? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::TimedOut);
+            }
+            None => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(Duration::from_millis(5)));
+            }
+        }
+    };
+    let stdout = read_out.join().unwrap_or_default();
+    let stderr = read_err.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {

@@ -115,6 +115,11 @@ pub fn apply_app_id(current: Option<&Value>, app_id: &str) -> Value {
     Value::String(pattern)
 }
 
+/// The setting for all windows whose default a new font in a window rule starts from.
+pub fn global_font_path(opt_path: &str) -> Option<String> {
+    (opt_path == "window_rule[].title_bar_font").then(|| "appearance.title_bar.font".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
