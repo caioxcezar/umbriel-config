@@ -400,6 +400,30 @@ fn lang01_text_of_editors_fits_in_every_language() {
         check
             .ui
             .get_by_label(&check.text("curves-remove-warning-title"));
+        check.ui.key_press(egui::Key::Escape);
+        check.look(false);
+        // Making a curve or spring from the menu, with a name that is taken.
+        for (entry, title) in [
+            ("curves-create", "curves-new-title"),
+            ("curves-create-spring", "curves-new-spring-title"),
+        ] {
+            check.show("animation");
+            check.ui.state_mut().search = "animation.curve".into();
+            check.look(false);
+            let menu = check.ui.state().text.setting("animation.curve").0;
+            let menu = check.ui.get_by_role_and_label(Role::ComboBox, &menu);
+            menu.click();
+            check.look(true);
+            // The menu may be too long to show its end.
+            check.ui.get_by_label(&check.text(entry)).scroll_to_me();
+            check.ui.run();
+            check.press(entry);
+            check.ui.get_by_label(&check.text(title));
+            check.ui.event(egui::Event::Text("soft".into()));
+            check.look(true);
+            check.ui.get_by_label(&check.text("curves-name-duplicate"));
+            check.press("cancel");
+        }
         check.finish(language);
     }
 }
