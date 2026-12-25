@@ -17,7 +17,7 @@ should, milestone M4. Comes before the first translation.
 | Live preview | Checkbox | On |
 | Backups to keep | "Keep all" checkbox; a number when it is off, starting at 10 | Keep all |
 
-- The language menu reads "System default / English / Português (Brasil)" once `pt-BR` exists (issue #27).
+- The language menu reads "System default / English / Português (Brasil)".
   Each language is written in its own language, so that people can find theirs. Only "System default" is
   translated.
 
