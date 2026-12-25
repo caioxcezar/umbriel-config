@@ -29,6 +29,7 @@ fn open(language: &'static str, store: &Store) -> Window {
             App::new(Umbriel::default(), store, settings, false, text).unwrap()
         });
     ui.state_mut().monitors = vec![monitor("DP-1", 0)];
+    ui.state_mut().input_groups.set_open(Group::Devices, true);
     ui
 }
 

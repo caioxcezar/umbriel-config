@@ -649,6 +649,7 @@ pub mod tests {
             include_str!("app/effects.rs"),
             include_str!("app/environment.rs"),
             include_str!("app/global_shortcuts.rs"),
+            include_str!("app/input_groups.rs"),
             include_str!("app/keybinds.rs"),
             include_str!("app/list.rs"),
             include_str!("app/recorder.rs"),

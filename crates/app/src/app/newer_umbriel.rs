@@ -374,6 +374,7 @@ fn rel03_no_change_of_the_schema_breaks_the_window() {
         let (_store, mut ui) = open(&temp, umbriel, "[layout]\ngap = 3\n");
         let filled: Table = FILLED.parse().unwrap();
         ui.state_mut().loaded.owned = filled.clone();
+        ui.state_mut().input_groups.set_open(Group::Devices, true);
         for opt in &ui.state().schema.options {
             control::initial(opt);
         }
