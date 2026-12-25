@@ -7,7 +7,6 @@ marker and move the entry to Resolved with the date. Never reuse an ID.
 | --- | --- | --- | --- | --- |
 | OQ-002 | CFG-001 | Should a file the user calls external be adoptable? | No. Optional includes and files outside the folder stay external | No real case seen yet |
 | OQ-004 | CFG-001 | What if Umbriel runs with `-c` on another file? | The app edits the default location | Detection is not known to be possible |
-| OQ-005 | I18N-001 | egui's color picker has English tooltips that cannot be replaced | Accept them until languages are added, then write our own picker or change egui | Not needed while the app is only in English |
 | OQ-009 | UI-015 | Should restoring a backup with other monitor settings also ask "Keep these changes?" | No. They were in use before, and the replaced files are backed up | Undoing a restore without a picture needs more than undoing a save |
 
 ## Resolved
@@ -19,3 +18,4 @@ marker and move the entry to Resolved with the date. Never reuse an ID.
 | OQ-001 | All, unless the user sets a number in the app settings (UI-016). The first backup is always kept | 2026-12-23 |
 | OQ-008 | Live preview on or off, and how many backups to keep | 2026-12-23 |
 | OQ-003 | Active previews are recorded in the state folder and ended the next time the app starts | 2026-12-24 |
+| OQ-005 | The app has its own color picker (UI-001), so all of its texts can be translated | 2026-12-25 |

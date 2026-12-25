@@ -27,7 +27,7 @@ must, first milestone.
 | Number with limits | Slider and a box for an exact number. Wide ranges use a logarithmic slider |
 | Number where -1 means automatic | "Automatic" checkbox; the slider appears when it is off |
 | Number with very wide limits on both sides of 0 | Number box |
-| Color | Color picker and a hex field |
+| Color | Button in that color, which opens the color picker, and a hex field |
 | One of a fixed set | Menu |
 | Several of a fixed set | Checkboxes, with "Move up" when the order matters |
 | Curve | Graph preview with menu of built-in and custom curves, and "Custom…" for typing (UI-014) |
@@ -97,6 +97,11 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
 - **Installed things.** Fonts, keyboard layouts, pointer themes and graphics cards are read at start and again when a
   section that uses them is opened. What cannot be found is not offered, but can still be typed.
   Menus of these with more than 12 entries have a field to narrow them down.
+- **The color picker** has an area for saturation and brightness, and a slider with a number box each
+  for hue, saturation, brightness and opacity. The area is for the pointer only; the sliders do the
+  same with the keyboard. Escape or a click outside closes it. A change applies when the pointer is let
+  go. One made with the keyboard applies when the picker closes or the focus leaves it. Colors are saved as `#RRGGBBAA`. Opening the
+  picker changes nothing, and a gray or see-through color keeps its hue while the app is open.
 - **Fonts** are saved as Pango font descriptions. Another font keeps the style and size, and another
   size keeps the rest.
 - **Keyboard layouts and variants** belong together by position, and Umbriel refuses a variant its
@@ -145,6 +150,7 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] In the shared list editor, entries can be added, copied, removed and reordered.
 - [ ] An expanded entry shows only the settings it has, and offers the others from the schema.
 - [ ] Fonts, keyboard layouts and pointer themes are chosen from what is installed, or typed.
+- [ ] The color picker works with the keyboard alone, and all of its controls have accessible names.
 - [ ] Graphics cards to ignore are chosen from those found, or typed, and saved by a path that lasts.
 - [ ] A warning appears when every card that could show a picture is ignored.
 - [ ] Reordering, replacing or removing a keyboard layout never gives its variant to another.
