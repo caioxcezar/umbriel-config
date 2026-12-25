@@ -71,6 +71,20 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
   entries removes the collection key from the owned configuration. Unfinished edits inside an entry
   are committed on section switch or window close.
 
+### Other versions of Umbriel
+The versions the app was tested with are listed in `crates/core/src/schema.rs`. A version is added
+once the whole merge gate passed with it installed.
+- The menu ends with "Tested with Umbriel …". When the installed version is not one of them, it adds
+  which one that is, and that some settings may lack a description or cannot be changed.
+- A setting whose type the app does not know is shown with "This app cannot change this setting yet"
+  instead of a control. Its value is kept. In entries, monitors and effects it is shown the same way,
+  but "Add setting…" does not offer it.
+- Limits, choices, formats and defaults written in an unknown form are left out. They never hide the
+  setting itself, or other settings.
+- A value outside the limits, such as narrower ones of a newer version, stays until the user changes it.
+- Shortcuts, effect groups and springs have editors with fixed fields. New settings inside them are
+  kept, but not shown.
+
 ## 4. Behavior
 - Until the configuration is Managed (CFG-001), controls are disabled and a banner offers setup.
 - A setting without a value or default shows "Not set" and a "Set" button.
@@ -144,6 +158,8 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] Cancelling setup changes nothing.
 - [ ] Every setting of the supported Umbriel version has a unique name and a description.
 - [ ] Every section has its own icon, a name and a description.
+- [ ] The window states which versions of Umbriel the app was tested with.
+- [ ] With a changed schema, unknown settings are shown and unknown types do not break the window.
 - [ ] Every control has an accessible name.
 - [ ] Closing with unsaved changes asks whether to save, discard or stay; without changes it does not.
 - [ ] A failed save on closing keeps the window open and shows the reason.

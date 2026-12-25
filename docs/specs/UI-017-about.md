@@ -13,7 +13,7 @@ description. The page shows, from top to bottom:
 | Part | Content |
 | --- | --- |
 | Name | The app's icon and "Umbriel settings" |
-| Version | The app's version, and the version of the installed Umbriel |
+| Version | The app's version, the version of the installed Umbriel, and those the app was tested with (UI-001) |
 | Description | One or two sentences about what the app does |
 | Developer | "Caio Rezende", with a link to the GitHub profile |
 | Source code | Link to the repository |
