@@ -7,7 +7,7 @@ use umbriel_config_core::Value;
 use umbriel_config_core::keybinds::{self, Bind, Defaults, Modifier};
 use umbriel_config_core::schema::Opt;
 
-use crate::control::{Field, Known};
+use crate::control::{Field, Known, number_box};
 
 use super::App;
 use super::recorder::{self, Outcome, Recording};
@@ -719,12 +719,8 @@ impl App {
                             )
                         });
                         let typed = field.draft(ui, "box", bind.cooldown_ms, |ui, n| {
-                            ui.add(
-                                egui::DragValue::new(n)
-                                    .range(range.clone())
-                                    .clamp_existing_to_range(false)
-                                    .suffix(unit.clone()),
-                            )
+                            let range = *range.start() as f64..=*range.end() as f64;
+                            number_box(ui, n, range, |number| number.suffix(unit))
                         });
                         if let Some(ms) = dragged.or(typed) {
                             bind.cooldown_ms = ms;

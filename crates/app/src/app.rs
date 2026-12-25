@@ -1469,12 +1469,10 @@ impl App {
             ("x", self.text.get("position-x"), x),
             ("y", self.text.get("position-y"), y),
         ] {
+            let (min, max) = (field.opt.min, field.opt.max);
+            let range = min.unwrap_or(f64::MIN)..=max.unwrap_or(f64::MAX);
             let new = field.draft(ui, part, now, |ui, n| {
-                ui.add(
-                    egui::DragValue::new(n)
-                        .range(-100_000..=100_000)
-                        .prefix(prefix),
-                )
+                control::number_box(ui, n, range, |number| number.prefix(prefix))
             });
             if let Some(new) = new {
                 let place = if part == "x" {

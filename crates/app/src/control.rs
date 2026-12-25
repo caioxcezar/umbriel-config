@@ -1,7 +1,8 @@
 //! Picks and draws the control that fits an option's type.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -408,7 +409,9 @@ impl Field<'_> {
                     for (i, item) in items.iter_mut().enumerate() {
                         let number = monitors::number(item).unwrap_or_default();
                         let edit = self.draft(ui, &i.to_string(), number, |ui, n| {
-                            ui.add(egui::DragValue::new(n).speed(0.01).max_decimals(4))
+                            number_box(ui, n, f64::MIN..=f64::MAX, |number| {
+                                number.speed(0.01).max_decimals(4)
+                            })
                         });
                         if let Some(new) = edit {
                             *item = Value::Float(new);
@@ -442,14 +445,9 @@ impl Field<'_> {
     fn number_box(&self, ui: &mut egui::Ui, n: &mut f64) -> egui::Response {
         let range = self.opt.min.unwrap_or(f64::MIN)..=self.opt.max.unwrap_or(f64::MAX);
         let (speed, decimals) = if self.whole() { (1.0, 0) } else { (0.01, 3) };
-        ui.add(
-            egui::DragValue::new(n)
-                .range(range)
-                // Showing a value from outside the limits must not change it.
-                .clamp_existing_to_range(false)
-                .speed(speed)
-                .max_decimals(decimals),
-        )
+        number_box(ui, n, range, |number| {
+            number.speed(speed).max_decimals(decimals)
+        })
     }
 
     fn slider(
@@ -1012,6 +1010,42 @@ impl Field<'_> {
         ui.data_mut(|d| d.remove::<T>(id));
         (value != current).then_some(value)
     }
+}
+
+/// A box for an exact number, in which only an edit changes the number. egui's own reads its text
+/// again when the focus leaves it, which would round the number and pull it inside the limits.
+pub(crate) fn number_box<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    n: &mut N,
+    range: RangeInclusive<f64>,
+    style: impl for<'a> FnOnce(egui::DragValue<'a>) -> egui::DragValue<'a>,
+) -> egui::Response {
+    let before = *n;
+    let (min, max) = (*range.start(), *range.end());
+    let formatter = ui.style().number_formatter.clone();
+    let shown = RefCell::new(String::new());
+    let number = egui::DragValue::new(n)
+        .range(range)
+        .clamp_existing_to_range(false)
+        .custom_formatter(|value, decimals| {
+            let text = formatter.format(value, decimals);
+            shown.replace(text.clone());
+            text
+        })
+        // Without a result, the number stays as it is.
+        .custom_parser(|text| {
+            if *shown.borrow() == text {
+                return None;
+            }
+            let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            text.replace('−', "-").parse().ok()
+        });
+    let response = ui.add(style(number));
+    // The arrow keys and screen readers can step over the limits.
+    if *n != before {
+        *n = N::from_f64(n.to_f64().max(min.min(max)).min(max.max(min)));
+    }
+    response
 }
 
 /// Remembers that the user chose "Custom…" for this setting and is typing.

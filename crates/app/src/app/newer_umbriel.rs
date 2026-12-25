@@ -140,6 +140,103 @@ fn rel03_showing_a_value_outside_new_limits_does_not_change_it() {
     }
 }
 
+/// Presses Tab until the focus has been everywhere. Returns how often it was in a number box.
+fn tab_through(ui: &mut Window) -> usize {
+    let mut boxes = 0;
+    for _ in 0..80 {
+        ui.key_press(egui::Key::Tab);
+        ui.run();
+        let numbers = ui.query_all_by_role(Role::SpinButton);
+        boxes += numbers.filter(|node| node.is_focused()).count();
+    }
+    boxes
+}
+
+#[test]
+fn rel03_moving_the_focus_through_number_boxes_does_not_change_them() {
+    // Outside the limits, or with more decimals than the boxes show.
+    let (_temp, _store, mut ui) = open_newer(
+        r#"
+[layout]
+gap = 300
+ratio = 0.123456
+font = "sans 900.25"
+calibration_matrix = [1.123456, 0.0, 0.0, 0.0, 1.0, 0.0]
+[future]
+mixed = -4
+[keybinds]
+"Mod+T" = { action = "spawn foot", cooldown_ms = 9000 }
+[animation.beziers]
+mine = [1.5, 0.123456, -0.5, 1.0]
+[animation.springs.jump]
+stiffness = 20000.0
+damping = 0.123456
+[output.DP-1]
+position = [5000, -5000]
+scale = 20.0
+"#,
+    );
+    let before = ui.state().loaded.owned.clone();
+    for (section, open, boxes) in [
+        ("layout", None, 9),
+        ("future", None, 2),
+        ("keybinds", Some("More options"), 1),
+        ("animation", Some("Edit "), 6),
+        ("output", None, 3),
+    ] {
+        go_to(&mut ui, section);
+        if let Some(open) = open {
+            for _ in 0..ui.query_all_by_label_contains(open).count() {
+                let entries: Vec<_> = ui.query_all_by_label_contains(open).collect();
+                entries[0].click_accesskit();
+                drop(entries);
+                ui.run();
+            }
+        }
+        assert_eq!(
+            ui.query_all_by_role(Role::SpinButton).count(),
+            boxes,
+            "{section}"
+        );
+        let reached = tab_through(&mut ui);
+        assert!(reached >= boxes, "{section}: {reached} boxes");
+        assert_eq!(ui.state().loaded.owned, before, "{section}");
+        assert!(!ui.state().dirty(), "{section}");
+    }
+}
+
+#[test]
+fn rel03_editing_a_value_outside_new_limits_keeps_to_them() {
+    let edit = |change: &dyn Fn(&mut Window)| {
+        let (_temp, _store, mut ui) = open_newer("[layout]\ngap = 300\n");
+        go_to(&mut ui, "layout");
+        ui.get(
+            By::new()
+                .label("Space between windows")
+                .role(Role::SpinButton),
+        )
+        .click();
+        ui.run();
+        change(&mut ui);
+        ui.run();
+        ui.key_press(egui::Key::Tab);
+        ui.run();
+        ui.run();
+        ui.state().loaded.owned["layout"]["gap"].as_integer()
+    };
+    let typed = |text: &'static str| {
+        move |ui: &mut Window| {
+            ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            ui.event(egui::Event::Text(text.into()));
+        }
+    };
+    assert_eq!(edit(&typed("50")), Some(50));
+    assert_eq!(edit(&typed("500")), Some(100));
+    assert_eq!(edit(&typed("nothing")), Some(300));
+    assert_eq!(edit(&|ui| ui.key_press(egui::Key::ArrowUp)), Some(100));
+    assert_eq!(edit(&|ui| ui.key_press(egui::Key::ArrowDown)), Some(100));
+}
+
 #[test]
 fn rel03_entries_keep_unknown_types_and_do_not_offer_them() {
     let (_temp, _store, mut ui) = open_newer(

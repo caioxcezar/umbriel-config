@@ -82,6 +82,7 @@ once the whole merge gate passed with it installed.
 - Limits, choices, formats and defaults written in an unknown form are left out. They never hide the
   setting itself, or other settings.
 - A value outside the limits, such as narrower ones of a newer version, stays until the user changes it.
+  Moving the focus through its number box is not a change, and does not round the value either.
 - Shortcuts, effect groups and springs have editors with fixed fields. New settings inside them are
   kept, but not shown.
 
