@@ -9,6 +9,7 @@ use umbriel_config_core::action::Action;
 use umbriel_config_core::curves as core_curves;
 use umbriel_config_core::effects::{self as core_effects, BundledEffect};
 use umbriel_config_core::global_shortcuts::ReportedApp;
+use umbriel_config_core::graphics;
 use umbriel_config_core::input_devices::{self, InputDevice};
 use umbriel_config_core::installed::Installed;
 use umbriel_config_core::keyboards::Layouts;
@@ -1144,7 +1145,10 @@ impl App {
         let mut keybinds_shown = false;
         let mut global_shortcuts_shown = false;
         let mut environment_shown = false;
-        for opt in shown {
+        let last_cards = shown
+            .iter()
+            .rposition(|opt| matches!(control::kind(opt), Some(Kind::Cards(_))));
+        for (i, opt) in shown.into_iter().enumerate() {
             if opt.path == "output" {
                 self.arrange(ui, &known);
             } else if opt.path == "keybinds" {
@@ -1168,6 +1172,10 @@ impl App {
                 self.list_editor(ui, &opt, &known);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
+            }
+            if last_cards == Some(i) && self.all_cards_ignored() {
+                let warning = self.text.get("graphics-card-all-ignored");
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
             }
         }
         (keybinds_shown, global_shortcuts_shown, environment_shown)
@@ -1362,6 +1370,18 @@ impl App {
             ui.weak(self.text.get("set-elsewhere"));
         }
         change
+    }
+
+    /// Whether both lists of graphics cards together leave none that could show a picture.
+    fn all_cards_ignored(&self) -> bool {
+        let [paths, addresses] = ["ignored_devices", "ignored_pci_addresses"].map(|key| {
+            let path = ["drm", key].map(str::to_owned);
+            let own = value::get(&self.loaded.owned, &path);
+            let list = own.or_else(|| self.elsewhere(&path));
+            let list = list.and_then(Value::as_array).into_iter().flatten();
+            list.filter_map(Value::as_str).collect::<Vec<_>>()
+        });
+        graphics::all_ignored(&self.installed.cards, &paths, &addresses)
     }
 
     /// What an external file sets. Values the app removed are still in `effective`.
@@ -1568,7 +1588,7 @@ impl eframe::App for App {
             ui.ctx().stop_dragging();
         }
         if let Some(section) = chosen {
-            if ["appearance", "input", "window_rule"].contains(&section.as_str()) {
+            if ["appearance", "drm", "input", "window_rule"].contains(&section.as_str()) {
                 self.refresh_installed(ui.ctx());
             }
             if section == "window_rule" || section == "security_context_rule" {
@@ -1642,6 +1662,8 @@ fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInp
 
 #[cfg(test)]
 mod actions;
+#[cfg(test)]
+mod graphics_cards;
 #[cfg(test)]
 mod installed;
 #[cfg(test)]

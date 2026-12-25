@@ -120,7 +120,7 @@ impl Field<'_> {
             ui.horizontal(|ui| {
                 let field = Field {
                     key: &key,
-                    label: self.position_label(ui, i),
+                    label: self.position_label(ui, "keyboard-layout-name", i),
                     ..*self
                 };
                 if let Some(codes) = field.suggest_from(ui, &layout.code, values) {
@@ -153,7 +153,7 @@ impl Field<'_> {
                 ..*self
             };
             let row = ui.horizontal(|ui| {
-                let field = field(self.position_label(ui, count));
+                let field = field(self.position_label(ui, "keyboard-layout-name", count));
                 field.suggest_from(ui, "", values)
             });
             if let Some(codes) = row.inner {
@@ -215,18 +215,24 @@ impl Field<'_> {
         new.filter(|new| new != current)
     }
 
-    fn position_label(&self, ui: &mut egui::Ui, index: usize) -> egui::Id {
+    /// The number of a row. `name` is the message that screen readers get.
+    pub(super) fn position_label(&self, ui: &mut egui::Ui, name: &str, index: usize) -> egui::Id {
         let number = (index + 1).to_string();
         let setting = self.text.setting(&self.opt.path).0;
-        let name = self.text.with(
-            "keyboard-layout-name",
-            &[("setting", &setting), ("number", &number)],
-        );
+        let name = self
+            .text
+            .with(name, &[("setting", &setting), ("number", &number)]);
         named(ui, &number, name)
     }
 
     /// A button whose accessible name says what it acts on.
-    fn small_button(&self, ui: &mut egui::Ui, text: &str, name: &str, summary: &str) -> bool {
+    pub(super) fn small_button(
+        &self,
+        ui: &mut egui::Ui,
+        text: &str,
+        name: &str,
+        summary: &str,
+    ) -> bool {
         let button = ui.small_button(self.text.get(text));
         let name = self.text.with(name, &[("summary", summary)]);
         ui.ctx()
@@ -235,7 +241,7 @@ impl Field<'_> {
     }
 
     /// Closes the text field of "Custom…".
-    fn stop_typing(&self, ui: &mut egui::Ui) {
+    pub(super) fn stop_typing(&self, ui: &mut egui::Ui) {
         ui.data_mut(|d| d.remove::<bool>(super::typing_id(self.key)));
         Self::clear_draft::<String>(ui, self.key, "custom");
     }

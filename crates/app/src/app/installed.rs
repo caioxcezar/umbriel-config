@@ -21,6 +21,7 @@ fn open(config: &str, search: &str) -> (tempfile::TempDir, Store, Window) {
         fonts: ["Inter", "Noto Sans Light"].map(str::to_owned).to_vec(),
         keyboards: Catalog::parse(LAYOUTS),
         pointer_themes: vec![("capitaine-cursors".into(), "Capitaine Cursors".into())],
+        ..Installed::default()
     });
     app.search = search.into();
     ui.run();

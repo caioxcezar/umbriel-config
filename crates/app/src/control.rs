@@ -18,8 +18,10 @@ use umbriel_config_core::{Table, Value};
 use crate::text::Text;
 
 pub mod action;
+mod graphics;
 mod installed;
 
+pub use graphics::Cards;
 pub use installed::Keyboard;
 
 /// The curves worth offering out of Umbriel's fifty. Any other can be typed.
@@ -193,6 +195,8 @@ pub enum Kind {
     Font,
     /// Menus of keyboard layouts or their variants. The value is a table with both settings.
     Keyboard(Keyboard),
+    /// Menus of graphics cards.
+    Cards(Cards),
     Text,
     /// What a shortcut or a screen corner does.
     Action,
@@ -244,6 +248,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("string", Some("action")) => Kind::Action,
         ("string", _) => Kind::Text,
         ("string_array" | "enum_or_array", _) if !opt.values.is_empty() => Kind::Choices,
+        ("string_array", _) if let Some(by) = Cards::of(&opt.path) => Kind::Cards(by),
         ("string_array", _) => Kind::Texts,
         ("string_or_string_array", _) => Kind::TextOrTexts,
         ("int_or_string", _) => Kind::IntOrString,
@@ -375,6 +380,7 @@ impl Field<'_> {
             Kind::Suggest => self.suggest(ui, current.as_str()?).map(Value::String),
             Kind::Font => self.font(ui, current.as_str()?).map(Value::String),
             Kind::Keyboard(part) => self.keyboard(ui, part, current),
+            Kind::Cards(by) => self.cards(ui, by, current.as_array()?).map(Value::Array),
             Kind::Action => self.action(ui, current.as_str()?).map(Value::String),
             Kind::Text => self.line(ui, "", current.as_str()?).map(Value::String),
             Kind::Choices => self.choices(ui, current),
@@ -497,10 +503,16 @@ impl Field<'_> {
             return self.long_menu(ui, current, shown, values);
         }
         let mut chosen = current.to_owned();
+        // The end of a card's name tells equal cards apart, so it must not be cut off.
+        let wrap = if matches!(kind(self.opt), Some(Kind::Cards(_))) {
+            egui::TextWrapMode::Wrap
+        } else {
+            egui::TextWrapMode::Truncate
+        };
         egui::ComboBox::from_id_salt(self.key)
             .selected_text(shown)
             .width(190.0)
-            .truncate()
+            .wrap_mode(wrap)
             .show_ui(ui, |ui| {
                 for (value, name) in values {
                     ui.selectable_value(&mut chosen, value.clone(), name);
