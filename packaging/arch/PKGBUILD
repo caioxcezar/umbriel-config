@@ -1,0 +1,45 @@
+# Builds the main branch, because there is no tagged release yet (OQ-010 in docs/open-questions.md).
+pkgname=umbriel-config-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Settings app for the Umbriel Wayland compositor'
+arch=('x86_64' 'aarch64')
+url='https://github.com/caioxcezar/umbriel-config'
+license=('Apache-2.0')
+# The app opens most of these libraries while it runs, so ldd and namcap do not find them.
+depends=('fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'libxkbcommon' 'umbriel' 'wayland')
+makedepends=('cargo' 'git')
+provides=('umbriel-config')
+conflicts=('umbriel-config')
+source=("umbriel-config::git+$url.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd umbriel-config
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+  printf '%s.r%s.g%s' "${version//-/_}" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd umbriel-config
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd umbriel-config
+  CARGO_TARGET_DIR=target cargo build --frozen --release --package umbriel-config
+}
+
+check() {
+  cd umbriel-config
+  CARGO_TARGET_DIR=target cargo test --frozen --release --workspace
+}
+
+package() {
+  cd umbriel-config
+  install -Dm755 target/release/umbriel-config -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/umbriel-config.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 packaging/umbriel-config.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 LICENSE NOTICE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
