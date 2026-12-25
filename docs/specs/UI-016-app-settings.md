@@ -15,7 +15,7 @@ should, milestone M4. Comes before the first translation.
 | --- | --- | --- |
 | Language | Menu: "System default", then every language the app has | System default |
 | Live preview | Checkbox | On |
-| Backups to keep | "Keep all" checkbox; a number when it is off | Keep all |
+| Backups to keep | "Keep all" checkbox; a number when it is off, starting at 10 | Keep all |
 
 - The language menu reads "System default / English / Português (Brasil)" once `pt-BR` exists (issue #27).
   Each language is written in its own language, so that people can find theirs. Only "System default" is
@@ -23,20 +23,26 @@ should, milestone M4. Comes before the first translation.
 
 ## 4. Behavior
 - Changes apply and are stored at once. They are not part of Save, Discard or "Unsaved changes".
-- Choosing a language changes all text at once, without a restart and without losing unsaved changes.
+- Choosing a language changes all text at once, also the title of the window, without a restart and
+  without losing unsaved changes. As with every change, the last message goes away.
 - "System default" follows the session as described in I18N-001.
 - With live preview off, changes reach Umbriel only on Save. Turning it off ends active previews.
+  Turning it on shows changes made from then on. Previews left by a crash are ended either way.
 - With a number of backups to keep, at least 1, the oldest ones are deleted after a new backup was made,
   never before. The very first backup, with the user's original files, is always kept and not counted.
-  Lowering the number deletes nothing until then.
+  Lowering the number deletes nothing until then. Deleting waits until the setup or restore that made the
+  backup has worked, because a failed one may be tried again with an older backup. If deleting fails, the
+  message says so.
 - The page works before the app manages the configuration, unlike Umbriel's settings.
-- A missing or unreadable file means defaults. A stored language the app does not have means System
-  default.
+- A missing or unreadable file means defaults, and so does a single value that makes no sense. If the file
+  cannot be written, the option applies until the app closes and a message says so. A stored language
+  the app does not have means System default.
 - Search finds these options too.
 
 ## 5. Data and external calls
 `$XDG_CONFIG_HOME/umbriel-config/settings.toml`. Never in Umbriel's folder, whose contents are fixed by
-CFG-001. Only options that differ from the default are written.
+CFG-001. Only options that differ from the default are written: `language` (such as `"pt-BR"`),
+`live_preview` and `backups_to_keep`. The place is the same with `--config-dir`.
 
 ## 6. Acceptance criteria
 - [ ] The language menu offers "System default" and every language in `LOCALES`, each by its own name.

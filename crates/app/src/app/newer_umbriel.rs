@@ -32,7 +32,8 @@ fn open(temp: &tempfile::TempDir, umbriel: Umbriel, config: &str) -> (Store, Win
         .with_size([1000.0, 1400.0])
         .build_eframe(move |cc| {
             sidebar::install_icons(&cc.egui_ctx);
-            App::new(umbriel, opened, false, Text::new("en-US")).unwrap()
+            let settings = super::tests::settings(&opened);
+            App::new(umbriel, opened, settings, false, Text::new("en-US")).unwrap()
         });
     let monitor = json!({
         "name": "DP-1", "scale": 1.0, "transform": "normal", "position": { "x": 0, "y": 0 },

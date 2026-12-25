@@ -44,7 +44,9 @@ Needs Rust 1.95 or newer and `umbriel` on `PATH`.
 cargo run -p umbriel-config
 ```
 
-To try it without touching your configuration, work on a copy. Live preview is off in this mode.
+To try it without touching your configuration, work on a copy. Live preview is off in this mode. The
+options of the app itself are still stored in `~/.config/umbriel-config`, unless you set
+`XDG_CONFIG_HOME`.
 
 ```bash
 cp -r ~/.config/umbriel /tmp/umbriel-copy

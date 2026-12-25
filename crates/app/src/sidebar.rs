@@ -7,6 +7,8 @@ use crate::text::Text;
 
 /// The page of backups. Not one of Umbriel's sections, whose names have no dash.
 pub const BACKUPS: &str = "app-backups";
+/// The page with the options of this app itself.
+pub const APP_SETTINGS: &str = "app-settings";
 
 const FONT: &str = "phosphor";
 const ICON_SIZE: f32 = 22.0;
@@ -46,6 +48,7 @@ fn icon(section: &str) -> Option<&'static str> {
         "security_context_rule" => icon::SHIELD_CHECK,
         "drm" => icon::GRAPHICS_CARD,
         BACKUPS => icon::CLOCK_COUNTER_CLOCKWISE,
+        APP_SETTINGS => icon::WRENCH,
         _ => return None,
     })
 }
@@ -132,7 +135,8 @@ mod tests {
             .schema()
             .unwrap();
         let mut seen = HashSet::new();
-        for section in schema.sections().into_iter().chain([super::BACKUPS.into()]) {
+        let own = [super::BACKUPS, super::APP_SETTINGS].map(str::to_owned);
+        for section in schema.sections().into_iter().chain(own) {
             let icon = super::icon(&section).unwrap_or_else(|| panic!("{section} has no icon"));
             assert!(seen.insert(icon), "{section} shares its icon");
         }

@@ -3,6 +3,7 @@
 //! To add a language, add its folder and one line in [`LOCALES`].
 
 use std::borrow::Cow;
+use std::sync::LazyLock;
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
 use umbriel_config_core::Error;
@@ -27,14 +28,56 @@ macro_rules! locale {
 /// English comes first: it is complete, and fills the gaps of the others.
 const LOCALES: &[(&str, [&str; 4])] = &[locale!("en-US")];
 
+/// All languages. Tests have one more, to change to.
+fn locales() -> impl DoubleEndedIterator<Item = &'static (&'static str, [&'static str; 4])> {
+    let locales = LOCALES.iter();
+    #[cfg(test)]
+    let locales = locales.chain([&tests::OTHER]);
+    locales
+}
+
+/// Each language with its name in that language.
+static LANGUAGES: LazyLock<Vec<(&str, String)>> = LazyLock::new(|| {
+    let name = |(id, files): &(&'static str, [&str; 4])| {
+        let bundle = bundle(id, &files[..1]);
+        let pattern = bundle.get_message("language-name")?.value()?;
+        let name = bundle.format_pattern(pattern, None, &mut Vec::new());
+        Some(name.into_owned())
+    };
+    locales()
+        .map(|locale| {
+            (
+                locale.0,
+                name(locale).unwrap_or_else(|| locale.0.to_owned()),
+            )
+        })
+        .collect()
+});
+
 pub struct Text {
     /// The user's language, then English.
     bundles: Vec<FluentBundle<FluentResource>>,
 }
 
 impl Text {
-    /// Uses the language of the session.
-    pub fn from_environment() -> Self {
+    /// Uses the language the user chose. Without one that the app has, that of the session.
+    pub fn of(chosen: Option<&str>) -> Self {
+        match chosen.filter(|language| Self::has(language)) {
+            Some(language) => Self::new(language),
+            None => Self::from_environment(),
+        }
+    }
+
+    /// The languages the app has, each with its name in that language.
+    pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
+        LANGUAGES.iter().map(|(id, name)| (*id, name.as_str()))
+    }
+
+    pub fn has(language: &str) -> bool {
+        locales().any(|(id, _)| *id == language)
+    }
+
+    fn from_environment() -> Self {
         let wanted = wanted(|name| std::env::var(name).ok());
         let available: Vec<_> = LOCALES.iter().map(|(name, _)| *name).collect();
         Self::new(choose(&wanted, &available))
@@ -42,7 +85,7 @@ impl Text {
 
     pub fn new(language: &str) -> Self {
         let mut bundles = Vec::new();
-        for (name, files) in LOCALES.iter().rev() {
+        for (name, files) in locales().rev() {
             if *name == language || *name == LOCALES[0].0 {
                 bundles.push(bundle(name, files));
             }
@@ -334,6 +377,17 @@ pub mod tests {
     /// Every translated text starts with this in the test language.
     pub const MARK: char = '¤';
 
+    /// A second language, for tests that change it.
+    pub const OTHER: (&str, [&str; 4]) = (
+        "zxx",
+        [
+            "language-name = Zzz\napp-title = Zumbriel\nsave = Zave\nunsaved = Zunsaved\n",
+            "section-layout = Zarrangement\nsetting-app-settings-language = Zlanguage\n",
+            "",
+            "",
+        ],
+    );
+
     /// A test language that marks everything that went through translation.
     pub fn marked() -> Text {
         let mut text = Text::new("en-US");
@@ -373,6 +427,28 @@ pub mod tests {
         assert_eq!(choose(&strings(&["de-AT"]), &available), "de");
         assert_eq!(choose(&strings(&["ja", "de"]), &available), "de");
         assert_eq!(choose(&strings(&["ja"]), &available), "en");
+    }
+
+    #[test]
+    fn lang02_every_language_is_offered_by_its_own_name() {
+        let names: Vec<_> = Text::languages().collect();
+        assert_eq!(names[0], ("en-US", "English"));
+        for (language, files) in LOCALES {
+            assert!(names.iter().any(|(id, _)| id == language), "{language}");
+            let own = ids(files[0]).any(|id| id == "language-name");
+            assert!(own, "{language} does not say its name");
+        }
+        let unique: HashSet<_> = names.iter().map(|(_, name)| name).collect();
+        assert_eq!(unique.len(), names.len());
+    }
+
+    #[test]
+    fn lang02_a_language_the_app_lacks_means_system_default() {
+        let session = Text::from_environment().get("save");
+        assert_eq!(Text::of(Some("xx-XX")).get("save"), session);
+        assert_eq!(Text::of(None).get("save"), session);
+        assert_eq!(Text::of(Some("zxx")).get("save"), "Zave");
+        assert_eq!(Text::of(Some("en-US")).get("save"), "Save");
     }
 
     #[test]
@@ -503,6 +579,7 @@ pub mod tests {
     fn code_and_messages_use_the_same_ids() {
         let source = [
             include_str!("app.rs"),
+            include_str!("app/app_settings.rs"),
             include_str!("app/backups.rs"),
             include_str!("app/curves.rs"),
             include_str!("app/effects.rs"),
@@ -625,7 +702,7 @@ pub mod tests {
         for section in schema
             .sections()
             .into_iter()
-            .chain([crate::sidebar::BACKUPS.into()])
+            .chain([crate::sidebar::BACKUPS, crate::sidebar::APP_SETTINGS].map(str::to_owned))
         {
             for attribute in [None, Some("description")] {
                 let found = text.find(&format!("section-{section}"), attribute, &[]);

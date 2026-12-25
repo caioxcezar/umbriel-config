@@ -15,7 +15,8 @@ must, first milestone.
 | `sections/unrecognized.toml` | Keys the installed Umbriel does not list, so nothing is lost |
 
 App data lives in `$XDG_STATE_HOME/umbriel-config`: `backups/<date>_<time>/`, `last-written.json`
-(a copy of every generated file), and `previews.json` while live previews are active.
+(a copy of every generated file), `first-backup` (the name of the first backup), and
+`previews.json` while live previews are active.
 
 ## 4. Behavior
 **States.** Missing: no `config.toml`; setup starts from the packaged one. Foreign: not written by the
@@ -55,6 +56,10 @@ edited files.
 not part of it. Files the app did not generate stay, except a `config.toml` that the backup does not
 have. The state becomes Foreign, or Missing if the backup has no `config.toml`. All backups are kept,
 unless the user chose a number to keep (UI-016). The window for this is UI-015.
+
+**First backup.** It has the user's original files and is never deleted. Its name is recorded, because
+names are in local time: after a change of the clock or time zone, a later backup can have an earlier
+name. If the record is missing, the one with the earliest name counts as the first.
 
 A backup holds linked files by content, but linked folders only as links. Restoring therefore never
 writes or deletes through a linked folder. It replaces the link itself, by the folder or link in the

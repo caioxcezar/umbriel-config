@@ -1309,3 +1309,13 @@ sandbox-permission-ext_idle_notifier_v1 = Detect inactivity
 # Pages of this app, below the sections of Umbriel.
 section-app-backups = Backups
     .description = Go back to earlier files
+section-app-settings = App settings
+    .description = Language, preview and backups
+
+# Options of this app itself.
+setting-app-settings-language = Language
+    .description = The language of this app. Umbriel itself has only English messages.
+setting-app-settings-live_preview = Live preview
+    .description = Show changes at once, before you save them. Monitor changes always wait for Save.
+setting-app-settings-backups_to_keep = Backups to keep
+    .description = Older ones are deleted after a new backup was made. The first one, with your original files, always stays.
