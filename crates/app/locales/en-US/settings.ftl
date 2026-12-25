@@ -724,7 +724,7 @@ setting-effects-pool-any-selection = Picking order
     .description = How Umbriel picks an effect from this group.
 
 setting-general-autostart = Start with the session
-    .description = Commands to run when you log in. Needs a restart of Umbriel.
+    .description = Commands to run when you log in.
 setting-general-mod_key = Mod key
     .description = The main key in your shortcuts, shown as Mod.
 setting-general-show_cheatsheet = Show shortcuts at start
@@ -736,11 +736,11 @@ setting-general-attach_modal_dialogs = Attach dialogs to their window
 setting-general-honor_restored_maximize = Let apps open maximized
     .description = Allow a new window to ask to be maximized.
 setting-general-xwayland = Support older apps
-    .description = Run apps made for X11. Needs a restart of Umbriel.
+    .description = Run apps made for X11.
 setting-general-xwayland_native_resolution = Sharp older apps
-    .description = Draw X11 apps at full resolution on scaled monitors. They may look smaller. Needs a restart of Umbriel.
+    .description = Draw X11 apps at full resolution on scaled monitors. They may look smaller.
 setting-general-xwayland_xsettings = Share scale with older apps
-    .description = Tell X11 apps your scale and pointer theme. Needs a restart of Umbriel.
+    .description = Tell X11 apps your scale and pointer theme.
 setting-general-xwayland_primary_output = Main monitor for older apps
     .description = Monitor that X11 games treat as the main one.
 setting-general-nvidia_sync_workaround = NVIDIA flicker fix
@@ -755,12 +755,12 @@ setting-events-lid_open = When the lid opens
     .description = Command to run when you open the laptop.
 
 setting-environment = Environment variables
-    .description = Values passed to every app. Needs a restart of Umbriel.
+    .description = Values passed to every app.
 
 setting-drm-ignored_devices = Graphics cards to ignore, by path
-    .description = Cards Umbriel should leave alone. Needs a restart of Umbriel.
+    .description = Cards Umbriel should leave alone.
 setting-drm-ignored_pci_addresses = Graphics cards to ignore, by address
-    .description = Cards Umbriel should leave alone. Needs a restart of Umbriel.
+    .description = Cards Umbriel should leave alone.
 
 # Settings each monitor has. "any" stands for the monitor.
 setting-output-any-enabled = Use this monitor

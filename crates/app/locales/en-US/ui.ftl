@@ -359,7 +359,15 @@ restore-unreadable = The backup is restored, but the app cannot read it. { $reas
 restore-failed = Could not restore the backup. { $reason }
 
 saved = Saved.
-saved-restart-env = Saved. Restart Umbriel for environment variable changes to take effect.
+# Shown above a list of settings, each on its own line as in "restart-setting".
+restart-waiting =
+    { $count ->
+        [one] This setting takes effect after you restart Umbriel:
+       *[other] These settings take effect after you restart Umbriel:
+    }
+restart-setting = • { $setting }
+# Added to the description of settings that wait for a restart.
+setting-needs-restart = { $description } Needs a restart of Umbriel.
 not-saved = Not saved. { $reason }
 setup-done = Done.
 setup-done-backup = Done. Your files are backed up in { $folder }

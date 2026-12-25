@@ -7,7 +7,8 @@ use std::borrow::Cow;
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
 use umbriel_config_core::Error;
 use umbriel_config_core::action::Action;
-use umbriel_config_core::schema::Schema;
+use umbriel_config_core::restart;
+use umbriel_config_core::schema::{Opt, Schema};
 
 macro_rules! locale {
     ($name:literal) => {
@@ -105,10 +106,29 @@ impl Text {
                 .unwrap_or(path);
             humanize(&rest.replace('.', " "))
         });
-        (
-            name,
-            self.find(&id, Some("description"), &[]).unwrap_or_default(),
-        )
+        let mut description = self.find(&id, Some("description"), &[]).unwrap_or_default();
+        if restart::needed(path) {
+            description = self
+                .with("setting-needs-restart", &[("description", &description)])
+                .trim_start()
+                .to_owned();
+        }
+        (name, description)
+    }
+
+    /// The settings that wait for a restart of Umbriel, one per line. Nothing if there are none.
+    pub fn waiting(&self, settings: &[&Opt]) -> Option<String> {
+        if settings.is_empty() {
+            return None;
+        }
+        let count = settings.len().to_string();
+        let mut text = self.with("restart-waiting", &[("count", &count)]);
+        for opt in settings {
+            let name = self.setting(&opt.path).0;
+            text.push('\n');
+            text += &self.with("restart-setting", &[("setting", &name)]);
+        }
+        Some(text)
     }
 
     /// A menu choice, worded for this setting if it has its own wording.
@@ -381,6 +401,25 @@ pub mod tests {
         let (name, description) = Text::new("en-US").setting("layout.new_thing.max_size");
         assert_eq!(name, "New thing max size");
         assert!(description.is_empty());
+    }
+
+    #[test]
+    fn look04_descriptions_say_when_a_restart_is_needed() {
+        let text = Text::new("en-US");
+        let note = "Needs a restart of Umbriel.";
+        let description = text.setting("drm.ignored_devices").1;
+        assert_eq!(
+            description,
+            format!("Cards Umbriel should leave alone. {note}")
+        );
+        assert!(
+            !text
+                .setting("general.xwayland_primary_output")
+                .1
+                .contains(note)
+        );
+        // Also for a setting this app has no text for.
+        assert_eq!(text.setting("drm.new_thing").1, note);
     }
 
     #[test]

@@ -81,6 +81,12 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
 - **Save** writes the files, then ends previews, which would otherwise hide later file changes.
+- **Restart.** Umbriel reads some settings only when it starts. Their descriptions say so. After Save,
+  the message names every setting that waits for a restart: those whose value in use differs from the
+  one when the app opened, so they are named again on later saves until they are put back. Writing the
+  default is no difference. Setup, restoring a backup and undoing monitor changes do the same. The
+  question on closing names those that will wait, because "Save and close" leaves no window to say it.
+  Changes made before the app opened, and restarts while it is open, are not noticed.
 - **Discard** and closing the app end previews. Active previews are recorded in the state folder, so
   on start the app ends any left by a crash without touching other overrides.
 - **Closing** with unsaved changes asks: "Save and close", "Discard and close" or "Stay". Escape or a
@@ -110,6 +116,10 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
 - Pointer themes: folders with `cursors` in `XCURSOR_PATH`, or else in `icons` of the user's data
   folder, `~/.icons`, `/usr/share/icons` and `/usr/share/pixmaps`.
 
+### Settings that need a restart
+The schema does not tell. The one list is in `crates/core/src/restart.rs`. A test compares it with
+quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0-restart.md`.
+
 ## 6. Acceptance criteria
 - [ ] Setup, reset and save work from the window, and the file reflects them.
 - [ ] Cancelling setup changes nothing.
@@ -123,12 +133,14 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
 - [ ] An expanded entry shows only the settings it has, and offers the others from the schema.
 - [ ] Fonts, keyboard layouts and pointer themes are chosen from what is installed, or typed.
 - [ ] Reordering, replacing or removing a keyboard layout never gives its variant to another.
+- [ ] Saving a setting that needs a restart names it, and the list of these matches the documentation.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies
 CFG-001, I18N-001.
 
 ## 8. Sources
+[Configuration of 1.1.0](https://github.com/noctalia-dev/umbriel/blob/v1.1.0/docs/user/configuration.md),
 [Runtime overrides](https://docs.noctalia.dev/umbriel/configuration/#runtime-overrides),
 [keyboard](https://docs.noctalia.dev/umbriel/input/#keyboard),
 [title bars](https://docs.noctalia.dev/umbriel/title-bars/),

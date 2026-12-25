@@ -16,6 +16,7 @@ pub mod list;
 pub mod merge;
 pub mod monitors;
 pub mod pointers;
+pub mod restart;
 pub mod sandbox;
 pub mod schema;
 pub mod scratchpads;
