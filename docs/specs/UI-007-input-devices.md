@@ -61,6 +61,9 @@ should, milestone M2.
   audio jacks) are excluded, and direct touchscreens or drawing tablets are not classified as
   touchpads. Multiple kernel nodes sharing the exact same device name are merged into one entry
   with combined kinds, sorted case-insensitively by name.
+- **Layout and variant.** Umbriel takes each of them from `[input.keyboard]` when the device lacks it,
+  which could combine a layout with a variant it does not have. So changing or adding one writes both,
+  starting from what the device uses, and "Remove" removes both.
 - **Preventing duplicates.** Umbriel rejects duplicate `input.device[].name` entries (case-sensitive
   exact match, including across external includes).
   - "Add connected device…" omits devices whose exact name is already in the list or in an external

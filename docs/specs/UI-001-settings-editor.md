@@ -32,6 +32,10 @@ must, first milestone.
 | Several of a fixed set | Checkboxes, with "Move up" when the order matters |
 | Curve | Graph preview with menu of built-in and custom curves, and "Custom…" for typing (UI-014) |
 | Effect, monitor, acceleration, resolution, color profile | Menu of what exists, and "Custom…" for typing |
+| Font | Menu of the installed fonts and "Custom…", with a box for the size |
+| Keyboard layout | One menu of layout names per row, with "Add", "Move up" and "Remove", and "Custom…" for typing |
+| Keyboard layout variant | One menu per chosen layout, offering only the variants of that layout, and "Custom…" |
+| Pointer theme | Menu of "System default" and the installed themes, and "Custom…" |
 | List of texts or numbers | One row each, with "Add" and "Remove" |
 | One text or list of texts | Text field, with "Add" to add more values and "Remove" when more than one is set |
 | Number or text | Text field (saved as a number when it is a whole number, otherwise as text) |
@@ -83,11 +87,25 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
   click outside the question means "Stay". An edit still being typed or dragged is finished first and
   counts as a change. If the save fails, or Umbriel refuses that last edit, the window stays open and
   shows the reason. Closing without changes does not ask.
+- **Installed things.** Fonts, keyboard layouts and pointer themes are read at start and again when a
+  section that uses them is opened. What cannot be found is not offered, but can still be typed.
+  Menus of these with more than 12 entries have a field to narrow them down.
+- **Fonts** are saved as Pango font descriptions. Another font keeps the style and size, and another
+  size keeps the rest.
+- **Keyboard layouts and variants** belong together by position, and Umbriel refuses a variant its
+  layout lacks, or more variants than layouts. So a variant moves and goes with its layout, a replaced
+  layout starts without one, and both settings are previewed in one step. Resetting the layouts also
+  resets the variants. No more than four layouts can be added, because XKB drops the others.
 - "Reset" removes the value, so the default applies. The default is previewed where it is known;
   otherwise the setting's preview ends.
 
 ## 5. Data and external calls
-`umbriel config set` and `umbriel config unset`.
+- `umbriel config set` and `umbriel config unset`.
+- Fonts: `fc-list`, which reads the same fontconfig as Umbriel.
+- Keyboard layouts and variants: `rules/evdev.lst`, or else `rules/base.lst`, in `XKB_CONFIG_ROOT`,
+  `/usr/share/X11/xkb` or `/usr/share/xkeyboard-config-2`.
+- Pointer themes: folders with `cursors` in `XCURSOR_PATH`, or else in `icons` of the user's data
+  folder, `~/.icons`, `/usr/share/icons` and `/usr/share/pixmaps`.
 
 ## 6. Acceptance criteria
 - [ ] Setup, reset and save work from the window, and the file reflects them.
@@ -100,10 +118,16 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
 - [ ] After Save or Discard, no preview started by the app remains active.
 - [ ] In the shared list editor, entries can be added, copied, removed and reordered.
 - [ ] An expanded entry shows only the settings it has, and offers the others from the schema.
+- [ ] Fonts, keyboard layouts and pointer themes are chosen from what is installed, or typed.
+- [ ] Reordering, replacing or removing a keyboard layout never gives its variant to another.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies
 CFG-001, I18N-001.
 
 ## 8. Sources
-[Runtime overrides](https://docs.noctalia.dev/umbriel/configuration/#runtime-overrides).
+[Runtime overrides](https://docs.noctalia.dev/umbriel/configuration/#runtime-overrides),
+[keyboard](https://docs.noctalia.dev/umbriel/input/#keyboard),
+[title bars](https://docs.noctalia.dev/umbriel/title-bars/),
+[pointer](https://docs.noctalia.dev/umbriel/pointer-and-focus/#cursor), and `umbriel config validate`
+and `umbriel config set` of 1.1.0.
