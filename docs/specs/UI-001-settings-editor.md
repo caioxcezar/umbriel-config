@@ -34,7 +34,8 @@ must, first milestone.
 | One of a fixed set | Menu |
 | Several of a fixed set | Checkboxes, with "Move up" when the order matters |
 | Curve | Graph preview with menu of built-in and custom curves, and "Custom…" for typing (UI-014) |
-| Effect, monitor, acceleration, resolution, color profile | Menu of what exists, and "Custom…" for typing |
+| Pointer acceleration | Menu of "Steady", "Speeds up" and "Custom…", which opens a graph (below) |
+| Effect, monitor, resolution, color profile | Menu of what exists, and "Custom…" for typing |
 | Font | Menu of the installed fonts and "Custom…", with a box for the size |
 | Keyboard layout | One menu of layout names per row, with "Add", "Move up" and "Remove", and "Custom…" for typing |
 | Keyboard layout variant | One menu per chosen layout, offering only the variants of that layout, and "Custom…" |
@@ -52,6 +53,24 @@ must, first milestone.
 | Custom curves and springs | Curves and springs editors (UI-014) |
 | Monitor position | Draggable rectangles (UI-002) |
 | Other text | Text field |
+
+### Pointer acceleration
+Every setting with `format = "accel_profile"` (mouse, touchpad and per device) has the same editor. A
+custom value is `custom <step> <points...>`: point number *i*, counted from 0, is the speed of the
+pointer while the hand moves at *i* × step. libinput joins the points by straight lines and continues
+the last one. Speeds are in units of the device per millisecond, without correction for its resolution.
+- The graph shows pointer speed against hand speed, and a dashed line where both are the same.
+- Points are dragged up and down only, never below zero. The scale stays fixed during a drag;
+  dragging again or typing reaches further. The graph is for the pointer only.
+- Number boxes for the step and each point do the same with the keyboard.
+- "Add point" continues the last line, which leaves the movement as it was. "Remove last point" takes
+  away the end, because removing another point would shift all those after it.
+- The editor keeps to what libinput accepts: 2 to 64 points, and numbers up to 10000. The step is at
+  least 0.001. Umbriel accepts more, but then the curve has no effect. Such numbers stay until edited.
+- "Custom…" opens the editor with a steady curve and changes nothing yet. An edit or "Use this curve"
+  puts it in use. A custom value in the configuration always shows its editor.
+- A value the editor cannot read is kept, is shown in the menu, and "Custom…" opens it as text.
+- Unfinished edits follow the rules of UI-014.
 
 ### Shared editor for lists of entries
 Window rules, panel rules, input devices, named workspaces, scratchpads and sandboxed app rules
@@ -174,6 +193,7 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] After Save or Discard, no preview started by the app remains active.
 - [ ] In the shared list editor, entries can be added, copied, removed and reordered.
 - [ ] An expanded entry shows only the settings it has, and offers the others from the schema.
+- [ ] Pointer acceleration is drawn, and edited by dragging or typing, always to a valid value.
 - [ ] Fonts, keyboard layouts and pointer themes are chosen from what is installed, or typed.
 - [ ] Save includes an edit that is still open, and Discard drops it.
 - [ ] The color picker works with the keyboard alone, and all of its controls have accessible names.
@@ -193,6 +213,8 @@ CFG-001, I18N-001.
 [Runtime overrides](https://docs.noctalia.dev/umbriel/configuration/#runtime-overrides),
 [keyboard](https://docs.noctalia.dev/umbriel/input/#keyboard),
 [title bars](https://docs.noctalia.dev/umbriel/title-bars/),
+[custom acceleration](https://wayland.freedesktop.org/libinput/doc/latest/pointer-acceleration.html)
+(its limits were found by calling libinput 1.33.1),
 [pointer](https://docs.noctalia.dev/umbriel/pointer-and-focus/#cursor), [graphics cards](https://github.com/noctalia-dev/umbriel/blob/v1.1.0/docs/design/drm-device-policy.md),
 and `umbriel config validate`
 and `umbriel config set` of 1.1.0.
