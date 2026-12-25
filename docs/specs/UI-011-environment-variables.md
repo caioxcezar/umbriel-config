@@ -43,8 +43,8 @@ should, milestone M2.
 
 ## 4. Behavior
 - Until the configuration is Managed (CFG-001), or while saving, all editing controls are disabled.
-- Changes apply when saved and are not live-previewed. When a save changes `[environment]`, the
-  save status message reminds the user to restart Umbriel for the changes to take effect.
+- Changes apply when saved and are not live-previewed. After a save
+  that changes `[environment]`, the message names it among the settings that wait for a restart (UI-001).
 - **Name rules (matching Umbriel 1.1.0):**
   - Must match `[A-Za-z_][A-Za-z0-9_]*` (ASCII letters, digits and underscores, not starting with a
     digit, and non-empty).

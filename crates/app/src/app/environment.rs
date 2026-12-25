@@ -626,7 +626,7 @@ mod tests {
         settle(&mut ui);
         assert!(
             ui.query_by_label(
-                "Saved. Restart Umbriel for environment variable changes to take effect."
+                "Saved.\nThis setting takes effect after you restart Umbriel:\n• Environment variables"
             )
             .is_some()
         );
@@ -968,7 +968,7 @@ mod tests {
         settle(&mut ui);
         assert!(
             ui.query_by_label(
-                "Saved. Restart Umbriel for environment variable changes to take effect."
+                "Saved.\nThis setting takes effect after you restart Umbriel:\n• Environment variables"
             )
             .is_some()
         );

@@ -14,8 +14,9 @@ use umbriel_config_core::installed::Installed;
 use umbriel_config_core::keyboards::Layouts;
 use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::layout;
-use umbriel_config_core::merge::{External, Loaded};
+use umbriel_config_core::merge::{self, External, Loaded};
 use umbriel_config_core::monitors::{Monitor, number, position};
+use umbriel_config_core::restart;
 use umbriel_config_core::schema::{Opt, Schema};
 use umbriel_config_core::store::{Backup, Plan, Status, Store};
 use umbriel_config_core::umbriel::Umbriel;
@@ -55,6 +56,8 @@ pub struct App {
     loaded: Loaded,
     /// The owned values as they are on disk.
     saved: Table,
+    /// All values as they were when the app opened, which Umbriel is taken to have started with.
+    started: Table,
     /// The external includes as they are on disk.
     saved_external: Vec<External>,
     /// The bundled effect includes in `sections/effects.toml` as they are on disk.
@@ -165,6 +168,7 @@ impl App {
             text,
             status,
             saved: loaded.owned.clone(),
+            started: loaded.effective.clone(),
             saved_external: loaded.external.clone(),
             saved_effect_includes: loaded.effect_includes.clone(),
             bundled_effects: core_effects::discover(),
@@ -295,6 +299,30 @@ impl App {
         self.loaded.owned != self.saved
             || self.loaded.effect_includes != self.saved_effect_includes
             || self.loaded.external != self.saved_external
+    }
+
+    /// Adds the settings that wait for a restart to a message about files that were just written.
+    /// Those written earlier are named again, until they are back to what Umbriel started with.
+    fn with_waiting(&self, mut message: String) -> String {
+        let waiting = restart::waiting(&self.schema, &self.started, &self.loaded.effective);
+        if let Some(waiting) = self.text.waiting(&waiting) {
+            message.push('\n');
+            message += &waiting;
+        }
+        message
+    }
+
+    /// The same for changes that are not saved yet.
+    fn waiting_once_saved(&self) -> Option<String> {
+        let mut values = Table::new();
+        for (file, entries) in &self.loaded.external_entries {
+            if self.loaded.external.contains(file) {
+                merge::deep_merge(&mut values, entries.clone());
+            }
+        }
+        merge::deep_merge(&mut values, self.loaded.owned.clone());
+        self.text
+            .waiting(&restart::waiting(&self.schema, &self.started, &values))
     }
 
     fn set_status(&mut self, status: Status) {
@@ -698,7 +726,6 @@ impl App {
                 if generation != self.generation {
                     return;
                 }
-                let previous_environment = self.saved.get("environment").cloned();
                 let loaded = result.and_then(|saved| {
                     // First of all, because the picture may be gone from now on.
                     if monitors_changed {
@@ -718,25 +745,22 @@ impl App {
                         if global_shortcuts_changed {
                             self.refresh_global_shortcuts(ctx);
                         }
-                        let environment_changed =
-                            self.saved.get("environment") != previous_environment.as_ref();
-                        self.message = if environment_changed {
-                            self.text.get("saved-restart-env")
-                        } else {
-                            self.text.get("saved")
-                        };
+                        self.message = self.with_waiting(self.text.get("saved"));
                         for warning in warnings {
                             self.message.push('\n');
                             self.message +=
                                 &self.text.with("warning", &[("message", &warning.message)]);
                         }
+                        // The save itself worked, so what it said stays.
                         if let Some(error) = preview_error {
-                            self.message = self.text.with(
+                            self.message.push('\n');
+                            self.message += &self.text.with(
                                 "preview-end-failed",
                                 &[("reason", &self.text.error(&error))],
                             );
                         } else if let Some(error) = persist_error {
-                            self.message = self.text.error(&error);
+                            self.message.push('\n');
+                            self.message += &self.text.error(&error);
                         }
                     }
                     Err(error) => {
@@ -864,7 +888,7 @@ impl App {
                 if global_shortcuts_changed && let Some(ctx) = ctx {
                     self.refresh_global_shortcuts(ctx);
                 }
-                self.message = self.text.get("keep-undone");
+                self.message = self.with_waiting(self.text.get("keep-undone"));
                 // An edit that ended after the save is gone too.
                 self.end_previews(ctx);
                 true
@@ -913,16 +937,16 @@ impl App {
                 if changed {
                     self.refresh_global_shortcuts(ctx);
                 }
-                self.text.with(
+                self.with_waiting(self.text.with(
                     "setup-done-backup",
                     &[("folder", &backup.to_string_lossy())],
-                )
+                ))
             }
             Ok((None, changed)) => {
                 if changed {
                     self.refresh_global_shortcuts(ctx);
                 }
-                self.text.get("setup-done")
+                self.with_waiting(self.text.get("setup-done"))
             }
             Err(error) => self
                 .text
@@ -1058,11 +1082,16 @@ impl App {
     }
 
     fn ask_before_closing(&mut self, ctx: &egui::Context) {
+        let waiting = self.waiting_once_saved();
         let button = |ui: &mut egui::Ui, id| ui.button(self.text.get(id)).clicked();
         let dialog = egui::Modal::new(egui::Id::unique("closing")).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.heading(self.text.get("closing-title"));
             ui.label(self.text.get("closing-question"));
+            // After "Save and close" there is no window left to say so.
+            if let Some(waiting) = &waiting {
+                ui.label(waiting);
+            }
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let save = button(ui, "closing-save");
@@ -1617,6 +1646,8 @@ mod actions;
 mod installed;
 #[cfg(test)]
 mod live;
+#[cfg(test)]
+mod restart_notice;
 
 /// Need Umbriel installed: `cargo test -- --ignored`. They never touch the user's folder, and
 /// preview stays off so they never touch the running compositor.
