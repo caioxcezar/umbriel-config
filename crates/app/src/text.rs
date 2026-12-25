@@ -468,6 +468,7 @@ pub mod tests {
             include_str!("arrange.rs"),
             include_str!("control.rs"),
             include_str!("control/action.rs"),
+            include_str!("control/installed.rs"),
             include_str!("main.rs"),
             include_str!("sidebar.rs"),
             include_str!("text.rs"),

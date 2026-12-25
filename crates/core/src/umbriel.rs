@@ -84,38 +84,7 @@ impl Umbriel {
     }
 
     fn run(&self, command: &mut Command) -> Result<Output> {
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(Error::CannotRunUmbriel)?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let read_out = std::thread::spawn(move || read_pipe(stdout));
-        let read_err = std::thread::spawn(move || read_pipe(stderr));
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait().map_err(Error::CannotRunUmbriel)? {
-                Some(status) => break status,
-                None if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::TimedOut);
-                }
-                None => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
-                }
-            }
-        };
-        let stdout = read_out.join().unwrap_or_default();
-        let stderr = read_err.join().unwrap_or_default();
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        run_limited(command, self.timeout)
     }
 
     fn config(&self, args: &[&str]) -> Result<Output> {
@@ -317,6 +286,42 @@ impl Validator for Umbriel {
     }
 }
 
+/// Runs a command to its end, or ends it after `timeout`.
+pub(crate) fn run_limited(command: &mut Command, timeout: Duration) -> Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::CannotRunUmbriel)?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let read_out = std::thread::spawn(move || read_pipe(stdout));
+    let read_err = std::thread::spawn(move || read_pipe(stderr));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().map_err(Error::CannotRunUmbriel)? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::TimedOut);
+            }
+            None => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(Duration::from_millis(5)));
+            }
+        }
+    };
+    let stdout = read_out.join().unwrap_or_default();
+    let stderr = read_err.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
     let mut bytes = Vec::new();
     if let Some(mut pipe) = pipe {
@@ -338,16 +343,29 @@ fn succeed(output: Output) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// Puts an executable script at `path`, replacing any earlier one.
+    ///
+    /// Another process writes it. If this one did, a command started by a test running at the same
+    /// time could inherit the open file, and running the script would fail with "Text file busy".
+    fn write_script(path: &Path, contents: &str) {
+        let source = path.with_extension("source");
+        fs::write(&source, contents).unwrap();
+        let status = Command::new("install")
+            .args(["-m", "755"])
+            .args([&source, path])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     #[test]
     fn safe06_command_that_does_not_answer_ends_after_time_limit() {
         let temp = tempfile::tempdir().unwrap();
         let script = temp.path().join("hang-umbriel");
-        fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, "#!/bin/sh\nexec sleep 30\n");
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)])
             .with_timeout(Duration::from_millis(150));
@@ -403,14 +421,12 @@ mod tests {
                 }
             ]
         });
-        fs::write(
+        write_script(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' '{first}'\nprintf '%s\\n' '{other}'\nprintf '%s\\n' '{second}'\nexec sleep 30\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
 
@@ -444,8 +460,7 @@ mod tests {
                 "title": "Terminal"
             }
         ]);
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, &format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n"));
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         let umbriel = Umbriel::isolated(script.clone(), vec![("PATH".into(), path_env.clone())]);
 
@@ -455,7 +470,7 @@ mod tests {
         assert_eq!(windows[0].title, "Docs — Zen Browser");
         assert_eq!(windows[1].app_id, "foot");
 
-        fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
+        write_script(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n");
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
         assert!(matches!(umbriel.windows(), Err(Error::Refused(_))));
     }
@@ -476,8 +491,7 @@ mod tests {
                 "layer": "background"
             }
         ]);
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, &format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n"));
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         let umbriel = Umbriel::isolated(script.clone(), vec![("PATH".into(), path_env.clone())]);
 
@@ -488,7 +502,7 @@ mod tests {
         assert_eq!(layers[1].namespace, "noctalia-wallpaper");
         assert_eq!(layers[1].layer, "background");
 
-        fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
+        write_script(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n");
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
         assert!(matches!(umbriel.layers(), Err(Error::Refused(_))));
     }
@@ -520,8 +534,7 @@ mod tests {
                 ]
             }
         ]);
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, &format!("#!/bin/sh\nprintf '%s\\n' '{payload}'\n"));
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         let umbriel = Umbriel::isolated(script.clone(), vec![("PATH".into(), path_env.clone())]);
 
@@ -542,7 +555,7 @@ mod tests {
         );
         assert_eq!(apps[1].shortcuts[0].conflict_kind(), None);
 
-        fs::write(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n").unwrap();
+        write_script(&script, "#!/bin/sh\necho 'no umbriel socket' >&2\nexit 1\n");
         let umbriel = Umbriel::isolated(script, vec![("PATH".into(), path_env)]);
         assert!(matches!(umbriel.global_shortcuts(), Err(Error::Refused(_))));
     }
