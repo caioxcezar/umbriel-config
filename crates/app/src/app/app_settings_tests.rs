@@ -12,7 +12,7 @@ use super::*;
 type Window = Harness<'static, App>;
 
 const PAGE: &str = "App settings";
-const LANGUAGE_NAMES: [&str; 3] = ["System default", "English", "Zzz"];
+const LANGUAGE_NAMES: [&str; 4] = ["System default", "English", "Português (Brasil)", "Zzz"];
 
 /// Every file in a folder with its contents.
 fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -73,7 +73,8 @@ fn before_setup() -> (tempfile::TempDir, Store, Window) {
     (temp, store, ui)
 }
 
-/// Opens the app as `main` does, in the stored language.
+/// Opens the app as `main` does, in the stored language. Without one it is English, whatever the
+/// language of the session that runs the tests.
 fn open(store: &Store) -> Window {
     let store = store.clone();
     Harness::builder()
@@ -81,7 +82,7 @@ fn open(store: &Store) -> Window {
         .build_eframe(move |cc| {
             sidebar::install_icons(&cc.egui_ctx);
             let settings = settings(&store);
-            let text = Text::of(settings.language.as_deref());
+            let text = Text::of(settings.language.as_deref().or(Some("en-US")));
             App::new(Umbriel::default(), store, settings, false, text).unwrap()
         })
 }

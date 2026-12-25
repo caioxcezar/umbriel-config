@@ -26,7 +26,7 @@ macro_rules! locale {
 }
 
 /// English comes first: it is complete, and fills the gaps of the others.
-const LOCALES: &[(&str, [&str; 4])] = &[locale!("en-US")];
+const LOCALES: &[(&str, [&str; 4])] = &[locale!("en-US"), locale!("pt-BR")];
 
 /// All languages. Tests have one more, to change to.
 fn locales() -> impl DoubleEndedIterator<Item = &'static (&'static str, [&'static str; 4])> {
@@ -573,6 +573,69 @@ pub mod tests {
                 );
             }
         }
+    }
+
+    /// The app falls back to English for gaps, so nothing else would point them out.
+    #[test]
+    fn lang01_translations_are_complete() {
+        /// Each message, and each attribute with the message it belongs to.
+        fn parts(files: &[&str]) -> BTreeSet<String> {
+            let mut parts = BTreeSet::new();
+            let mut id = "";
+            for line in files.iter().flat_map(|file| file.lines()) {
+                if let Some(next) = ids(line).next() {
+                    id = next;
+                    parts.insert(id.to_owned());
+                } else if let Some((name, _)) = line
+                    .strip_prefix("    .")
+                    .and_then(|rest| rest.split_once(" ="))
+                {
+                    parts.insert(format!("{id}.{name}"));
+                }
+            }
+            parts
+        }
+        let english = parts(&LOCALES[0].1);
+        for (language, files) in &LOCALES[1..] {
+            let own = parts(files);
+            let missing: Vec<_> = english.difference(&own).collect();
+            assert!(missing.is_empty(), "{language} lacks {missing:?}");
+        }
+        // A variable left out would hide a file name or a reason.
+        let english = variables(&LOCALES[0].1);
+        for (language, files) in &LOCALES[1..] {
+            assert_eq!(variables(files), english, "{language}");
+        }
+    }
+
+    #[test]
+    fn lang01_action_names_are_unique_in_every_language() {
+        for (language, files) in LOCALES {
+            let text = Text::new(language);
+            let mut names = HashSet::new();
+            let actions = ids(files[3])
+                .filter(|id| id.starts_with("action-") && !id.starts_with("action-group-"));
+            for id in actions {
+                assert!(
+                    names.insert(text.get(id)),
+                    "{language}: {id} shares its name"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lang01_brazilian_portuguese_is_offered_and_used() {
+        assert!(Text::languages().any(|language| language == ("pt-BR", "Português (Brasil)")));
+        let text = Text::of(Some("pt-BR"));
+        assert_eq!(text.get("save"), "Salvar");
+        let left = |count| text.with("keep-countdown", &[("count", count)]);
+        assert!(left("1").ends_with("em 1 segundo."));
+        assert!(left("2").ends_with("em 2 segundos."));
+        // Choices agree with the word they belong to.
+        let kinds = "layout.new_exits_fullscreen";
+        assert_eq!(text.choice(kinds, "floating"), "Flutuantes");
+        assert_eq!(text.choice("window_rule[].title_bar", "off"), "Nunca");
     }
 
     #[test]
