@@ -371,7 +371,7 @@ impl App {
                     continue;
                 }
                 let Some(cur_val) = value::get(current, &rel).cloned() else {
-                    if self.preset_fields.allows(kind, &rel) {
+                    if self.preset_fields.allows(kind, &rel) && control::kind(opt).is_some() {
                         available.push((opt, rel));
                     }
                     continue;
@@ -405,7 +405,9 @@ impl App {
                     };
                     ui.add_enabled_ui(editable, |ui| {
                         ui.spacing_mut().slider_width = 150.0;
-                        if let Some(new_val) = field.show(ui, &cur_val) {
+                        if control::kind(opt).is_none() {
+                            ui.weak(self.text.get("no-editor"));
+                        } else if let Some(new_val) = field.show(ui, &cur_val) {
                             if opt.path == "effects.preset.<name>.overlay"
                                 && let Some(s) = new_val.as_str()
                                 && !s.is_empty()

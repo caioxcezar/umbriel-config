@@ -67,7 +67,12 @@ graphics-card-row-name = { $setting }, card { $number }
 # Read out by screen readers. { $summary } is the name of the setting.
 graphics-card-add-name = Add to “{ $summary }”
 graphics-card-all-ignored = Every graphics card that could show a picture is ignored. Umbriel will not start like this.
-no-editor = Needs its own editor, not built yet
+# Shown instead of a control, for a kind of setting this app does not know.
+no-editor = This app cannot change this setting yet
+
+# At the end of the menu. { $versions } is a list such as "1.1.0, 1.2.0".
+umbriel-tested = Tested with Umbriel { $versions }.
+umbriel-untested = You have Umbriel { $installed }. Some settings may lack a description, or cannot be changed here yet.
 
 list-help = Changes to these entries apply when you save.
 list-add = Add entry

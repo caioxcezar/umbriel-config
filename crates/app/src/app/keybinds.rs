@@ -713,6 +713,7 @@ impl App {
                             ui.add(
                                 egui::Slider::new(n, range.clone())
                                     .logarithmic(true)
+                                    .clamping(egui::SliderClamping::Edits)
                                     .show_value(false)
                                     .trailing_fill(true),
                             )
@@ -721,6 +722,7 @@ impl App {
                             ui.add(
                                 egui::DragValue::new(n)
                                     .range(range.clone())
+                                    .clamp_existing_to_range(false)
                                     .suffix(unit.clone()),
                             )
                         });

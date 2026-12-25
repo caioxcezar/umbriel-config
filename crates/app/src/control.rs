@@ -216,7 +216,8 @@ pub enum Kind {
     Workspaces,
 }
 
-/// `None` for collections that need an editor of their own.
+/// `None` for collections that need an editor of their own, and for what a newer Umbriel describes in
+/// a way this app does not know.
 pub fn kind(opt: &Opt) -> Option<Kind> {
     Some(match (opt.kind.as_str(), opt.format.as_deref()) {
         ("bool", _) => Kind::Checkbox,
@@ -227,6 +228,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
                 // `-1..=max` range with `max > 1` still uses `-1` for automatic (unlike
                 // symmetric `-1..=1` ranges such as pointer sensitivity).
                 let auto = min == -1.0
+                    && max > 0.0
                     && (opt.default.as_ref().and_then(|d| d.as_f64()) == Some(-1.0)
                         || (opt.default.is_none() && max > 1.0));
                 let logarithmic = max - min >= 999.0;
@@ -238,7 +240,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
             }
             _ => Kind::Number,
         },
-        ("enum", _) => Kind::Menu,
+        ("enum", _) if !opt.values.is_empty() => Kind::Menu,
         ("color", _) => Kind::Color,
         ("string", Some("curve")) => Kind::Curve,
         ("string", Some("effect" | "accel_profile" | "output_mode" | "path")) => Kind::Suggest,
@@ -253,7 +255,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("string_array", _) => Kind::Texts,
         ("string_or_string_array", _) => Kind::TextOrTexts,
         ("int_or_string", _) => Kind::IntOrString,
-        ("float_array", _) if opt.min.is_some() => Kind::Sliders,
+        ("float_array", _) if opt.min.is_some() && opt.max.is_some() => Kind::Sliders,
         ("float_array", _) if opt.path.ends_with(".calibration_matrix") => Kind::Numbers,
         ("int_or_string_array", _) if opt.path.ends_with(".workspaces") => Kind::Workspaces,
         _ => return None,
@@ -321,6 +323,7 @@ pub fn initial(opt: &Opt) -> Value {
     }
 }
 
+/// The schema's default, if the control for this type could show it.
 pub fn default(opt: &Opt) -> Option<Value> {
     fn convert(value: &serde_json::Value, float: bool) -> Option<Value> {
         Some(match value {
@@ -337,7 +340,16 @@ pub fn default(opt: &Opt) -> Option<Value> {
             _ => return None,
         })
     }
-    convert(opt.default.as_ref()?, opt.kind.starts_with("float"))
+    let value = convert(opt.default.as_ref()?, opt.kind.starts_with("float"))?;
+    let fits = match opt.kind.as_str() {
+        "bool" => value.is_bool(),
+        "int" => value.is_integer(),
+        "float" => value.is_float(),
+        "string" | "enum" | "color" => value.is_str(),
+        "string_array" | "float_array" | "int_array" => value.is_array(),
+        _ => true,
+    };
+    fits.then_some(value)
 }
 
 impl Field<'_> {
@@ -433,6 +445,8 @@ impl Field<'_> {
         ui.add(
             egui::DragValue::new(n)
                 .range(range)
+                // Showing a value from outside the limits must not change it.
+                .clamp_existing_to_range(false)
                 .speed(speed)
                 .max_decimals(decimals),
         )
@@ -447,7 +461,7 @@ impl Field<'_> {
     ) -> Option<Value> {
         let max = self.opt.max?;
         let min = match (auto, NEVER_ZERO.contains(&self.opt.path.as_str())) {
-            (true, true) => 1.0,
+            (true, true) => max.min(1.0),
             (true, false) => 0.0,
             _ => self.opt.min?,
         };
@@ -478,6 +492,7 @@ impl Field<'_> {
         let add = |ui: &mut egui::Ui, n: &mut f64| {
             let mut slider = egui::Slider::new(n, min..=max)
                 .logarithmic(logarithmic)
+                .clamping(egui::SliderClamping::Edits)
                 .show_value(false)
                 .trailing_fill(true);
             if whole {

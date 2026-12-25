@@ -18,7 +18,7 @@ use umbriel_config_core::layout;
 use umbriel_config_core::merge::{self, External, Loaded};
 use umbriel_config_core::monitors::{Monitor, number, position};
 use umbriel_config_core::restart;
-use umbriel_config_core::schema::{Opt, Schema};
+use umbriel_config_core::schema::{Opt, Schema, TESTED_VERSIONS};
 use umbriel_config_core::store::{Backup, Plan, Status, Store};
 use umbriel_config_core::umbriel::Umbriel;
 use umbriel_config_core::windows::OpenWindow;
@@ -149,6 +149,9 @@ impl App {
         };
         let mut sections = schema.sections();
         Text::sort(&mut schema, &mut sections);
+        // A newer Umbriel may have renamed the usual one.
+        let usual = sections.iter().find(|s| *s == "appearance");
+        let section = usual.or(sections.first()).cloned().unwrap_or_default();
         let mut message = String::new();
         let mut previewed = BTreeSet::new();
         if preview {
@@ -183,7 +186,7 @@ impl App {
             saved_effect_includes: loaded.effect_includes.clone(),
             bundled_effects: core_effects::discover(),
             preset_fields,
-            section: "appearance".into(),
+            section,
             search: String::new(),
             message,
             monitors,
@@ -1216,6 +1219,17 @@ impl App {
         (keybinds_shown, global_shortcuts_shown, environment_shown)
     }
 
+    /// Which versions of Umbriel this app was tested with, and whether the installed one is another.
+    fn tested_versions(&self, ui: &mut egui::Ui) {
+        let versions: Vec<String> = TESTED_VERSIONS.iter().map(|v| (*v).to_owned()).collect();
+        let versions = self.text.list(&versions);
+        ui.weak(self.text.with("umbriel-tested", &[("versions", &versions)]));
+        if !self.schema.is_tested() && !self.schema.version.is_empty() {
+            let installed = [("installed", self.schema.version.as_str())];
+            ui.label(self.text.with("umbriel-untested", &installed));
+        }
+    }
+
     fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
         let editable = self.editable();
         let outputs = self.loaded.owned.get("output").and_then(Value::as_table);
@@ -1595,6 +1609,8 @@ impl eframe::App for App {
                     ui.separator();
                     let own = [sidebar::BACKUPS.to_owned()];
                     chosen = sidebar::show(ui, &self.text, &own, open).or(chosen.take());
+                    ui.add_space(8.0);
+                    self.tested_versions(ui);
                 });
             });
         let finish = self.closing || chosen.is_some();
@@ -1702,6 +1718,8 @@ mod graphics_cards;
 mod installed;
 #[cfg(test)]
 mod live;
+#[cfg(test)]
+mod newer_umbriel;
 #[cfg(test)]
 mod restart_notice;
 
@@ -2744,11 +2762,20 @@ mod tests {
             .map(|folder| folder.join("umbriel"))
             .find(|path| path.is_file())
             .expect("umbriel is installed");
-        let script = temp.path().join("fake-umbriel");
         let contents = format!(
             "#!/bin/sh\nREAL=\"{}\"\n{body}\nexec \"$REAL\" \"$@\"\n",
             real.display()
         );
+        scripted_umbriel(temp, &contents, timeout)
+    }
+
+    /// Runs this script in place of `umbriel`.
+    pub(super) fn scripted_umbriel(
+        temp: &tempfile::TempDir,
+        contents: &str,
+        timeout: Duration,
+    ) -> Umbriel {
+        let script = temp.path().join("fake-umbriel");
         // Another process writes the script. If this one did, a command started by a test running at
         // the same time could inherit the open file, and running it would fail with "Text file busy".
         let source = temp.path().join("fake-umbriel.source");
