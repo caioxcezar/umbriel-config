@@ -26,6 +26,7 @@ should, milestone M2.
 - Inside an expanded device entry:
   - Every `input.device[]` setting present on the entry is shown with its plain name, one-sentence
     description, relative config key, standard schema-driven control (UI-001), and "Remove" button.
+  - "Pointer acceleration" (`accel_profile`) has the same graph as for all mice and touchpads (UI-001).
   - The "Device name" (`name`) setting shows its text field alongside a "Choose connected device…"
     menu (listing connected devices not already used by another entry, with a "Refresh" button).
   - If the user attempts to assign a name already used by another entry (including an external
