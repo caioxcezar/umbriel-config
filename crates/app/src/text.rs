@@ -655,6 +655,7 @@ pub mod tests {
             include_str!("app/recorder.rs"),
             include_str!("arrange.rs"),
             include_str!("control.rs"),
+            include_str!("control/acceleration.rs"),
             include_str!("control/action.rs"),
             include_str!("control/color.rs"),
             include_str!("control/graphics.rs"),

@@ -18,6 +18,7 @@ use umbriel_config_core::{Table, Value};
 
 use crate::text::Text;
 
+mod acceleration;
 pub mod action;
 mod color;
 mod graphics;
@@ -191,6 +192,8 @@ pub enum Kind {
     Color,
     /// A curve graph preview beside a menu of built-in and custom curves.
     Curve,
+    /// A menu of acceleration profiles, and a graph for one of the user's own.
+    Acceleration,
     /// A menu of known values that also takes others.
     Suggest,
     /// A menu of installed fonts, and a size.
@@ -244,7 +247,8 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("enum", _) if !opt.values.is_empty() => Kind::Menu,
         ("color", _) => Kind::Color,
         ("string", Some("curve")) => Kind::Curve,
-        ("string", Some("effect" | "accel_profile" | "output_mode" | "path")) => Kind::Suggest,
+        ("string", Some("accel_profile")) => Kind::Acceleration,
+        ("string", Some("effect" | "output_mode" | "path")) => Kind::Suggest,
         ("string", _) if names_monitor(opt) => Kind::Suggest,
         ("string", _) if names_font(opt) => Kind::Font,
         ("string", _) if opt.path == POINTER_THEME => Kind::Suggest,
@@ -403,6 +407,7 @@ impl Field<'_> {
             }
             Kind::Color => self.color(ui, current.as_str()?).map(Value::String),
             Kind::Curve => self.curve(ui, current.as_str()?).map(Value::String),
+            Kind::Acceleration => self.acceleration(ui, current.as_str()?).map(Value::String),
             Kind::Suggest => self.suggest(ui, current.as_str()?).map(Value::String),
             Kind::Font => self.font(ui, current.as_str()?).map(Value::String),
             Kind::Keyboard(part) => self.keyboard(ui, part, current),

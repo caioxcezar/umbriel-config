@@ -292,6 +292,22 @@ env-error-reserved = “{ $name }” is reserved by Umbriel and cannot be set he
 env-error-duplicate = “{ $name }” is already in the list.
 env-error-nul = Values cannot contain a NUL character.
 
+# The editor of custom pointer acceleration. { $setting } is a name such as "Mouse acceleration".
+accel-explanation = From left to right: how fast your hand moves. From bottom to top: how fast the pointer goes. The dashed line is a steady speed.
+# Shown before the number in a small box: the distance between two points, as a speed of the hand.
+accel-step-prefix = { "Step: " }
+accel-point-prefix = { $number }:{ " " }
+accel-add = Add point
+accel-remove = Remove last point
+accel-not-used = This curve is not in use yet. Change it, or use it as it is.
+accel-use = Use this curve
+# Read out by screen readers.
+accel-graph-name = Graph of pointer speed against hand speed for { $setting }
+accel-step-name = { $setting }, step between points
+accel-point-name = { $setting }, pointer speed at point { $number }
+accel-add-name = Add point to { $setting }
+accel-remove-name = Remove last point from { $setting }
+
 curves-graph-name = Curve graph for { $name }
 curves-bezier-add = Add curve
 curves-bezier-empty = No custom curves yet.

@@ -1789,6 +1789,8 @@ fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInp
 #[cfg(test)]
 mod about_tests;
 #[cfg(test)]
+mod acceleration_tests;
+#[cfg(test)]
 mod actions;
 #[cfg(test)]
 mod app_settings_tests;

@@ -355,6 +355,9 @@ fn lang01_text_of_actions_fits_in_every_language() {
 fn lang01_text_of_editors_fits_in_every_language() {
     let config = "[keybinds]\n\"Mod+Q\" = \"window-close\"\n\
         [environment]\nEDITOR = \"vim\"\n\
+        [input.mouse]\naccel_profile = \"custom 0.125 0 1000.125 2000.125 3000.125\"\n\
+        [input.touchpad]\naccel_profile = \"flat\"\n\
+        [[input.device]]\nname = \"Mouse\"\naccel_profile = \"custom 1 0 1\"\n\
         [animation]\ncurve = \"mine\"\n\
         [animation.beziers]\nmine = [0.1, 0.2, 0.3, 0.4]\n\
         [animation.springs]\nsoft = { stiffness = 200.0, damping = 20.0 }\n";
@@ -366,6 +369,17 @@ fn lang01_text_of_editors_fits_in_every_language() {
         check.press_all(&["shortcuts-add"]);
         check.show("environment");
         check.press_all(&["env-add"]);
+        check.show("input");
+        check.press_all(&["list-expand-name"]);
+        // A curve that is not used yet.
+        let setting = |app: &App| app.text.setting("input.touchpad.accel_profile").0;
+        let touchpad = setting(check.ui.state());
+        let menu = check.ui.get_by_role_and_label(Role::ComboBox, &touchpad);
+        menu.click();
+        check.look(true);
+        check.press("custom");
+        check.look(false);
+        check.ui.get_by_label(&check.text("accel-use"));
         check.show("global_shortcuts");
         check.press_all(&["app-shortcuts-add"]);
         check.show("effects");
