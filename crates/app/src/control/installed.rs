@@ -5,7 +5,7 @@ use umbriel_config_core::Value;
 use umbriel_config_core::fonts::Description;
 use umbriel_config_core::keyboards::{Layouts, MAX_LAYOUTS};
 
-use super::Field;
+use super::{Field, number_box};
 
 /// Names that Pango turns into the fonts chosen for this system.
 const GENERIC_FONTS: [(&str, &str); 3] = [
@@ -71,13 +71,9 @@ impl Field<'_> {
             return set.clicked().then(|| default.unwrap_or(FONT_SIZE));
         };
         field.draft(ui, "size", size, |ui, size| {
-            ui.add(
-                egui::DragValue::new(size)
-                    .range(1.0..=500.0)
-                    .clamp_existing_to_range(false)
-                    .speed(0.1)
-                    .max_decimals(1),
-            )
+            number_box(ui, size, 1.0..=500.0, |number| {
+                number.speed(0.1).max_decimals(1)
+            })
         })
     }
 

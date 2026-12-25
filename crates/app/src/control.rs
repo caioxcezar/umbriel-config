@@ -1,7 +1,8 @@
 //! Picks and draws the control that fits an option's type.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -216,7 +217,8 @@ pub enum Kind {
     Workspaces,
 }
 
-/// `None` for collections that need an editor of their own.
+/// `None` for collections that need an editor of their own, and for what a newer Umbriel describes in
+/// a way this app does not know.
 pub fn kind(opt: &Opt) -> Option<Kind> {
     Some(match (opt.kind.as_str(), opt.format.as_deref()) {
         ("bool", _) => Kind::Checkbox,
@@ -227,6 +229,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
                 // `-1..=max` range with `max > 1` still uses `-1` for automatic (unlike
                 // symmetric `-1..=1` ranges such as pointer sensitivity).
                 let auto = min == -1.0
+                    && max > 0.0
                     && (opt.default.as_ref().and_then(|d| d.as_f64()) == Some(-1.0)
                         || (opt.default.is_none() && max > 1.0));
                 let logarithmic = max - min >= 999.0;
@@ -238,7 +241,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
             }
             _ => Kind::Number,
         },
-        ("enum", _) => Kind::Menu,
+        ("enum", _) if !opt.values.is_empty() => Kind::Menu,
         ("color", _) => Kind::Color,
         ("string", Some("curve")) => Kind::Curve,
         ("string", Some("effect" | "accel_profile" | "output_mode" | "path")) => Kind::Suggest,
@@ -253,7 +256,7 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("string_array", _) => Kind::Texts,
         ("string_or_string_array", _) => Kind::TextOrTexts,
         ("int_or_string", _) => Kind::IntOrString,
-        ("float_array", _) if opt.min.is_some() => Kind::Sliders,
+        ("float_array", _) if opt.min.is_some() && opt.max.is_some() => Kind::Sliders,
         ("float_array", _) if opt.path.ends_with(".calibration_matrix") => Kind::Numbers,
         ("int_or_string_array", _) if opt.path.ends_with(".workspaces") => Kind::Workspaces,
         _ => return None,
@@ -321,6 +324,7 @@ pub fn initial(opt: &Opt) -> Value {
     }
 }
 
+/// The schema's default, if the control for this type could show it.
 pub fn default(opt: &Opt) -> Option<Value> {
     fn convert(value: &serde_json::Value, float: bool) -> Option<Value> {
         Some(match value {
@@ -337,7 +341,16 @@ pub fn default(opt: &Opt) -> Option<Value> {
             _ => return None,
         })
     }
-    convert(opt.default.as_ref()?, opt.kind.starts_with("float"))
+    let value = convert(opt.default.as_ref()?, opt.kind.starts_with("float"))?;
+    let fits = match opt.kind.as_str() {
+        "bool" => value.is_bool(),
+        "int" => value.is_integer(),
+        "float" => value.is_float(),
+        "string" | "enum" | "color" => value.is_str(),
+        "string_array" | "float_array" | "int_array" => value.is_array(),
+        _ => true,
+    };
+    fits.then_some(value)
 }
 
 impl Field<'_> {
@@ -396,7 +409,9 @@ impl Field<'_> {
                     for (i, item) in items.iter_mut().enumerate() {
                         let number = monitors::number(item).unwrap_or_default();
                         let edit = self.draft(ui, &i.to_string(), number, |ui, n| {
-                            ui.add(egui::DragValue::new(n).speed(0.01).max_decimals(4))
+                            number_box(ui, n, f64::MIN..=f64::MAX, |number| {
+                                number.speed(0.01).max_decimals(4)
+                            })
                         });
                         if let Some(new) = edit {
                             *item = Value::Float(new);
@@ -430,12 +445,9 @@ impl Field<'_> {
     fn number_box(&self, ui: &mut egui::Ui, n: &mut f64) -> egui::Response {
         let range = self.opt.min.unwrap_or(f64::MIN)..=self.opt.max.unwrap_or(f64::MAX);
         let (speed, decimals) = if self.whole() { (1.0, 0) } else { (0.01, 3) };
-        ui.add(
-            egui::DragValue::new(n)
-                .range(range)
-                .speed(speed)
-                .max_decimals(decimals),
-        )
+        number_box(ui, n, range, |number| {
+            number.speed(speed).max_decimals(decimals)
+        })
     }
 
     fn slider(
@@ -447,7 +459,7 @@ impl Field<'_> {
     ) -> Option<Value> {
         let max = self.opt.max?;
         let min = match (auto, NEVER_ZERO.contains(&self.opt.path.as_str())) {
-            (true, true) => 1.0,
+            (true, true) => max.min(1.0),
             (true, false) => 0.0,
             _ => self.opt.min?,
         };
@@ -478,6 +490,7 @@ impl Field<'_> {
         let add = |ui: &mut egui::Ui, n: &mut f64| {
             let mut slider = egui::Slider::new(n, min..=max)
                 .logarithmic(logarithmic)
+                .clamping(egui::SliderClamping::Edits)
                 .show_value(false)
                 .trailing_fill(true);
             if whole {
@@ -997,6 +1010,42 @@ impl Field<'_> {
         ui.data_mut(|d| d.remove::<T>(id));
         (value != current).then_some(value)
     }
+}
+
+/// A box for an exact number, in which only an edit changes the number. egui's own reads its text
+/// again when the focus leaves it, which would round the number and pull it inside the limits.
+pub(crate) fn number_box<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    n: &mut N,
+    range: RangeInclusive<f64>,
+    style: impl for<'a> FnOnce(egui::DragValue<'a>) -> egui::DragValue<'a>,
+) -> egui::Response {
+    let before = *n;
+    let (min, max) = (*range.start(), *range.end());
+    let formatter = ui.style().number_formatter.clone();
+    let shown = RefCell::new(String::new());
+    let number = egui::DragValue::new(n)
+        .range(range)
+        .clamp_existing_to_range(false)
+        .custom_formatter(|value, decimals| {
+            let text = formatter.format(value, decimals);
+            shown.replace(text.clone());
+            text
+        })
+        // Without a result, the number stays as it is.
+        .custom_parser(|text| {
+            if *shown.borrow() == text {
+                return None;
+            }
+            let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            text.replace('−', "-").parse().ok()
+        });
+    let response = ui.add(style(number));
+    // The arrow keys and screen readers can step over the limits.
+    if *n != before {
+        *n = N::from_f64(n.to_f64().max(min.min(max)).min(max.max(min)));
+    }
+    response
 }
 
 /// Remembers that the user chose "Custom…" for this setting and is typing.

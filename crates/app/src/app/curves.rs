@@ -10,7 +10,7 @@ use umbriel_config_core::curves::{
 };
 use umbriel_config_core::schema::Opt;
 
-use crate::control::Known;
+use crate::control::{Known, number_box};
 use crate::text::Text;
 
 use super::App;
@@ -838,15 +838,9 @@ fn bezier_editor_canvas(
                     ),
                 ];
                 for (i, prefix, range, acc_key) in fields {
-                    let resp = ui.add(
-                        egui::DragValue::new(&mut typed[i])
-                            .range(range)
-                            // Showing a value must not change it.
-                            .clamp_existing_to_range(false)
-                            .speed(0.01)
-                            .max_decimals(3)
-                            .prefix(prefix),
-                    );
+                    let resp = number_box(ui, &mut typed[i], range, |number| {
+                        number.speed(0.01).max_decimals(3).prefix(prefix)
+                    });
                     let acc = text.with(acc_key, &[("name", name)]);
                     ui.ctx()
                         .accesskit_node_builder(resp.id, |node| node.set_label(acc));
@@ -911,15 +905,11 @@ fn spring_editor_panel(
                         .trailing_fill(true),
                     )
                     .labelled_by(lbl.id);
-                let box_resp = ui
-                    .add(
-                        egui::DragValue::new(&mut spring.stiffness)
-                            .range(stiffness_range.0..=stiffness_range.1)
-                            .clamp_existing_to_range(false)
-                            .speed(1.0)
-                            .max_decimals(3),
-                    )
-                    .labelled_by(lbl.id);
+                let range = stiffness_range.0..=stiffness_range.1;
+                let box_resp = number_box(ui, &mut spring.stiffness, range, |number| {
+                    number.speed(1.0).max_decimals(3)
+                })
+                .labelled_by(lbl.id);
                 for resp in [slider_resp, box_resp] {
                     if resp.changed() {
                         spring.stiffness = curves::round3(spring.stiffness);
@@ -941,15 +931,11 @@ fn spring_editor_panel(
                             .trailing_fill(true),
                     )
                     .labelled_by(lbl.id);
-                let box_resp = ui
-                    .add(
-                        egui::DragValue::new(&mut spring.damping)
-                            .range(damping_range.0..=damping_range.1)
-                            .clamp_existing_to_range(false)
-                            .speed(0.01)
-                            .max_decimals(3),
-                    )
-                    .labelled_by(lbl.id);
+                let range = damping_range.0..=damping_range.1;
+                let box_resp = number_box(ui, &mut spring.damping, range, |number| {
+                    number.speed(0.01).max_decimals(3)
+                })
+                .labelled_by(lbl.id);
                 for resp in [slider_resp, box_resp] {
                     if resp.changed() {
                         spring.damping = curves::round3(spring.damping);

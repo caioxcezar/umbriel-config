@@ -6,6 +6,9 @@ A settings app for the [Umbriel](https://docs.noctalia.dev/umbriel/) Wayland com
 Early prototype: most settings can be searched, changed, reset and saved, and monitors can be dragged
 into place. Keybinds, window rules and a few other collections have no editor yet.
 
+Tested with Umbriel 1.1.0. With other versions, new settings appear by themselves, but may lack a
+description or an editor.
+
 ## What it does to your files
 Nothing until you press **Back up and set up**. The app then copies the whole `~/.config/umbriel`
 folder to `~/.local/state/umbriel-config/backups/` and replaces your TOML files with its own:

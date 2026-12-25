@@ -32,7 +32,8 @@ impl Spring {
             let opt = schema.option(path);
             let min = opt.and_then(|o| o.min).unwrap_or(fallback_min);
             let max = opt.and_then(|o| o.max).unwrap_or(fallback_max);
-            v.clamp(min, max)
+            // Not `clamp`, which panics if a newer limit is beyond the other one's fallback.
+            v.min(max).max(min)
         };
         Self {
             stiffness: clamp(
@@ -603,14 +604,16 @@ pub fn remove_bezier(owned: &mut Table, name: &str) {
 
 /// Sets `animation.springs.<name>` with rounded `stiffness` and `damping`.
 pub fn set_spring(owned: &mut Table, name: &str, spring: Spring) {
-    let mut table = Table::new();
-    table.insert("stiffness".into(), Value::Float(round3(spring.stiffness)));
-    table.insert("damping".into(), Value::Float(round3(spring.damping)));
     let path = [
         "animation".to_owned(),
         "springs".to_owned(),
         name.to_owned(),
     ];
+    // Keeps settings from a newer Umbriel.
+    let current = value::get(owned, &path).and_then(Value::as_table);
+    let mut table = current.cloned().unwrap_or_default();
+    table.insert("stiffness".into(), Value::Float(round3(spring.stiffness)));
+    table.insert("damping".into(), Value::Float(round3(spring.damping)));
     value::set(owned, &path, Value::Table(table));
 }
 
@@ -715,6 +718,19 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn rel03_changing_a_spring_keeps_settings_of_a_newer_umbriel() {
+        let mut owned: Table = "[animation.springs.jump]\nstiffness = 1.0\nmass = 2.0"
+            .parse()
+            .unwrap();
+        set_spring(&mut owned, "jump", DEFAULT_SPRING);
+        let expected: Table =
+            "[animation.springs.jump]\nstiffness = 300.0\nmass = 2.0\ndamping = 0.8"
+                .parse()
+                .unwrap();
+        assert_eq!(owned, expected);
     }
 
     #[test]

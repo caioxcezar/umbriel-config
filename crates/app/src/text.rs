@@ -99,9 +99,10 @@ impl Text {
     pub fn setting(&self, path: &str) -> (String, String) {
         let id = setting_id(path);
         let name = self.find(&id, None, &[]).unwrap_or_else(|| {
-            let rest = path
-                .split_once("[].")
-                .map(|(_, rest)| rest)
+            // Without the section, or the entry, monitor or effect it belongs to.
+            let after = |mark| path.rsplit_once(mark).map(|(_, rest)| rest);
+            let rest = after("[].")
+                .or_else(|| after(">."))
                 .or_else(|| path.split_once('.').map(|(_, rest)| rest))
                 .unwrap_or(path);
             humanize(&rest.replace('.', " "))
@@ -404,6 +405,9 @@ pub mod tests {
         let (name, description) = Text::new("en-US").setting("layout.new_thing.max_size");
         assert_eq!(name, "New thing max size");
         assert!(description.is_empty());
+        for path in ["output.<name>.new_thing", "window_rule[].new_thing"] {
+            assert_eq!(Text::new("en-US").setting(path).0, "New thing", "{path}");
+        }
     }
 
     #[test]
