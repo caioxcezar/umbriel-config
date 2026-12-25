@@ -43,8 +43,9 @@ The package `umbriel-config-git` installs:
   package of a fixed version, and the package is not published anywhere else.
 - Building needs Rust and runs the tests that do not need `umbriel`. Running does not need Rust.
 - Texts and icons of the window are part of the program, so it needs no data files of its own.
-- The package depends on `umbriel`, on `fontconfig` for the list of fonts, and on the libraries for Wayland
-  and OpenGL that the app opens while it runs. `ldd` does not show those.
+- The package depends on `umbriel`, on `fontconfig` for the list of fonts, on `xdg-utils` for links
+  (UI-017), and on the libraries for Wayland and OpenGL that the app opens while it runs. `ldd` does not
+  show those.
 - Installing changes nothing in the user's configuration. Removing the package leaves the configuration and
   its backups.
 

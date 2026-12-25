@@ -22,4 +22,5 @@
 | 2026-12-23 | The app settings also have live preview and the number of backups to keep | Owner's decision |
 | 2026-12-23 | An About page shows the app, its developer and the license, which opens in a dialog | Owner's decision |
 | 2026-12-23 | Read the list of actions from `umbriel msg --help` | The schema only says that a value is an action. This way new actions appear without a code change |
+| 2026-12-25 | Draw the app's icon with `egui_extras` and `resvg` | The About page shows the package's own SVG file, sharp at any scale, instead of a copy as pixels |
 | 2026-12-25 | Keep our own list of settings that need a restart, checked against the documentation | The schema does not tell, and the documentation of 1.1.0 is the only source |

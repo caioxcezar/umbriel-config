@@ -24,8 +24,10 @@ scrolling area, and a "Close" button.
 
 ## 4. Behavior
 - The license opens inside the app and works without a network.
-- Escape and "Close" close the dialog.
-- The other links open in the browser.
+- Escape and "Close" close the dialog. "Close" has the keyboard focus when it opens.
+- The arrow keys, Page Up, Page Down, Home and End scroll the text.
+- The dialog waits while the user is asked about closing the window or about saved monitor changes.
+- The other links show their address and open in the browser, through `xdg-open`.
 - Labels and the description are translated. Names, the license and the notice are not: only the
   original license text is binding.
 - No email address is shown.
