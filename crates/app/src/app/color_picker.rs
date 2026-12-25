@@ -196,3 +196,115 @@ fn look05_a_color_in_a_list_entry_has_the_same_picker() {
     assert_eq!(rules[0]["border_color_focused"], "#FFFF00FF".into());
     assert_eq!(rules[0]["border_color_outer"], "#00FF00FF".into());
 }
+
+/// Presses and lets go of the pointer in separate frames, as people do.
+fn click_slowly(ui: &mut Window, name: &str) {
+    let at = ui.get_by_label(name).rect().center();
+    ui.event(egui::Event::PointerMoved(at));
+    ui.step();
+    ui.event(button(at, true));
+    ui.step();
+    ui.step();
+    ui.event(button(at, false));
+    ui.step();
+}
+
+/// Changes the open picker with the keyboard, without leaving it. The color was `#FF8000FF`.
+fn change_by_keyboard(ui: &mut Window, typed: bool) -> &'static str {
+    open_picker(ui);
+    if typed {
+        ui.get_by_role_and_label(Role::SpinButton, "Opacity")
+            .click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("50".into()));
+        ui.run();
+        "#FF800080"
+    } else {
+        ui.get_by_role_and_label(Role::Slider, "Hue").focus();
+        ui.run();
+        press(ui, egui::Key::ArrowRight, 30);
+        "#FFFF00FF"
+    }
+}
+
+/// A saved red that was changed to orange, but not saved.
+fn unsaved_orange() -> (tempfile::TempDir, Store, Window) {
+    let (temp, store, mut ui) = open("#FF0000FF");
+    let path = ["colors", "accent_primary"].map(str::to_owned);
+    value::set(&mut ui.state_mut().loaded.owned, &path, "#FF8000FF".into());
+    ui.run();
+    (temp, store, ui)
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look05_save_takes_a_keyboard_change_from_the_open_picker() {
+    for typed in [true, false] {
+        let (_temp, store, mut ui) = unsaved_orange();
+        let expected = change_by_keyboard(&mut ui, typed);
+        assert_eq!(color(&ui), "#FF8000FF");
+        click_slowly(&mut ui, "Save");
+        settle(&mut ui);
+        assert_eq!(color(&ui), expected);
+        assert_eq!(
+            store.load().unwrap().owned["colors"]["accent_primary"],
+            expected.into()
+        );
+        assert!(!ui.state().dirty());
+    }
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look05_discard_drops_a_keyboard_change_from_the_open_picker() {
+    for typed in [true, false] {
+        let (_temp, _store, mut ui) = unsaved_orange();
+        change_by_keyboard(&mut ui, typed);
+        click_slowly(&mut ui, "Discard");
+        settle(&mut ui);
+        assert_eq!(color(&ui), "#FF0000FF", "typed: {typed}");
+        assert!(!ui.state().dirty());
+    }
+}
+
+/// Other fields hand over their edit in the same way.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look05_save_and_discard_settle_a_color_still_being_typed() {
+    for (action, expected) in [("Save", "#00FF00FF"), ("Discard", "#FF0000FF")] {
+        let (_temp, store, mut ui) = unsaved_orange();
+        ui.get_by_role_and_label(Role::TextInput, NAME).click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("#00FF00FF".into()));
+        ui.run();
+        assert_eq!(color(&ui), "#FF8000FF");
+        click_slowly(&mut ui, action);
+        settle(&mut ui);
+        assert_eq!(color(&ui), expected, "{action}");
+        assert_eq!(
+            store.load().unwrap().owned["colors"]["accent_primary"],
+            expected.into()
+        );
+        assert!(!ui.state().dirty());
+    }
+}
+
+/// Saving does not leave the section, so what was only begun there stays.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look05_saving_keeps_a_shortcut_that_is_being_added() {
+    let (_temp, _store, mut ui) = unsaved_orange();
+    ui.state_mut().search.clear();
+    ui.state_mut().section = "keybinds".into();
+    ui.run();
+    ui.get_by_label("Add shortcut").click();
+    ui.run();
+    let shown = ui.query_all_by_label("Cancel").count();
+    assert!(shown > 0);
+    click_slowly(&mut ui, "Save");
+    settle(&mut ui);
+    assert!(!ui.state().dirty());
+    assert_eq!(ui.query_all_by_label("Cancel").count(), shown);
+}

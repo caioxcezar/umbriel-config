@@ -77,7 +77,8 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
 - A value from an external file is marked "Set by another file".
 - **Preview.** A finished change is applied with `umbriel config set`. Dragging and typing apply at the
   end. If Umbriel refuses it, the change is undone and the reason shown.
-- Choosing another section or monitor finishes an edit that is still open.
+- Choosing another section or monitor finishes an edit that is still open. So do Save, which then saves
+  it too, and Discard, which then drops it.
 - A dragged or typed value is saved with at most three decimals.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
@@ -150,6 +151,7 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] In the shared list editor, entries can be added, copied, removed and reordered.
 - [ ] An expanded entry shows only the settings it has, and offers the others from the schema.
 - [ ] Fonts, keyboard layouts and pointer themes are chosen from what is installed, or typed.
+- [ ] Save includes an edit that is still open, and Discard drops it.
 - [ ] The color picker works with the keyboard alone, and all of its controls have accessible names.
 - [ ] Graphics cards to ignore are chosen from those found, or typed, and saved by a path that lasts.
 - [ ] A warning appears when every card that could show a picture is ignored.

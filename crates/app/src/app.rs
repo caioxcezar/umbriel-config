@@ -44,6 +44,13 @@ mod recorder;
 /// How long saved monitor changes wait to be kept.
 const PATIENCE: Duration = Duration::from_secs(15);
 
+/// What the user chose in the top bar.
+#[derive(Clone, Copy)]
+enum Request {
+    Save,
+    Discard,
+}
+
 pub struct App {
     #[cfg_attr(not(test), allow(dead_code))]
     umbriel: Umbriel,
@@ -111,6 +118,8 @@ pub struct App {
     finish: bool,
     /// Whether a control holds an edit that is not in `loaded` yet.
     unfinished: Cell<bool>,
+    /// Waits until open edits are in `loaded`, so that it covers them too.
+    request: Option<Request>,
     /// Saved monitor changes the user has not decided to keep yet.
     trial: Option<Trial>,
     patience: Duration,
@@ -204,6 +213,7 @@ impl App {
             closing: false,
             finish: false,
             unfinished: Cell::new(false),
+            request: None,
             trial: None,
             patience: PATIENCE,
             keybinds: keybinds::State::default(),
@@ -609,6 +619,31 @@ impl App {
             return (parent.to_vec(), Some(table.into()));
         }
         (path.to_vec(), new)
+    }
+
+    /// Saves or discards once no edit is open. The controls hand their edits over when they lose the
+    /// focus, but a click in the top bar is noticed before they are shown.
+    fn ask_for(&mut self, request: Request, button: &egui::Response) {
+        self.request = Some(request);
+        button.ctx.memory_mut(|memory| {
+            if let Some(focused) = memory.focused().filter(|id| *id != button.id) {
+                memory.surrender_focus(focused);
+            }
+        });
+    }
+
+    /// Runs after the settings, which tell whether an edit is still open.
+    fn answer_request(&mut self, ctx: &egui::Context) {
+        if self.unfinished.get() {
+            return;
+        }
+        match self.request.take() {
+            Some(Request::Save) => self.save(ctx),
+            Some(Request::Discard) => self.discard(ctx),
+            None => return,
+        }
+        // The controls were already shown as they were before.
+        ctx.request_repaint();
     }
 
     fn save(&mut self, ctx: &egui::Context) {
@@ -1524,23 +1559,19 @@ impl eframe::App for App {
                     egui::TextEdit::singleline(&mut self.search).hint_text(self.text.get("search")),
                 );
                 let dirty = self.dirty();
-                if ui
-                    .add_enabled(
-                        dirty && !self.saving && !self.planning,
-                        egui::Button::new(self.text.get("save")),
-                    )
-                    .clicked()
-                {
-                    self.save(ui.ctx());
+                let save = ui.add_enabled(
+                    dirty && !self.saving && !self.planning,
+                    egui::Button::new(self.text.get("save")),
+                );
+                if save.clicked() {
+                    self.ask_for(Request::Save, &save);
                 }
-                if ui
-                    .add_enabled(
-                        dirty && !self.saving && !self.planning,
-                        egui::Button::new(self.text.get("discard")),
-                    )
-                    .clicked()
-                {
-                    self.discard(ui.ctx());
+                let discard = ui.add_enabled(
+                    dirty && !self.saving && !self.planning,
+                    egui::Button::new(self.text.get("discard")),
+                );
+                if discard.clicked() {
+                    self.ask_for(Request::Discard, &discard);
                 }
                 if dirty {
                     ui.label(self.text.get("unsaved"));
@@ -1612,6 +1643,7 @@ impl eframe::App for App {
         if !environment_shown || finish {
             self.environment.reset();
         }
+        self.answer_request(&ui.ctx().clone());
         self.confirm(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
         self.ask_to_remove_curve(&ui.ctx().clone());
