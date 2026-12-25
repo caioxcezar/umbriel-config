@@ -730,7 +730,8 @@ impl App {
                 let field_key = format!("{collection}[{index}].{rel_key}");
                 ui.horizontal(|ui| {
                     let (name, description) = self.text.setting(&child.path);
-                    let width = (ui.available_width() - 350.0).clamp(180.0, 480.0);
+                    let width =
+                        control::name_width(ui, &self.text.get("remove")).clamp(180.0, 480.0);
                     let label = ui
                         .vertical(|ui| {
                             ui.set_width(width);

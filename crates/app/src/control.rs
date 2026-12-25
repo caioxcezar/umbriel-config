@@ -353,6 +353,18 @@ pub fn default(opt: &Opt) -> Option<Value> {
     fits.then_some(value)
 }
 
+/// How wide the name of a setting may be. Leaves room for the widest control and the button after
+/// it, whose text is longer in some languages.
+pub(crate) fn name_width(ui: &egui::Ui, button: &str) -> f32 {
+    const CONTROL: f32 = 316.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(button.to_owned(), font, egui::Color32::PLACEHOLDER);
+    let button = text.size().x + 2.0 * ui.spacing().button_padding.x;
+    ui.available_width() - CONTROL - button
+}
+
 impl Field<'_> {
     /// Shows the control. Returns the new value once the user finishes changing it, so that
     /// dragging or typing does not send every intermediate value.
