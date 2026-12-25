@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use umbriel_config_core::action::Action;
 use umbriel_config_core::curves::ActiveCurves;
 use umbriel_config_core::effects::{self, BundledEffect};
@@ -18,6 +18,7 @@ use umbriel_config_core::{Table, Value};
 use crate::text::Text;
 
 pub mod action;
+mod color;
 mod graphics;
 mod installed;
 
@@ -595,24 +596,6 @@ impl Field<'_> {
         menu.inner.flatten().filter(|chosen| chosen != current)
     }
 
-    fn color(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
-        let mut picked = None;
-        if let Ok(color) = Color32::from_hex(current) {
-            picked = self.draft(ui, "picker", color.to_srgba_unmultiplied(), |ui, rgba| {
-                ui.color_edit_button_srgba_unmultiplied(rgba)
-            });
-        }
-        let typed = self.draft(ui, "hex", current.to_owned(), |ui, hex| {
-            ui.add(
-                egui::TextEdit::singleline(hex)
-                    .desired_width(90.0)
-                    .font(egui::TextStyle::Monospace),
-            )
-        });
-        let picked = picked.map(|[r, g, b, a]| format!("#{r:02X}{g:02X}{b:02X}{a:02X}"));
-        picked.or(typed.filter(|hex| Color32::from_hex(hex).is_ok()))
-    }
-
     pub(crate) fn line(&self, ui: &mut egui::Ui, part: &str, current: &str) -> Option<String> {
         self.draft(ui, part, current.to_owned(), |ui, line| {
             ui.add(egui::TextEdit::singleline(line).desired_width(210.0))
@@ -983,14 +966,28 @@ impl Field<'_> {
         current: T,
         add: impl FnOnce(&mut egui::Ui, &mut T) -> egui::Response,
     ) -> Option<T> {
+        self.hold(ui, part, current, |ui, value| {
+            let response = add(ui, value).labelled_by(self.label);
+            response.has_focus() || response.dragged()
+        })
+    }
+
+    /// Like `draft`, for several controls that edit one value. `add` tells whether the user is
+    /// still busy with any of them.
+    fn hold<T: Clone + PartialEq + Send + Sync + 'static>(
+        &self,
+        ui: &mut egui::Ui,
+        part: &str,
+        current: T,
+        add: impl FnOnce(&mut egui::Ui, &mut T) -> bool,
+    ) -> Option<T> {
         let id = egui::Id::unique(("draft", self.key, part));
         let mut value = ui
             .data(|d| d.get_temp::<T>(id))
             .unwrap_or_else(|| current.clone());
-        let response = add(ui, &mut value).labelled_by(self.label);
-        // The color picker is a popup, so its drags do not show in the response.
+        let busy = add(ui, &mut value);
         let held = ui.input(|i| i.pointer.any_down()) && value != current;
-        if !self.finish && (response.has_focus() || response.dragged() || held) {
+        if !self.finish && (busy || held) {
             if value != current {
                 self.unfinished.set(true);
             }

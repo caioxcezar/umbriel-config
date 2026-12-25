@@ -31,6 +31,16 @@ font-size = Size
 # Read out by screen readers. { $setting } is a name such as "Tab font".
 font-size-name = { $setting }, size
 
+# The color picker.
+color-area = Saturation and brightness
+color-hue = Hue
+color-saturation = Saturation
+color-brightness = Brightness
+color-opacity = Opacity
+# Shown after the number in a small box.
+color-degrees = °
+color-percent = %
+
 keyboard-choose = Choose a layout…
 keyboard-add-name = Add a keyboard layout
 keyboard-full = { $count ->
