@@ -1247,8 +1247,9 @@ impl App {
             } else if opt.path == "animation.springs" {
                 self.custom_springs(ui, &opt, &known);
             } else if opt.kind == "array_of_tables" {
-                // The heading of the group already says what the list is.
-                self.list_editor(ui, &opt, &known, !grouped);
+                // The heading of the devices already says what their list is.
+                let titled = !grouped || Group::of(&opt.path) != Group::Devices;
+                self.list_editor(ui, &opt, &known, titled);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }

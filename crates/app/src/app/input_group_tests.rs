@@ -100,6 +100,30 @@ fn look07_general_group_holds_every_other_setting() {
 
 #[test]
 #[ignore = "needs the umbriel binary"]
+fn look07_every_list_says_once_what_it_is() {
+    let (_temp, _store, mut ui) = open("");
+    // A list of a newer Umbriel, which no heading of a group names.
+    let mut newer = ui.state().schema.option("input.device").unwrap().clone();
+    newer.path = "input.gadget".into();
+    ui.state_mut().schema.options.push(newer);
+    ui.run();
+    let count = |ui: &Window, label: &str| ui.query_all_by_label(label).count();
+    assert_eq!((count(&ui, "Gadget"), count(&ui, "Add entry")), (1, 1));
+    click(&mut ui, DEVICES);
+    assert_eq!((count(&ui, "Gadget"), count(&ui, "Add entry")), (1, 2));
+    assert_eq!(count(&ui, DEVICES), 1);
+    click(&mut ui, GENERAL);
+    assert_eq!((count(&ui, "Gadget"), count(&ui, "Add entry")), (0, 1));
+    // Without headings, both lists have their own title.
+    for (search, title) in [("gadget", "Gadget"), ("input.device", DEVICES)] {
+        ui.state_mut().search = search.into();
+        ui.run();
+        assert_eq!(count(&ui, title), 1, "{search}");
+    }
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
 fn look07_both_headings_are_visible_when_closed() {
     let (_temp, _store, mut ui) = open("");
     click(&mut ui, GENERAL);
