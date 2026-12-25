@@ -658,6 +658,7 @@ pub mod tests {
             include_str!("control/acceleration.rs"),
             include_str!("control/action.rs"),
             include_str!("control/color.rs"),
+            include_str!("control/curve.rs"),
             include_str!("control/graphics.rs"),
             include_str!("control/installed.rs"),
             include_str!("main.rs"),
