@@ -1,5 +1,6 @@
 //! Everything the settings app knows about Umbriel's configuration, without any GUI code.
 
+pub mod acceleration;
 pub mod action;
 pub mod app_settings;
 pub mod curves;
