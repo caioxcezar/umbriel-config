@@ -8,6 +8,7 @@ use std::thread::JoinHandle;
 use eframe::egui;
 use umbriel_config_core::global_shortcuts::ReportedApp;
 use umbriel_config_core::input_devices::{self, InputDevice};
+use umbriel_config_core::installed::Installed;
 use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::merge::External;
 use umbriel_config_core::store::{Plan, Saved, Store};
@@ -44,6 +45,7 @@ pub enum Job {
     RefreshWindows,
     RefreshLayers,
     RefreshInputDevices,
+    RefreshInstalled,
     RefreshGlobalShortcuts {
         generation: u64,
     },
@@ -80,6 +82,7 @@ pub enum Event {
     WindowsRefreshed(Result<Vec<OpenWindow>>),
     LayersRefreshed(Result<Vec<OpenLayer>>),
     InputDevicesRefreshed(Vec<InputDevice>),
+    InstalledRefreshed(Installed),
     GlobalShortcutsRefreshed {
         generation: u64,
         result: Result<Vec<ReportedApp>>,
@@ -248,6 +251,7 @@ impl State {
             Job::RefreshWindows => Event::WindowsRefreshed(self.umbriel.windows()),
             Job::RefreshLayers => Event::LayersRefreshed(self.umbriel.layers()),
             Job::RefreshInputDevices => Event::InputDevicesRefreshed(input_devices::connected()),
+            Job::RefreshInstalled => Event::InstalledRefreshed(Installed::read()),
             Job::RefreshGlobalShortcuts { generation } => Event::GlobalShortcutsRefreshed {
                 generation,
                 result: self.umbriel.global_shortcuts(),

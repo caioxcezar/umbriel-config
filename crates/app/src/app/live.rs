@@ -211,6 +211,51 @@ fn safe01_change_in_the_app_is_read_back_from_umbriel() {
     assert_eq!(session.get("layout.gap"), "17");
 }
 
+/// Umbriel refuses or ignores a variant that its layout does not have, so changing the settings
+/// one after the other would fail on the way.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look03_layouts_and_variants_are_previewed_together() {
+    let session = Session::start();
+    let mut ui = session.open();
+    let pair = || ["layout", "variant"].map(|key| session.get(&format!("input.keyboard.{key}")));
+    let original = pair();
+    let (ctx, opt) = (
+        ui.ctx.clone(),
+        ui.state()
+            .schema
+            .option("input.keyboard.layout")
+            .unwrap()
+            .clone(),
+    );
+    let mut change = |layout: &str, variant: &str| {
+        let new = Layouts::parse(layout, variant).to_table();
+        let app = ui.state_mut();
+        app.apply_keyboard(&ctx, &opt, Keyboard::Layouts, Some(new.into()));
+        settle(&mut ui);
+        assert_eq!(ui.state().message, "");
+        assert_eq!(pair(), [layout, variant]);
+    };
+    change("us,br", "intl,nodeadkeys");
+    change("br,us", "nodeadkeys,intl");
+    change("br", "nodeadkeys");
+
+    // A layout that does not exist changes nothing.
+    let new = Layouts::parse("nonsense", "").to_table();
+    let app = ui.state_mut();
+    app.apply_keyboard(&ctx, &opt, Keyboard::Layouts, Some(new.into()));
+    settle(&mut ui);
+    assert!(ui.state().message.contains("Keyboard layout"));
+    assert_eq!(pair(), ["br", "nodeadkeys"]);
+    let kept = &ui.state().loaded.owned["input"]["keyboard"];
+    assert_eq!(kept["layout"], "br".into());
+    assert_eq!(kept["variant"], "nodeadkeys".into());
+
+    ui.get_by_label("Discard").click();
+    settle(&mut ui);
+    assert_eq!(pair(), original);
+}
+
 #[test]
 #[ignore = "needs the umbriel binary"]
 fn safe01_save_leaves_no_override() {

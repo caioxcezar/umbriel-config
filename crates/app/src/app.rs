@@ -10,6 +10,8 @@ use umbriel_config_core::curves as core_curves;
 use umbriel_config_core::effects::{self as core_effects, BundledEffect};
 use umbriel_config_core::global_shortcuts::ReportedApp;
 use umbriel_config_core::input_devices::{self, InputDevice};
+use umbriel_config_core::installed::Installed;
+use umbriel_config_core::keyboards::Layouts;
 use umbriel_config_core::layers::OpenLayer;
 use umbriel_config_core::layout;
 use umbriel_config_core::merge::{External, Loaded};
@@ -21,7 +23,7 @@ use umbriel_config_core::windows::OpenWindow;
 use umbriel_config_core::{Error, Table, Value, value};
 
 use crate::arrange;
-use crate::control::{self, Field, Known};
+use crate::control::{self, Field, Keyboard, Kind, Known};
 use crate::sidebar;
 use crate::text::Text;
 use crate::trial::{Answer, Trial};
@@ -72,6 +74,9 @@ pub struct App {
     /// Connected input devices read from `/sys/class/input`, for per-device settings.
     input_devices: Vec<InputDevice>,
     refreshing_input_devices: bool,
+    /// Fonts, keyboard layouts and pointer themes to choose from.
+    installed: Rc<Installed>,
+    refreshing_installed: bool,
     /// Global application shortcuts reported by Umbriel, for app shortcuts.
     reported_global_shortcuts: Vec<ReportedApp>,
     refreshing_global_shortcuts: bool,
@@ -174,6 +179,8 @@ impl App {
             refreshing_layers: false,
             input_devices,
             refreshing_input_devices: false,
+            installed: Rc::new(Installed::read()),
+            refreshing_installed: false,
             reported_global_shortcuts,
             refreshing_global_shortcuts: false,
             global_shortcuts_unavailable,
@@ -238,6 +245,14 @@ impl App {
         self.refreshing_input_devices = true;
         self.worker
             .send(Some(ctx.clone()), Job::RefreshInputDevices);
+    }
+
+    fn refresh_installed(&mut self, ctx: &egui::Context) {
+        if self.refreshing_installed {
+            return;
+        }
+        self.refreshing_installed = true;
+        self.worker.send(Some(ctx.clone()), Job::RefreshInstalled);
     }
 
     pub(super) fn refresh_global_shortcuts(&mut self, ctx: &egui::Context) {
@@ -473,6 +488,63 @@ impl App {
         }
     }
 
+    /// Changes the layouts and variants in one step. In between, Umbriel would ignore them all,
+    /// because a variant would not fit its layout. Without layouts, variants mean nothing.
+    fn apply_keyboard(
+        &mut self,
+        ctx: &egui::Context,
+        opt: &Opt,
+        part: Keyboard,
+        new: Option<Value>,
+    ) {
+        if self.saving {
+            return;
+        }
+        self.message.clear();
+        let path = ["input", "keyboard"].map(str::to_owned).to_vec();
+        let before = value::get(&self.loaded.owned, &path).cloned();
+        let old = self.keyboard_layouts().to_table();
+        let reset = new.is_none();
+        let shown = match (new, part) {
+            (Some(Value::Table(new)), _) => new,
+            (_, Keyboard::Layouts) => Layouts::default().to_table(),
+            (_, Keyboard::Variants) => {
+                Table::from_iter([("variant".to_owned(), Value::String(String::new()))])
+            }
+        };
+        for (key, value) in &shown {
+            let mut path = path.clone();
+            path.push(key.clone());
+            if reset {
+                value::unset(&mut self.loaded.owned, &path);
+            } else if old.get(key) != Some(value) || value::get(&self.loaded.owned, &path).is_some()
+            {
+                value::set(&mut self.loaded.owned, &path, value.clone());
+            }
+        }
+        self.next_edit += 1;
+        let seq = self.next_edit;
+        self.last_edit.insert(path.clone(), seq);
+        if !self.preview {
+            self.confirmed.remove(&path);
+            return;
+        }
+        self.confirmed
+            .entry(path.clone())
+            .or_insert((seq - 1, before));
+        self.worker.send(
+            Some(ctx.clone()),
+            Job::Preview {
+                generation: self.generation,
+                seq,
+                setting: self.text.setting(&opt.path).0,
+                shown: shown.into(),
+                applied: value::get(&self.loaded.owned, &path).cloned(),
+                path,
+            },
+        );
+    }
+
     /// Scroll speed is one number or a table with one per direction. Setting one direction must
     /// not lose the number the other one was using.
     fn keep_sibling(&self, path: &[String], new: Option<Value>) -> (Vec<String>, Option<Value>) {
@@ -675,6 +747,10 @@ impl App {
             Event::InputDevicesRefreshed(devices) => {
                 self.refreshing_input_devices = false;
                 self.input_devices = devices;
+            }
+            Event::InstalledRefreshed(installed) => {
+                self.refreshing_installed = false;
+                self.installed = Rc::new(installed);
             }
             Event::GlobalShortcutsRefreshed { generation, result } => {
                 self.refreshing_global_shortcuts = false;
@@ -1014,6 +1090,7 @@ impl App {
             &self.bundled_effects,
             self.monitors.clone(),
             self.actions.clone(),
+            self.installed.clone(),
         );
         let mut keybinds_shown = false;
         let mut global_shortcuts_shown = false;
@@ -1187,7 +1264,11 @@ impl App {
         });
         ui.separator();
         if let Some(new) = change {
-            self.apply(ui.ctx(), opt, path, new);
+            if let Some(Kind::Keyboard(part)) = control::kind(opt) {
+                self.apply_keyboard(ui.ctx(), opt, part, new);
+            } else {
+                self.apply(ui.ctx(), opt, path, new);
+            }
         }
     }
 
@@ -1199,14 +1280,17 @@ impl App {
             ui.weak(self.text.get("no-editor"));
             return None;
         }
-        let own = value::get(&self.loaded.owned, path).cloned();
-        // An external file may set what the app does not. Removed values are still in `effective`.
-        let elsewhere = (value::get(&self.saved, path).is_none())
-            .then(|| value::get(&self.loaded.effective, path).cloned())
-            .flatten();
+        let own = value::get(&self.loaded.owned, path);
+        let elsewhere = self.elsewhere(path);
         let is_set = own.is_some();
         let from_elsewhere = !is_set && elsewhere.is_some();
-        let current = own.or(elsewhere).or_else(|| control::default(field.opt));
+        let current = if matches!(control::kind(field.opt), Some(Kind::Keyboard(_))) {
+            Some(self.keyboard_layouts().to_table().into())
+        } else {
+            own.or(elsewhere)
+                .cloned()
+                .or_else(|| control::default(field.opt))
+        };
         let mut change = None;
         ui.add_enabled_ui(self.editable(), |ui| {
             ui.spacing_mut().slider_width = 150.0;
@@ -1229,6 +1313,24 @@ impl App {
             ui.weak(self.text.get("set-elsewhere"));
         }
         change
+    }
+
+    /// What an external file sets. Values the app removed are still in `effective`.
+    fn elsewhere(&self, path: &[String]) -> Option<&Value> {
+        value::get(&self.saved, path)
+            .is_none()
+            .then(|| value::get(&self.loaded.effective, path))
+            .flatten()
+    }
+
+    /// The layouts and variants in use for all keyboards.
+    fn keyboard_layouts(&self) -> Layouts {
+        let [layout, variant] = ["layout", "variant"].map(|key| {
+            let path = ["input", "keyboard", key].map(str::to_owned);
+            let value = value::get(&self.loaded.owned, &path).or_else(|| self.elsewhere(&path));
+            value.and_then(Value::as_str).unwrap_or_default()
+        });
+        Layouts::parse(layout, variant)
     }
 
     /// Exact coordinates, for the keyboard and for fine adjustments.
@@ -1408,6 +1510,9 @@ impl eframe::App for App {
             ui.ctx().stop_dragging();
         }
         if let Some(section) = chosen {
+            if ["appearance", "input", "window_rule"].contains(&section.as_str()) {
+                self.refresh_installed(ui.ctx());
+            }
             if section == "window_rule" || section == "security_context_rule" {
                 self.refresh_windows(ui.ctx());
             } else if section == "layer_rule" {
@@ -1479,6 +1584,8 @@ fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInp
 
 #[cfg(test)]
 mod actions;
+#[cfg(test)]
+mod installed;
 #[cfg(test)]
 mod live;
 
@@ -1595,6 +1702,10 @@ mod tests {
                 if monitors.iter().any(|m| text == control::monitor_name(m)) {
                     continue;
                 }
+                // Nor those of keyboard layouts.
+                if ["English (US)", "zz"].contains(&text.as_str()) {
+                    continue;
+                }
                 let data =
                     schema.options.iter().any(|o| o.path == text) || text.starts_with(['/', '#']);
                 assert!(data || text.contains(MARK), "not translated: {text}");
@@ -1612,6 +1723,21 @@ mod tests {
             ui.state_mut().section = section;
             ui.run();
             check(&ui);
+        }
+        // Keyboard layouts, first with room for more and then without.
+        ui.state_mut().search = "input.keyboard".into();
+        for layout in ["us,zz", "us,zz,zz,zz"] {
+            let path = ["input", "keyboard", "layout"].map(str::to_owned);
+            value::set(&mut ui.state_mut().loaded.owned, &path, layout.into());
+            ui.run();
+            check(&ui);
+            if let Some(add) = ui.query_by_label(&format!("{MARK}Add a keyboard layout")) {
+                add.click();
+                ui.run();
+                check(&ui);
+                ui.get_by_label(&format!("{MARK}Cancel")).click();
+                ui.run();
+            }
         }
         // The list of actions, and the arguments of some.
         ui.state_mut().search = "hot_corners.top_left.action".into();

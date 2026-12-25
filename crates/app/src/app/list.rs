@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::input_devices::{self, DeviceKinds, InputDevice};
+use umbriel_config_core::keyboards::Layouts;
 use umbriel_config_core::layers::{self, OpenLayer};
 use umbriel_config_core::list::{self, SummarySubject};
 use umbriel_config_core::sandbox::{self, AddPermissionError};
@@ -13,7 +14,7 @@ use umbriel_config_core::windows::{self, OpenWindow};
 use umbriel_config_core::workspaces;
 use umbriel_config_core::{Table, Value, value};
 
-use crate::control::{self, Field, Known};
+use crate::control::{self, Field, Kind, Known};
 use crate::text::Text;
 
 use super::App;
@@ -721,6 +722,11 @@ impl App {
                 else {
                     continue;
                 };
+                let keyboard = match control::kind(child) {
+                    Some(Kind::Keyboard(_)) => Some(self.device_layouts(entry)),
+                    _ => None,
+                };
+                let current = keyboard.map_or(current, |both| both.to_table().into());
                 let field_key = format!("{collection}[{index}].{rel_key}");
                 ui.horizontal(|ui| {
                     let (name, description) = self.text.setting(&child.path);
@@ -968,7 +974,10 @@ impl App {
                 ui.add_space(2.0);
             }
             if let Some((rel, new)) = to_update {
-                value::set(entry, &rel, new);
+                match new {
+                    Value::Table(both) if is_keyboard(collection, &rel) => entry.extend(both),
+                    new => value::set(entry, &rel, new),
+                }
                 if collection == "workspace"
                     && matches!(rel.as_slice(), [k] if k == "home_output" || k == "output")
                 {
@@ -977,7 +986,11 @@ impl App {
                 changed = true;
             }
             if let Some(rel) = to_remove {
-                if value::get(entry, &rel).is_some() {
+                if is_keyboard(collection, &rel) {
+                    // Umbriel would combine the one left with the other of all keyboards.
+                    changed |= entry.remove("layout").is_some();
+                    changed |= entry.remove("variant").is_some();
+                } else if value::get(entry, &rel).is_some() {
                     value::unset(entry, &rel);
                     changed = true;
                 }
@@ -1039,10 +1052,14 @@ impl App {
                     } else {
                         workspace_monitor_updates.push((index, value::dotted(&rel), true));
                     }
+                } else if is_keyboard(collection, &rel) {
+                    entry.extend(self.device_layouts(entry).to_table());
+                    changed = true;
                 } else {
                     let initial = if let Some(global_path) =
                         workspaces::global_layout_path(&chosen.path)
                             .or_else(|| scratchpads::global_layout_path(&chosen.path))
+                            .or_else(|| windows::global_font_path(&chosen.path))
                         && let Some(global_opt) = self.schema.option(&global_path)
                         && let Some(default_val) = control::default(global_opt)
                     {
@@ -1057,6 +1074,22 @@ impl App {
         }
         changed
     }
+
+    /// The layouts and variants of an input device. Umbriel takes either from the settings for all
+    /// keyboards when the device does not have it.
+    fn device_layouts(&self, entry: &Table) -> Layouts {
+        let shared = self.keyboard_layouts().to_table();
+        let [layout, variant] = ["layout", "variant"].map(|key| {
+            let value = entry.get(key).or_else(|| shared.get(key));
+            value.and_then(Value::as_str).unwrap_or_default()
+        });
+        Layouts::parse(layout, variant)
+    }
+}
+
+/// Whether this is the layout or the variant of an input device, which only change together.
+fn is_keyboard(collection: &str, rel: &[String]) -> bool {
+    collection == "input.device" && matches!(rel, [key] if key == "layout" || key == "variant")
 }
 
 /// Menu of currently open apps reported by Umbriel, with a refresh button.

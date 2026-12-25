@@ -9,6 +9,7 @@ use eframe::egui::{self, Color32};
 use umbriel_config_core::action::Action;
 use umbriel_config_core::curves::ActiveCurves;
 use umbriel_config_core::effects::{self, BundledEffect};
+use umbriel_config_core::installed::Installed;
 use umbriel_config_core::merge::External;
 use umbriel_config_core::monitors::{self, Mode, Monitor};
 use umbriel_config_core::schema::Opt;
@@ -17,6 +18,9 @@ use umbriel_config_core::{Table, Value};
 use crate::text::Text;
 
 pub mod action;
+mod installed;
+
+pub use installed::Keyboard;
 
 /// The curves worth offering out of Umbriel's fifty. Any other can be typed.
 const CURVES: &[&str] = &[
@@ -33,6 +37,12 @@ const CURVES: &[&str] = &[
     "bounce",
     "elastic",
 ];
+
+/// The menu entry for typing. Not a value Umbriel could accept, so it cannot collide with one.
+const CUSTOM: &str = "\n";
+
+/// Menus with more values than this get a field to narrow them down.
+const LONG_MENU: usize = 12;
 
 /// Sizes whose documentation starts at 1, although the schema's lower limit is only -1.
 const NEVER_ZERO: &[&str] = &[
@@ -59,6 +69,7 @@ pub struct Known {
     /// Sets of shortcuts that are only active at times.
     pub submaps: BTreeSet<String>,
     actions: Rc<Vec<Action>>,
+    pub installed: Rc<Installed>,
 }
 
 impl Known {
@@ -73,6 +84,7 @@ impl Known {
         bundled_effects: &[BundledEffect],
         monitors: Vec<Monitor>,
         actions: Rc<Vec<Action>>,
+        installed: Rc<Installed>,
     ) -> Self {
         let list = |section: &str| {
             let items = config.get(section).and_then(Value::as_array);
@@ -123,6 +135,7 @@ impl Known {
         }
         Self {
             actions,
+            installed,
             workspaces: list("workspace"),
             scratchpads: list("scratchpad"),
             submaps: binds.filter_map(submap).collect(),
@@ -176,6 +189,10 @@ pub enum Kind {
     Curve,
     /// A menu of known values that also takes others.
     Suggest,
+    /// A menu of installed fonts, and a size.
+    Font,
+    /// Menus of keyboard layouts or their variants. The value is a table with both settings.
+    Keyboard(Keyboard),
     Text,
     /// What a shortcut or a screen corner does.
     Action,
@@ -221,6 +238,9 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("string", Some("curve")) => Kind::Curve,
         ("string", Some("effect" | "accel_profile" | "output_mode" | "path")) => Kind::Suggest,
         ("string", _) if names_monitor(opt) => Kind::Suggest,
+        ("string", _) if names_font(opt) => Kind::Font,
+        ("string", _) if opt.path == POINTER_THEME => Kind::Suggest,
+        ("string", None) if let Some(part) = Keyboard::of(&opt.path) => Kind::Keyboard(part),
         ("string", Some("action")) => Kind::Action,
         ("string", _) => Kind::Text,
         ("string_array" | "enum_or_array", _) if !opt.values.is_empty() => Kind::Choices,
@@ -232,6 +252,13 @@ pub fn kind(opt: &Opt) -> Option<Kind> {
         ("int_or_string_array", _) if opt.path.ends_with(".workspaces") => Kind::Workspaces,
         _ => return None,
     })
+}
+
+/// The schema only says that these are texts.
+const POINTER_THEME: &str = "input.cursor.theme";
+
+fn names_font(opt: &Opt) -> bool {
+    opt.path.ends_with(".font") || opt.path.ends_with("_font")
 }
 
 fn names_monitor(opt: &Opt) -> bool {
@@ -346,6 +373,8 @@ impl Field<'_> {
             Kind::Color => self.color(ui, current.as_str()?).map(Value::String),
             Kind::Curve => self.curve(ui, current.as_str()?).map(Value::String),
             Kind::Suggest => self.suggest(ui, current.as_str()?).map(Value::String),
+            Kind::Font => self.font(ui, current.as_str()?).map(Value::String),
+            Kind::Keyboard(part) => self.keyboard(ui, part, current),
             Kind::Action => self.action(ui, current.as_str()?).map(Value::String),
             Kind::Text => self.line(ui, "", current.as_str()?).map(Value::String),
             Kind::Choices => self.choices(ui, current),
@@ -464,6 +493,9 @@ impl Field<'_> {
     ) -> Option<String> {
         let shown = values.iter().find(|(value, _)| value == current);
         let shown = shown.map_or_else(|| current.to_owned(), |(_, name)| name.clone());
+        if values.len() > LONG_MENU && self.names_installed() {
+            return self.long_menu(ui, current, shown, values);
+        }
         let mut chosen = current.to_owned();
         egui::ComboBox::from_id_salt(self.key)
             .selected_text(shown)
@@ -477,6 +509,78 @@ impl Field<'_> {
             .response
             .labelled_by(self.label);
         (chosen != current).then_some(chosen)
+    }
+
+    fn names_installed(&self) -> bool {
+        matches!(kind(self.opt), Some(Kind::Font | Kind::Keyboard(_)))
+            || self.opt.path == POINTER_THEME
+    }
+
+    /// A menu with a field that narrows down its many values.
+    fn long_menu(
+        &self,
+        ui: &mut egui::Ui,
+        current: &str,
+        shown: String,
+        values: &[(String, String)],
+    ) -> Option<String> {
+        let id = egui::Id::unique(("filter", self.key));
+        let menu = egui::ComboBox::from_id_salt(self.key)
+            .selected_text(shown)
+            .width(190.0)
+            .height(360.0)
+            .truncate()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                ui.set_width(320.0);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                let query = ui.data(|d| d.get_temp::<String>(id));
+                let opened = query.is_none();
+                let mut query = query.unwrap_or_default();
+                let label = self.text.get("menu-filter");
+                let filter = ui.add(
+                    egui::TextEdit::singleline(&mut query)
+                        .hint_text(label.clone())
+                        .desired_width(f32::INFINITY),
+                );
+                ui.ctx()
+                    .accesskit_node_builder(filter.id, |node| node.set_label(label));
+                if opened {
+                    filter.request_focus();
+                }
+                let needle = query.to_lowercase();
+                let words: Vec<&str> = needle.split_whitespace().collect();
+                let mut chosen = None;
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (value, name) in values {
+                            let text = format!("{name} {value}").to_lowercase();
+                            // Typing another value is the way out when nothing fits.
+                            if value != CUSTOM && !words.iter().all(|word| text.contains(word)) {
+                                continue;
+                            }
+                            let item = ui.selectable_label(value == current, name);
+                            if opened && value == current {
+                                item.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if item.clicked() {
+                                chosen = Some(value.clone());
+                            }
+                        }
+                    });
+                ui.data_mut(|d| d.insert_temp(id, query));
+                if chosen.is_some() {
+                    ui.close();
+                }
+                chosen
+            });
+        menu.response.labelled_by(self.label);
+        if menu.inner.is_none() {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+        menu.inner.flatten().filter(|chosen| chosen != current)
     }
 
     fn color(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
@@ -562,6 +666,12 @@ impl Field<'_> {
                     )
                     .collect()
             }
+            _ if self.opt.path == POINTER_THEME => {
+                [(String::new(), self.text.get("system-default"))]
+                    .into_iter()
+                    .chain(self.known.installed.pointer_themes.iter().cloned())
+                    .collect()
+            }
             _ if names_monitor(self.opt) => [none()].into_iter().chain(self.monitors()).collect(),
             _ => self.opt.values.iter().map(|v| worded(v)).collect(),
         }
@@ -612,14 +722,12 @@ impl Field<'_> {
         current: &str,
         mut values: Vec<(String, String)>,
     ) -> Option<String> {
-        // Not a value Umbriel could accept, so it cannot collide with a real one.
-        const CUSTOM: &str = "\n";
         if !values.iter().any(|(value, _)| value == current) {
             values.push((current.to_owned(), current.to_owned()));
         }
         values.push((CUSTOM.into(), self.text.get("custom")));
 
-        let id = egui::Id::unique(("custom", self.key));
+        let id = typing_id(self.key);
         let mut typing = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
         let mut result = None;
         let mut add = |ui: &mut egui::Ui| {
@@ -880,6 +988,11 @@ impl Field<'_> {
         ui.data_mut(|d| d.remove::<T>(id));
         (value != current).then_some(value)
     }
+}
+
+/// Remembers that the user chose "Custom…" for this setting and is typing.
+fn typing_id(key: &str) -> egui::Id {
+    egui::Id::unique(("custom", key))
 }
 
 pub fn mode_name(text: &Text, mode: &Mode) -> String {

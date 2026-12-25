@@ -21,6 +21,27 @@ none = None
 add = Add
 remove = Remove
 move-earlier = Move up
+system-default = System default
+menu-filter = Search this list
+
+font-sans = System font
+font-serif = System font with serifs
+font-monospace = System font for code
+font-size = Size
+# Read out by screen readers. { $setting } is a name such as "Tab font".
+font-size-name = { $setting }, size
+
+keyboard-choose = Choose a layout…
+keyboard-add-name = Add a keyboard layout
+keyboard-full = { $count ->
+    [one] No more than { $count } layout can be used.
+   *[other] No more than { $count } layouts can be used.
+}
+# Read out by screen readers. { $setting } is "Keyboard layout", { $number } its place in the list.
+keyboard-layout-name = { $setting } { $number }
+keyboard-variant-name = Variant of { $layout }
+keyboard-variant-standard = Standard
+keyboard-variant-no-layout = Choose a keyboard layout first.
 no-editor = Needs its own editor, not built yet
 
 list-help = Changes to these entries apply when you save.
