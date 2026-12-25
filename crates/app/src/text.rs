@@ -579,6 +579,7 @@ pub mod tests {
     fn code_and_messages_use_the_same_ids() {
         let source = [
             include_str!("app.rs"),
+            include_str!("app/about.rs"),
             include_str!("app/app_settings.rs"),
             include_str!("app/backups.rs"),
             include_str!("app/curves.rs"),
@@ -702,7 +703,7 @@ pub mod tests {
         for section in schema
             .sections()
             .into_iter()
-            .chain([crate::sidebar::BACKUPS, crate::sidebar::APP_SETTINGS].map(str::to_owned))
+            .chain(crate::sidebar::OWN.map(str::to_owned))
         {
             for attribute in [None, Some("description")] {
                 let found = text.find(&format!("section-{section}"), attribute, &[]);
