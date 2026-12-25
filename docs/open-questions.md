@@ -8,6 +8,7 @@ marker and move the entry to Resolved with the date. Never reuse an ID.
 | OQ-002 | CFG-001 | Should a file the user calls external be adoptable? | No. Optional includes and files outside the folder stay external | No real case seen yet |
 | OQ-004 | CFG-001 | What if Umbriel runs with `-c` on another file? | The app edits the default location | Detection is not known to be possible |
 | OQ-009 | UI-015 | Should restoring a backup with other monitor settings also ask "Keep these changes?" | No. They were in use before, and the replaced files are backed up | Undoing a restore without a picture needs more than undoing a save |
+| OQ-010 | REL-001 | Should there be tagged releases, and a package in the AUR? | No. The package in this repository builds the main branch | Publishing is the owner's choice |
 
 ## Resolved
 

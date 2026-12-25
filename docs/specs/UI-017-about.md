@@ -30,7 +30,7 @@ scrolling area, and a "Close" button.
   original license text is binding.
 - No email address is shown.
 - The page works before the app manages the configuration.
-- Until the app has an icon (issue #25), the page leaves it out.
+- The icon is the one of the package, `packaging/umbriel-config.svg` (REL-001).
 
 ## 5. Data and external calls
 `LICENSE` and `NOTICE` are built into the program, so the dialog cannot differ from the repository. The

@@ -19,7 +19,8 @@ The files use [Fluent](https://projectfluent.org/fluent/guide/). The order of th
 `settings.ftl` is the order on screen.
 
 **Adding a language:** copy `en-US` to a folder such as `pt-BR`, translate it, and add
-`locale!("pt-BR")` to `LOCALES` in `crates/app/src/text.rs`.
+`locale!("pt-BR")` to `LOCALES` in `crates/app/src/text.rs`. Then add its lines to
+`packaging/umbriel-config.desktop` (REL-001); a failing test prints them.
 
 ## 4. Behavior
 - The language chosen in the app settings (UI-016) is used. With "System default", it comes from `LC_ALL`, `LC_MESSAGES` or `LANG`, with `LANGUAGE` as a list of preferences.
