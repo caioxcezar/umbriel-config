@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use umbriel_config_core::action::Call;
 
-use super::tests::{close_window, managed, monitor, settings, settle};
+use super::tests::{close_window, made_up_session, managed, monitor, settings, settle};
 use super::*;
 
 type Window = Harness<'static, App>;
@@ -28,7 +28,16 @@ fn open(language: &'static str, store: &Store) -> Window {
             let text = Text::new(language);
             App::new(Umbriel::default(), store, settings, false, text).unwrap()
         });
+    made_up_session(ui.state_mut());
+    // Names of installed fonts and themes can be in any script too.
+    let app = ui.state_mut();
+    app.installed = Rc::new(Installed {
+        fonts: ["Inter", "Noto Sans Light"].map(str::to_owned).to_vec(),
+        pointer_themes: vec![("capitaine-cursors".into(), "Capitaine Cursors".into())],
+        ..(*app.installed).clone()
+    });
     ui.state_mut().monitors = vec![monitor("DP-1", 0)];
+    ui.state_mut().input_groups.set_open(Group::Devices, true);
     ui
 }
 

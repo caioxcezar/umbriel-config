@@ -9,8 +9,9 @@ preventing duplicate device entries that Umbriel rejects.
 should, milestone M2.
 
 ## 3. Layout and controls
-- Shown in the "Input" (`input`) section under "Settings per device" (`input.device`), built on the
-  shared list editor (UI-001).
+- Shown in the "Mouse and keyboard" (`input`) section, in a group of its own below the general settings:
+  "Settings per device" (`input.device`). The group is closed at first (UI-001). Built on the shared list
+  editor (UI-001), whose title is the heading of the group. A search shows the title above the list.
 - Top of the editor:
   - "Add entry" button to add a blank device entry (with `name` ready to edit) and "Add connected
     device…" menu next to it.

@@ -116,6 +116,9 @@ layer-rule-pick-open-name = Choose an open panel for { $summary }
 layer-rule-open-empty = No open panels found.
 layer-rule-open-item = { $panel } — { $layer }
 
+# The group of the settings that are not for one device only.
+input-group-general = General settings
+input-group-general-help = Keyboards, mice, touchpads, the pointer and more.
 input-device-add-connected = Add connected device…
 input-device-pick-connected = Choose connected device…
 input-device-pick-connected-name = Choose a connected device for { $summary }

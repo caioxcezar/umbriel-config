@@ -17,6 +17,9 @@ must, first milestone.
 - Names, descriptions and order come from `crates/app/locales/en-US/settings.ftl` (I18N-001). The config path is never the main
   way to identify a setting, in rows or messages.
 - A setting without text there, from a newer Umbriel, gets a name made from its path and comes last.
+- "Mouse and keyboard" (`input`) has two groups that open and close, each below a heading with a name and
+  a description: "General settings", then "Settings per device" (UI-007). Everything but `input.device`
+  is in the general group, also settings of a newer Umbriel. Other sections have no groups.
 - Menu choices are shown as words: `on_overflow` is "On overflow".
 - Search matches names, descriptions and paths.
 - Each kind of value has its own control:
@@ -94,6 +97,10 @@ once the whole merge gate passed with it installed.
   end. If Umbriel refuses it, the change is undone and the reason shown.
 - Choosing another section or monitor finishes an edit that is still open. So do Save, which then saves
   it too, and Discard, which then drops it.
+- **Groups.** A click on the heading, or Enter or Space while it has the focus, opens or closes a group.
+  Screen readers are told whether it is open. Closing one first finishes an edit that is still open.
+  At first the general settings are open and those per device closed; later choices are kept until the
+  app closes `UNSPECIFIED (OQ-011)`. A search shows what it finds in both, without headings.
 - A dragged or typed value is saved with at most three decimals.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
@@ -174,6 +181,8 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] A warning appears when every card that could show a picture is ignored.
 - [ ] Reordering, replacing or removing a keyboard layout never gives its variant to another.
 - [ ] Saving a setting that needs a restart names it, and the list of these matches the documentation.
+- [ ] The groups of "Mouse and keyboard" open and close with pointer and keyboard, and lose no edit.
+- [ ] A search finds settings in closed groups.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies

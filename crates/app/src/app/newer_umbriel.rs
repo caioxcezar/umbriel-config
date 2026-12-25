@@ -39,6 +39,7 @@ fn open(temp: &tempfile::TempDir, umbriel: Umbriel, config: &str) -> (Store, Win
         "name": "DP-1", "scale": 1.0, "transform": "normal", "position": { "x": 0, "y": 0 },
         "modes": [{ "width": 1920, "height": 1080, "refresh_mhz": 60000, "current": true }],
     });
+    super::tests::made_up_session(ui.state_mut());
     ui.state_mut().monitors = vec![serde_json::from_value(monitor).unwrap()];
     ui.run();
     (store, ui)
@@ -374,6 +375,7 @@ fn rel03_no_change_of_the_schema_breaks_the_window() {
         let (_store, mut ui) = open(&temp, umbriel, "[layout]\ngap = 3\n");
         let filled: Table = FILLED.parse().unwrap();
         ui.state_mut().loaded.owned = filled.clone();
+        ui.state_mut().input_groups.set_open(Group::Devices, true);
         for opt in &ui.state().schema.options {
             control::initial(opt);
         }

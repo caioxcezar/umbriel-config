@@ -33,6 +33,8 @@ use crate::trial::{Answer, Trial};
 use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
+use input_groups::Group;
+
 mod about;
 mod app_settings;
 mod backups;
@@ -40,6 +42,7 @@ pub(crate) mod curves;
 mod effects;
 mod environment;
 mod global_shortcuts;
+mod input_groups;
 mod keybinds;
 mod list;
 mod recorder;
@@ -136,6 +139,7 @@ pub struct App {
     curves: curves::State,
     effects: effects::State,
     lists: list::State,
+    input_groups: input_groups::State,
 }
 
 impl App {
@@ -241,6 +245,7 @@ impl App {
             curves: curves::State::default(),
             effects: effects::State::default(),
             lists: list::State::default(),
+            input_groups: input_groups::State::default(),
             umbriel,
             worker,
             watcher,
@@ -650,11 +655,7 @@ impl App {
     /// focus, but a click in the top bar is noticed before they are shown.
     fn ask_for(&mut self, request: Request, button: &egui::Response) {
         self.request = Some(request);
-        button.ctx.memory_mut(|memory| {
-            if let Some(focused) = memory.focused().filter(|id| *id != button.id) {
-                memory.surrender_focus(focused);
-            }
-        });
+        leave_field(button);
     }
 
     /// Runs after the settings, which tell whether an edit is still open.
@@ -1176,7 +1177,7 @@ impl App {
     fn options(&mut self, ui: &mut egui::Ui) -> (bool, bool, bool) {
         let needle = self.search.trim().to_lowercase();
         let words: Vec<_> = needle.split_whitespace().collect();
-        let shown: Vec<Opt> = self
+        let mut shown: Vec<Opt> = self
             .schema
             .editable()
             .filter(|o| {
@@ -1190,6 +1191,12 @@ impl App {
             .cloned()
             .collect();
         let nothing = shown.is_empty();
+        // A search shows what it finds, whether its group is open or not.
+        let grouped = words.is_empty() && self.section == input_groups::SECTION;
+        if grouped {
+            shown.sort_by_key(|opt| Group::of(&opt.path));
+        }
+        let mut group = None;
         let known = Known::read(
             &self.loaded.effective,
             &self.loaded.owned,
@@ -1209,6 +1216,17 @@ impl App {
             .iter()
             .rposition(|opt| matches!(control::kind(opt), Some(Kind::Cards(_))));
         for (i, opt) in shown.into_iter().enumerate() {
+            if grouped {
+                let own = Group::of(&opt.path);
+                let open = match group {
+                    Some((group, open)) if group == own => open,
+                    _ => self.group_heading(ui, own),
+                };
+                group = Some((own, open));
+                if !open {
+                    continue;
+                }
+            }
             if opt.path == "output" {
                 self.arrange(ui, &known);
             } else if opt.path == "keybinds" {
@@ -1229,7 +1247,9 @@ impl App {
             } else if opt.path == "animation.springs" {
                 self.custom_springs(ui, &opt, &known);
             } else if opt.kind == "array_of_tables" {
-                self.list_editor(ui, &opt, &known);
+                // The heading of the devices already says what their list is.
+                let titled = !grouped || Group::of(&opt.path) != Group::Devices;
+                self.list_editor(ui, &opt, &known, titled);
             } else {
                 self.row(ui, &opt, &opt.segments(), &known, None);
             }
@@ -1238,6 +1258,7 @@ impl App {
                 ui.colored_label(ui.visuals().warn_fg_color, warning);
             }
         }
+        self.close_group(ui.ctx());
         // Searching also covers the options of this app.
         let found = !words.is_empty() && self.app_settings(ui, &words);
         if nothing && !found {
@@ -1507,6 +1528,15 @@ impl App {
     }
 }
 
+/// Takes the focus from any other control than this button, so that it hands over its edit.
+fn leave_field(button: &egui::Response) {
+    button.ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused().filter(|id| *id != button.id) {
+            memory.surrender_focus(focused);
+        }
+    });
+}
+
 /// The left side of a row. Returns the widget with the setting's name, for screen readers.
 fn caption(
     ui: &mut egui::Ui,
@@ -1767,6 +1797,8 @@ mod color_picker;
 #[cfg(test)]
 mod graphics_cards;
 #[cfg(test)]
+mod input_group_tests;
+#[cfg(test)]
 mod installed;
 #[cfg(test)]
 mod live;
@@ -1792,9 +1824,31 @@ mod tests {
 
     const ORIGINAL: &str = "# note\n[appearance]\nprefer_no_csd = false\n";
 
+    /// Replaces what the session that runs the tests has open or connected. Its window titles and
+    /// shortcut descriptions can hold any text, even characters that no font of the app has.
+    pub(super) fn made_up_session(app: &mut App) {
+        app.open_windows = vec![OpenWindow {
+            app_id: "org.example.Editor".into(),
+            title: "Notes — Editor".into(),
+        }];
+        app.open_layers = vec![OpenLayer {
+            namespace: "example-bar".into(),
+            layer: "top".into(),
+        }];
+        app.input_devices = vec![InputDevice {
+            name: "Example Touchpad".into(),
+            kinds: input_devices::DeviceKinds {
+                touchpad: true,
+                ..Default::default()
+            },
+        }];
+        app.reported_global_shortcuts.clear();
+        app.global_shortcuts_unavailable = false;
+    }
+
     fn harness(store: &Store) -> Harness<'static, App> {
         let store = store.clone();
-        Harness::builder()
+        let mut ui = Harness::builder()
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
@@ -1807,7 +1861,9 @@ mod tests {
                     Text::new("en-US"),
                 )
                 .unwrap()
-            })
+            });
+        made_up_session(ui.state_mut());
+        ui
     }
 
     /// In the temporary folder of the test, never the user's own.
@@ -1888,6 +1944,7 @@ mod tests {
                 let settings = settings(&opened);
                 App::new(Umbriel::default(), opened, settings, false, marked()).unwrap()
             });
+        made_up_session(ui.state_mut());
         let check = |ui: &Harness<'static, App>| {
             let schema = &ui.state().schema;
             for node in ui.root().children_recursive() {
@@ -1927,6 +1984,7 @@ mod tests {
         ui.get_by_label(&format!("{MARK}Back up and continue"))
             .click();
         settle(&mut ui);
+        ui.state_mut().input_groups.set_open(Group::Devices, true);
         for section in ui.state().sections.clone() {
             ui.state_mut().section = section;
             ui.run();

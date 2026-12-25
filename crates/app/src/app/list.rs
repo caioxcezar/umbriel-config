@@ -249,7 +249,13 @@ enum ListAction {
 }
 
 impl App {
-    pub(super) fn list_editor(&mut self, ui: &mut egui::Ui, opt: &Opt, known: &Known) {
+    pub(super) fn list_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        opt: &Opt,
+        known: &Known,
+        titled: bool,
+    ) {
         let editable = self.editable();
         let path = opt.segments();
         let options: Vec<Opt> = self.schema.per_entry(&opt.path).cloned().collect();
@@ -282,10 +288,12 @@ impl App {
             BTreeSet::new()
         };
 
-        let (title, description) = self.text.setting(&opt.path);
-        ui.label(RichText::new(title).strong().size(15.0));
-        if !description.is_empty() {
-            ui.label(description);
+        if titled {
+            let (title, description) = self.text.setting(&opt.path);
+            ui.label(RichText::new(title).strong().size(15.0));
+            if !description.is_empty() {
+                ui.label(description);
+            }
         }
         ui.weak(self.text.get(if is_ordered_rule {
             "window-rule-help"
@@ -1950,6 +1958,10 @@ name = "Web"
 layout.mode = "scrolling"
 "#;
         let (_temp, _store, mut ui) = open_section("input", config);
+        // Its group is below the visible part, where a pointer cannot reach it.
+        ui.get_by_role_and_label(Role::Button, "Settings per device")
+            .click_accesskit();
+        ui.run();
         ui.get_by_label("Trackpad: Reverse scrolling");
 
         ui.state_mut().section = "workspace".into();
