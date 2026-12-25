@@ -25,13 +25,9 @@ knows the folder's state and structure.
 | UI-015 | [Backups and restoring](specs/UI-015-backups.md) |
 | UI-016 | [App settings](specs/UI-016-app-settings.md) |
 | UI-017 | [About](specs/UI-017-about.md) |
+| REL-001 | [Packaging](specs/REL-001-packaging.md) |
 
-Reserved for specs that are not written yet. The issue that builds one writes it first, from
-[the template](specs/TEMPLATE.md):
-
-| ID | Spec |
-| --- | --- |
-| REL-001 | Packaging |
+An issue that needs a new spec writes it first, from [the template](specs/TEMPLATE.md).
 
 - [Open questions](open-questions.md): every `UNSPECIFIED` item
 - [Decisions](decisions.md): choices already made, with reasons

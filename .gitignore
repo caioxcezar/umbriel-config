@@ -1,2 +1,5 @@
 /target
 /.orchestrator/
+# Left by makepkg
+/packaging/arch/*
+!/packaging/arch/PKGBUILD

@@ -22,7 +22,19 @@ folder are left alone, because other programs may write them.
 To go back, open **Backups** in the app and restore one. If the app does not start, copy a backup's
 contents over `~/.config/umbriel`.
 
-## Run
+## Install
+On Arch-based systems, build and install the package. It adds "Umbriel settings" to your menu of apps.
+
+```bash
+git clone https://github.com/caioxcezar/umbriel-config.git
+cd umbriel-config/packaging/arch
+makepkg -si
+```
+
+Building needs Rust, which `makepkg` offers to install. The installed app does not. To update, run
+`makepkg -si` again: it fetches the newest version.
+
+## Run from source
 Needs Rust 1.95 or newer and `umbriel` on `PATH`.
 
 ```bash
