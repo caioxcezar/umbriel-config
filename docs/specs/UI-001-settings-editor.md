@@ -30,7 +30,8 @@ must, first milestone.
 | Color | Color picker and a hex field |
 | One of a fixed set | Menu |
 | Several of a fixed set | Checkboxes, with "Move up" when the order matters |
-| Curve, effect, monitor, acceleration, resolution, color profile | Menu of what exists, and "Custom…" for typing |
+| Curve | Graph preview with menu of built-in and custom curves, and "Custom…" for typing (UI-014) |
+| Effect, monitor, acceleration, resolution, color profile | Menu of what exists, and "Custom…" for typing |
 | List of texts or numbers | One row each, with "Add" and "Remove" |
 | One text or list of texts | Text field, with "Add" to add more values and "Remove" when more than one is set |
 | Number or text | Text field (saved as a number when it is a whole number, otherwise as text) |
@@ -40,10 +41,9 @@ must, first milestone.
 | App shortcuts | App shortcuts editor (UI-010) |
 | Environment variables | Environment variables editor (UI-011) |
 | Effects and effect groups | Effects editor (UI-013) |
+| Custom curves and springs | Curves and springs editors (UI-014) |
 | Monitor position | Draggable rectangles (UI-002) |
 | Other text | Text field |
-
-- Custom curves show "Needs its own editor, not built yet".
 
 ### Shared editor for lists of entries
 Window rules, panel rules, input devices, named workspaces, scratchpads and sandboxed app rules

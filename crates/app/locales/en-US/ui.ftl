@@ -235,6 +235,43 @@ env-error-reserved = “{ $name }” is reserved by Umbriel and cannot be set he
 env-error-duplicate = “{ $name }” is already in the list.
 env-error-nul = Values cannot contain a NUL character.
 
+curves-graph-name = Curve graph for { $name }
+curves-bezier-add = Add curve
+curves-bezier-empty = No custom curves yet.
+curves-spring-add = Add spring
+curves-spring-empty = No custom springs yet.
+curves-name-label = Name
+curves-name-hint = smooth_out
+curves-name-duplicate = A curve or spring with that name already exists.
+curves-edit-name = Edit curve “{ $name }”
+curves-hide-name = Hide curve “{ $name }”
+curves-remove-name = Remove curve “{ $name }”
+curves-handle-1-name = First control handle for { $name }
+curves-handle-2-name = Second control handle for { $name }
+curves-x1-name = First handle X for { $name }
+curves-y1-name = First handle Y for { $name }
+curves-x2-name = Second handle X for { $name }
+curves-y2-name = Second handle Y for { $name }
+# Shown before the number in a small box.
+curves-x1-prefix = { "X1: " }
+curves-y1-prefix = { "Y1: " }
+curves-x2-prefix = { "X2: " }
+curves-y2-prefix = { "Y2: " }
+# The coordinates of both handles.
+curves-bezier-summary = { $x1 }, { $y1 }, { $x2 }, { $y2 }
+curves-spring-stiffness = Stiffness
+curves-spring-damping = Damping
+curves-spring-summary = Stiffness { $stiffness }, Damping { $damping }
+curves-remove-warning-title = Remove curve?
+# $name is the curve name, $settings is a comma-separated list of setting names, $count is how many.
+curves-remove-warning-body = { $count ->
+    [one] “{ $name }” is currently used by { $settings }.
+   *[other] “{ $name }” is currently used by { $settings }.
+}
+curves-remove-warning-reset = Removing it will reset those settings to their default.
+curves-remove-warning-external = Some of these are set by another file and will not be changed automatically.
+curves-remove-warning-confirm = Remove anyway
+
 monitors-help = Drag the monitors to match how they stand on your desk. Changes to monitors apply when you save.
 monitor-off = { $monitor }, off
 monitor-absent = { $monitor }, not connected
