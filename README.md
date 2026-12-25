@@ -26,6 +26,21 @@ To go back, open **Backups** in the app and restore one. If the app does not sta
 contents over `~/.config/umbriel`.
 
 ## Install
+Umbriel must be installed, with `umbriel` on `PATH`.
+
+### AppImage
+Runs on x86_64 systems with glibc 2.36 or newer, without being installed. Download the `.AppImage` file from
+the [releases page](https://github.com/caioxcezar/umbriel-config/releases), then make it executable and run
+it:
+
+```bash
+chmod +x umbriel-config-*-x86_64.AppImage
+./umbriel-config-*-x86_64.AppImage
+```
+
+To update, download the file of the newer version.
+
+### Arch package
 On Arch-based systems, build and install the package. It adds "Umbriel settings" to your menu of apps.
 
 ```bash
