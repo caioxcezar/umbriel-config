@@ -2644,8 +2644,6 @@ mod tests {
         body: &str,
         timeout: Duration,
     ) -> Umbriel {
-        use std::os::unix::fs::PermissionsExt;
-
         let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|folder| folder.join("umbriel"))
             .find(|path| path.is_file())
@@ -2655,8 +2653,16 @@ mod tests {
             "#!/bin/sh\nREAL=\"{}\"\n{body}\nexec \"$REAL\" \"$@\"\n",
             real.display()
         );
-        fs::write(&script, contents).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        // Another process writes the script. If this one did, a command started by a test running at
+        // the same time could inherit the open file, and running it would fail with "Text file busy".
+        let source = temp.path().join("fake-umbriel.source");
+        fs::write(&source, contents).unwrap();
+        let status = std::process::Command::new("install")
+            .args(["-m", "755"])
+            .args([&source, &script])
+            .status()
+            .unwrap();
+        assert!(status.success());
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         Umbriel::isolated(script, vec![("PATH".into(), path_env)]).with_timeout(timeout)
     }
