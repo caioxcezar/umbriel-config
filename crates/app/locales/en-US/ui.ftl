@@ -394,6 +394,22 @@ restore-done-backup = The backup is restored. The files from before are backed u
 restore-unreadable = The backup is restored, but the app cannot read it. { $reason }
 restore-failed = Could not restore the backup. { $reason }
 
+# The page about the app. Its name is "app-title".
+about-description = Change how Umbriel looks and works without editing its files by hand. The app backs up your files before it replaces them.
+about-version = Version
+about-version-app = This app: { $version }
+about-version-umbriel = Installed Umbriel: { $version }
+about-version-unknown = The installed Umbriel does not tell its version.
+about-developer = Developer
+about-source = Source code
+# Read out by screen readers for a link. { $label } is "Developer" or "Source code".
+about-link-name = { $label }: { $address }
+# Also the title of the window with the license, whose text is always in English.
+about-license = License
+# Read out by screen readers for the link. { $license } is "Apache License 2.0".
+about-license-name = Read the { $license }
+close = Close
+
 saved = Saved.
 # Shown above a list of settings, each on its own line as in "restart-setting".
 restart-waiting =

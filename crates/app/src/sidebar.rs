@@ -9,17 +9,23 @@ use crate::text::Text;
 pub const BACKUPS: &str = "app-backups";
 /// The page with the options of this app itself.
 pub const APP_SETTINGS: &str = "app-settings";
+/// The page about this app itself.
+pub const ABOUT: &str = "app-about";
+/// The pages below Umbriel's sections, in this order.
+pub const OWN: [&str; 3] = [BACKUPS, APP_SETTINGS, ABOUT];
 
 const FONT: &str = "phosphor";
 const ICON_SIZE: f32 = 22.0;
 const PADDING: f32 = 8.0;
 
-/// Icons get a font family of their own, so they never replace characters in ordinary text.
+/// Icons get a font family of their own, so they never replace characters in ordinary text. The
+/// app's own icon is an SVG image, which needs a loader.
 pub fn install_icons(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let bytes = egui_phosphor::Variant::Regular.font_bytes();
     egui_phosphor::add_font_bytes_as_family(&mut fonts, FONT, bytes);
     ctx.set_fonts(fonts);
+    egui_extras::install_image_loaders(ctx);
 }
 
 /// The icon of a section. A section from a newer Umbriel gets a neutral one.
@@ -49,6 +55,7 @@ fn icon(section: &str) -> Option<&'static str> {
         "drm" => icon::GRAPHICS_CARD,
         BACKUPS => icon::CLOCK_COUNTER_CLOCKWISE,
         APP_SETTINGS => icon::WRENCH,
+        ABOUT => icon::INFO,
         _ => return None,
     })
 }
@@ -135,7 +142,7 @@ mod tests {
             .schema()
             .unwrap();
         let mut seen = HashSet::new();
-        let own = [super::BACKUPS, super::APP_SETTINGS].map(str::to_owned);
+        let own = super::OWN.map(str::to_owned);
         for section in schema.sections().into_iter().chain(own) {
             let icon = super::icon(&section).unwrap_or_else(|| panic!("{section} has no icon"));
             assert!(seen.insert(icon), "{section} shares its icon");

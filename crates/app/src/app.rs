@@ -33,6 +33,7 @@ use crate::trial::{Answer, Trial};
 use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
+mod about;
 mod app_settings;
 mod backups;
 pub(crate) mod curves;
@@ -117,6 +118,7 @@ pub struct App {
     plan: Option<Plan>,
     /// The backup to restore, once the user confirms it.
     restoring: Option<Backup>,
+    license: about::Dialog,
     /// The user asked to close the window and has not been answered yet.
     closing: bool,
     /// Take open edits now, because their controls are about to go away.
@@ -226,6 +228,7 @@ impl App {
             planning: false,
             plan: None,
             restoring: None,
+            license: about::Dialog::default(),
             closing: false,
             finish: false,
             unfinished: Cell::new(false),
@@ -1245,13 +1248,17 @@ impl App {
 
     /// Which versions of Umbriel this app was tested with, and whether the installed one is another.
     fn tested_versions(&self, ui: &mut egui::Ui) {
-        let versions: Vec<String> = TESTED_VERSIONS.iter().map(|v| (*v).to_owned()).collect();
-        let versions = self.text.list(&versions);
-        ui.weak(self.text.with("umbriel-tested", &[("versions", &versions)]));
+        ui.weak(self.tested());
         if !self.schema.is_tested() && !self.schema.version.is_empty() {
             let installed = [("installed", self.schema.version.as_str())];
             ui.label(self.text.with("umbriel-untested", &installed));
         }
+    }
+
+    fn tested(&self) -> String {
+        let versions: Vec<String> = TESTED_VERSIONS.iter().map(|v| (*v).to_owned()).collect();
+        let versions = self.text.list(&versions);
+        self.text.with("umbriel-tested", &[("versions", &versions)])
     }
 
     fn arrange(&mut self, ui: &mut egui::Ui, known: &Known) {
@@ -1635,7 +1642,7 @@ impl eframe::App for App {
                     let open = (!searching).then_some(self.section.as_str());
                     chosen = sidebar::show(ui, &self.text, &self.sections, open);
                     ui.separator();
-                    let own = [sidebar::BACKUPS, sidebar::APP_SETTINGS].map(str::to_owned);
+                    let own = sidebar::OWN.map(str::to_owned);
                     chosen = sidebar::show(ui, &self.text, &own, open).or(chosen.take());
                     ui.add_space(8.0);
                     self.tested_versions(ui);
@@ -1655,6 +1662,8 @@ impl eframe::App for App {
                         self.backups(ui);
                     } else if self.section == sidebar::APP_SETTINGS && !searching {
                         self.app_settings(ui, &[]);
+                    } else if self.section == sidebar::ABOUT && !searching {
+                        self.about(ui);
                     } else {
                         (keybinds_shown, global_shortcuts_shown, environment_shown) =
                             self.options(ui);
@@ -1692,6 +1701,7 @@ impl eframe::App for App {
         }
         self.answer_request(&ui.ctx().clone());
         self.confirm(&ui.ctx().clone());
+        self.show_license(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
         self.ask_to_remove_curve(&ui.ctx().clone());
         self.ask_to_keep(&ui.ctx().clone());
@@ -1739,6 +1749,8 @@ fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInp
     }
 }
 
+#[cfg(test)]
+mod about_tests;
 #[cfg(test)]
 mod actions;
 #[cfg(test)]
@@ -1889,6 +1901,10 @@ mod tests {
                 {
                     continue;
                 }
+                // Nor addresses, the developer's name, the license and the notice.
+                if about::is_untranslated(&text) {
+                    continue;
+                }
                 let data =
                     schema.options.iter().any(|o| o.path == text) || text.starts_with(['/', '#']);
                 assert!(data || text.contains(MARK), "not translated: {text}");
@@ -1960,6 +1976,16 @@ mod tests {
         ui.get_by_role(egui::accesskit::Role::ComboBox).click();
         ui.run();
         ui.get_by_label("English");
+        check(&ui);
+        ui.key_press(egui::Key::Escape);
+        ui.run();
+        ui.state_mut().section = sidebar::ABOUT.into();
+        ui.run();
+        check(&ui);
+        ui.get_by_label(&format!("{MARK}Read the Apache License 2.0"))
+            .click();
+        ui.run();
+        ui.get_by_label(&format!("{MARK}Close"));
         check(&ui);
         ui.key_press(egui::Key::Escape);
         ui.run();

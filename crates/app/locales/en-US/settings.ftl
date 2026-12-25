@@ -1311,6 +1311,8 @@ section-app-backups = Backups
     .description = Go back to earlier files
 section-app-settings = App settings
     .description = Language, preview and backups
+section-app-about = About
+    .description = Version, developer and license
 
 # Options of this app itself.
 setting-app-settings-language = Language
