@@ -1663,6 +1663,8 @@ fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInp
 #[cfg(test)]
 mod actions;
 #[cfg(test)]
+mod color_picker;
+#[cfg(test)]
 mod graphics_cards;
 #[cfg(test)]
 mod installed;
@@ -1821,6 +1823,15 @@ mod tests {
                 ui.run();
             }
         }
+        // The color picker.
+        ui.state_mut().search = "colors.accent_primary".into();
+        ui.run();
+        ui.get_by_role(egui::accesskit::Role::ColorWell).click();
+        ui.run();
+        ui.get_by_label(&format!("{MARK}Saturation and brightness"));
+        check(&ui);
+        ui.key_press(egui::Key::Escape);
+        ui.run();
         // The list of actions, and the arguments of some.
         ui.state_mut().search = "hot_corners.top_left.action".into();
         for action in ["spawn foot", "workspace-set-layout toggle", "nonsense"] {
