@@ -1,4 +1,4 @@
-# Builds the main branch, because there is no tagged release yet (OQ-010 in docs/open-questions.md).
+# Builds the main branch. Tagged releases have an AppImage instead (REL-001).
 pkgname=umbriel-config-git
 pkgver=0.1.0
 pkgrel=1
