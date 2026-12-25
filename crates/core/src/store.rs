@@ -90,6 +90,11 @@ impl Store {
         self.state_dir.join("last-written.json")
     }
 
+    /// Holds the name of the first backup.
+    fn first_backup_file(&self) -> PathBuf {
+        self.state_dir.join("first-backup")
+    }
+
     fn previews_file(&self) -> PathBuf {
         self.state_dir.join("previews.json")
     }
@@ -310,6 +315,7 @@ impl Store {
         if !self.config_dir.exists() {
             return Ok(None);
         }
+        let earlier = self.backups()?;
         let backups = self.state_dir.join("backups");
         let stamp = jiff::ZonedDateTime::now().strftime(STAMP).to_string();
         let target = (0..)
@@ -323,7 +329,45 @@ impl Store {
         let partial = target.with_extension("partial");
         copy_dir(&self.config_dir, &partial, &mut Changes::new(&partial))?;
         fs::rename(&partial, &target).at(&target)?;
+        if self.recorded_first(&earlier).is_none() {
+            let first = earlier.last().map_or(&target, |backup| &backup.path);
+            let name = first.file_name().unwrap_or_default().to_string_lossy();
+            write_atomic(&self.first_backup_file(), &name)?;
+        }
         Ok(Some(target))
+    }
+
+    /// The first backup, which has the user's original files, if it was recorded and still exists.
+    /// Names cannot tell for sure: they are in local time, which can go back.
+    fn recorded_first<'a>(&self, backups: &'a [Backup]) -> Option<&'a Backup> {
+        let name = fs::read_to_string(self.first_backup_file()).ok()?;
+        backups
+            .iter()
+            .find(|backup| backup.path.file_name() == Some(name.trim().as_ref()))
+    }
+
+    /// Deletes the oldest backups until `keep` are left, which is at least 1. The first one is never
+    /// deleted and not counted. Call it once what `new` was made for has worked: until then, an
+    /// older backup may still be needed. `new` always stays.
+    pub fn delete_old_backups(&self, new: &Path, keep: u32) -> Result<()> {
+        let backups = self.backups()?;
+        let Some(first) = self.recorded_first(&backups).or(backups.last()) else {
+            return Ok(());
+        };
+        let keep = usize::try_from(keep.max(1)).unwrap_or(usize::MAX);
+        let others = keep - usize::from(first.path != new);
+        let old: Vec<_> = backups
+            .iter()
+            .filter(|backup| backup.path != first.path && backup.path != new)
+            .skip(others)
+            .collect();
+        for backup in old.into_iter().rev() {
+            // Renamed first, so that a half-deleted copy never looks like a backup.
+            let partial = backup.path.with_extension("partial");
+            fs::rename(&backup.path, &partial).at(&backup.path)?;
+            fs::remove_dir_all(&partial).at(&partial)?;
+        }
+        Ok(())
     }
 
     /// Backups, newest first. Anything else in their folder is left out.
@@ -431,7 +475,7 @@ fn read_sources(loaded: &Loaded) -> Result<Files> {
         .collect()
 }
 
-fn write_atomic(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(dir).at(dir)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();

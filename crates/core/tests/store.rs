@@ -945,3 +945,73 @@ fn look01_bundled_effects_and_pools_validate_with_umbriel() {
         Some(2.5)
     );
 }
+
+/// Makes backups with these names, oldest first, by setting up again. The clock is not under
+/// control, so each is renamed afterwards.
+fn make_backup(store: &Store, name: &str) -> std::path::PathBuf {
+    let plan = store.plan(&sections(), &Accept).unwrap();
+    let made = store.take_over(&plan).unwrap().unwrap();
+    let target = made.with_file_name(name);
+    fs::rename(&made, &target).unwrap();
+    let first = store.state_dir.join("first-backup");
+    if made.file_name() == Some(fs::read_to_string(&first).unwrap().as_ref()) {
+        fs::write(first, name).unwrap();
+    }
+    target
+}
+
+fn backup_names(store: &Store) -> Vec<String> {
+    let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+    let backups = store.backups().unwrap();
+    backups.iter().map(|backup| name(&backup.path)).collect()
+}
+
+const DAYS: [&str; 5] = [
+    "2026-01-01_10-00-00",
+    "2026-01-02_10-00-00",
+    "2026-01-03_10-00-00",
+    "2026-01-04_10-00-00",
+    "2026-01-05_10-00-00",
+];
+
+#[test]
+fn lang02_old_backups_are_deleted_but_never_the_first() {
+    let (_temp, store) = setup(SPLIT);
+    let made: Vec<_> = DAYS.iter().map(|day| make_backup(&store, day)).collect();
+    store.delete_old_backups(&made[4], 9).unwrap();
+    assert_eq!(backup_names(&store).len(), 5);
+    store.delete_old_backups(&made[4], 2).unwrap();
+    assert_eq!(backup_names(&store), [DAYS[4], DAYS[3], DAYS[0]]);
+    // Not even 0 deletes the new one.
+    store.delete_old_backups(&made[4], 0).unwrap();
+    assert_eq!(backup_names(&store), [DAYS[4], DAYS[0]]);
+    let original = fs::read_to_string(made[0].join("config.toml")).unwrap();
+    assert_eq!(original, SPLIT[0].1);
+    // Nothing is left of the others.
+    let folder = store.state_dir.join("backups");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+}
+
+#[test]
+fn lang02_a_clock_that_goes_back_does_not_cost_the_first_backup() {
+    let (_temp, store) = setup(SPLIT);
+    let first = make_backup(&store, DAYS[2]);
+    // Made later, but named as if they were older.
+    make_backup(&store, DAYS[0]);
+    let new = make_backup(&store, DAYS[1]);
+    store.delete_old_backups(&new, 1).unwrap();
+    assert_eq!(backup_names(&store), [DAYS[2], DAYS[1]]);
+    assert!(first.join("look.toml").exists());
+}
+
+#[test]
+fn lang02_backups_from_before_the_first_was_recorded_keep_the_oldest() {
+    let (_temp, store) = setup(SPLIT);
+    make_backup(&store, DAYS[1]);
+    make_backup(&store, DAYS[2]);
+    fs::remove_file(store.state_dir.join("first-backup")).unwrap();
+    make_backup(&store, DAYS[0]);
+    let new = make_backup(&store, DAYS[3]);
+    store.delete_old_backups(&new, 1).unwrap();
+    assert_eq!(backup_names(&store), [DAYS[3], DAYS[1]]);
+}
