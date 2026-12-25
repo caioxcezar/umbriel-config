@@ -36,6 +36,7 @@ must, first milestone.
 | Keyboard layout | One menu of layout names per row, with "Add", "Move up" and "Remove", and "Custom…" for typing |
 | Keyboard layout variant | One menu per chosen layout, offering only the variants of that layout, and "Custom…" |
 | Pointer theme | Menu of "System default" and the installed themes, and "Custom…" |
+| Graphics cards to ignore | One menu of the cards found per row, with "Add" and "Remove", and "Custom…" for typing |
 | List of texts or numbers | One row each, with "Add" and "Remove" |
 | One text or list of texts | Text field, with "Add" to add more values and "Remove" when more than one is set |
 | Number or text | Text field (saved as a number when it is a whole number, otherwise as text) |
@@ -93,7 +94,7 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
   click outside the question means "Stay". An edit still being typed or dragged is finished first and
   counts as a change. If the save fails, or Umbriel refuses that last edit, the window stays open and
   shows the reason. Closing without changes does not ask.
-- **Installed things.** Fonts, keyboard layouts and pointer themes are read at start and again when a
+- **Installed things.** Fonts, keyboard layouts, pointer themes and graphics cards are read at start and again when a
   section that uses them is opened. What cannot be found is not offered, but can still be typed.
   Menus of these with more than 12 entries have a field to narrow them down.
 - **Fonts** are saved as Pango font descriptions. Another font keeps the style and size, and another
@@ -105,6 +106,16 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
   saves them as empty when an external file has variants for other layouts than the chosen ones. No
   more than four layouts can be added, because XKB drops the others. Of several typed at once, those
   beyond the fourth are left out.
+- **Graphics cards** are shown by maker and product, with the address, which tells equal cards apart.
+  - By path, the link in `/dev/dri/by-path` is saved where there is one, because `/dev/dri/card1` can
+    be another card after a restart. Cards without a display driver have no path and are only offered
+    by address.
+  - A card that a list already names, by any of its paths, is not offered in the other rows of that
+    list. A row with a path that may change offers its own card, to replace it with the lasting one.
+  - Values that match no card are kept and shown as they are. A value the list already has is not
+    added twice.
+  - When both lists together ignore every card with video outputs, a warning says that Umbriel will
+    not start. Cards count as ignored by the rules of Umbriel: any path of a card, or its address.
 - "Reset" removes the value, so the default applies. The default is previewed where it is known;
   otherwise the setting's preview ends.
 
@@ -115,6 +126,8 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
   `/usr/share/X11/xkb` or `/usr/share/xkeyboard-config-2`.
 - Pointer themes: folders with `cursors` in `XCURSOR_PATH`, or else in `icons` of the user's data
   folder, `~/.icons`, `/usr/share/icons` and `/usr/share/pixmaps`.
+- Graphics cards: `/sys/bus/pci/devices` (class `0x03…`), `/sys/class/drm` and links in `/dev`. Their
+  names: `pci.ids` in `/usr/share/hwdata` or `/usr/share/misc`. Without it, only addresses are shown.
 
 ### Settings that need a restart
 The schema does not tell. The one list is in `crates/core/src/restart.rs`. A test compares it with
@@ -132,6 +145,8 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] In the shared list editor, entries can be added, copied, removed and reordered.
 - [ ] An expanded entry shows only the settings it has, and offers the others from the schema.
 - [ ] Fonts, keyboard layouts and pointer themes are chosen from what is installed, or typed.
+- [ ] Graphics cards to ignore are chosen from those found, or typed, and saved by a path that lasts.
+- [ ] A warning appears when every card that could show a picture is ignored.
 - [ ] Reordering, replacing or removing a keyboard layout never gives its variant to another.
 - [ ] Saving a setting that needs a restart names it, and the list of these matches the documentation.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
@@ -144,5 +159,6 @@ CFG-001, I18N-001.
 [Runtime overrides](https://docs.noctalia.dev/umbriel/configuration/#runtime-overrides),
 [keyboard](https://docs.noctalia.dev/umbriel/input/#keyboard),
 [title bars](https://docs.noctalia.dev/umbriel/title-bars/),
-[pointer](https://docs.noctalia.dev/umbriel/pointer-and-focus/#cursor), and `umbriel config validate`
+[pointer](https://docs.noctalia.dev/umbriel/pointer-and-focus/#cursor), [graphics cards](https://github.com/noctalia-dev/umbriel/blob/v1.1.0/docs/design/drm-device-policy.md),
+and `umbriel config validate`
 and `umbriel config set` of 1.1.0.

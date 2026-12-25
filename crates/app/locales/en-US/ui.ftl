@@ -42,6 +42,16 @@ keyboard-layout-name = { $setting } { $number }
 keyboard-variant-name = Variant of { $layout }
 keyboard-variant-standard = Standard
 keyboard-variant-no-layout = Choose a keyboard layout first.
+
+# $address tells equal cards apart, such as 0000:03:00.0.
+graphics-card = { $name } ({ $address })
+graphics-card-unknown = Unknown graphics card ({ $address })
+graphics-card-choose = Choose a graphics card…
+# Read out by screen readers. { $setting } is "Graphics cards to ignore, by path", { $number } its place in the list.
+graphics-card-row-name = { $setting }, card { $number }
+# Read out by screen readers. { $summary } is the name of the setting.
+graphics-card-add-name = Add to “{ $summary }”
+graphics-card-all-ignored = Every graphics card that could show a picture is ignored. Umbriel will not start like this.
 no-editor = Needs its own editor, not built yet
 
 list-help = Changes to these entries apply when you save.

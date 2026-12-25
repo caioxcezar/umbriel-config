@@ -28,7 +28,7 @@ The files use [Fluent](https://projectfluent.org/fluent/guide/). The order of th
 - A setting may word a shared menu choice in its own way, for grammar or clarity.
 - Counts use the plural forms of the language.
 - Characters missing from egui's fonts come from the system's fonts.
-- Not translated: config paths, file names, names of fonts, keyboard layouts and pointer themes, values the user typed, generated files, logs, and messages
+- Not translated: config paths, file names, names of fonts, keyboard layouts, pointer themes and graphics cards, values the user typed, generated files, logs, and messages
   from Umbriel, which are only in English.
 - egui's color picker keeps its English tooltips. UNSPECIFIED (OQ-005)
 - egui does not lay out right-to-left text correctly, so Arabic and Hebrew are not supported.
