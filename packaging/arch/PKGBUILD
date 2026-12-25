@@ -3,7 +3,7 @@ pkgname=umbriel-config-git
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Settings app for the Umbriel Wayland compositor'
-arch=('x86_64' 'aarch64')
+arch=('x86_64')
 url='https://github.com/caioxcezar/umbriel-config'
 license=('Apache-2.0')
 # The app opens most of these libraries while it runs, so ldd and namcap do not find them.
