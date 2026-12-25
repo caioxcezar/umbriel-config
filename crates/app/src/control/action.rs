@@ -112,7 +112,8 @@ impl Field<'_> {
             .width(WIDTH)
             // Room for the list, the search field and the last choice, so that only the list scrolls.
             .height(400.0)
-            .truncate()
+            // The end of a name often tells it from others, so it must not be cut off.
+            .wrap_mode(egui::TextWrapMode::Wrap)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 ui.set_width(340.0);

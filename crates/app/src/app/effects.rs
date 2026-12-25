@@ -381,7 +381,8 @@ impl App {
                 let removable = rel != ["kind"] && rel != ["shader"];
 
                 ui.horizontal_wrapped(|ui| {
-                    let width = (ui.available_width() - 350.0).clamp(160.0, 440.0);
+                    let width =
+                        control::name_width(ui, &self.text.get("remove")).clamp(160.0, 440.0);
                     let label = ui
                         .vertical(|ui| {
                             ui.set_width(width);

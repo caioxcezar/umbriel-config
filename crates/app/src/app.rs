@@ -1373,7 +1373,7 @@ impl App {
         let mut change = None;
         ui.horizontal(|ui| {
             let (name, description) = self.text.setting(&opt.path);
-            let label = caption(ui, name, description, Some(&key));
+            let label = caption(ui, &self.text, name, description, Some(&key));
             let field = Field {
                 opt,
                 key: &key,
@@ -1506,9 +1506,14 @@ impl App {
 }
 
 /// The left side of a row. Returns the widget with the setting's name, for screen readers.
-fn caption(ui: &mut egui::Ui, name: String, description: String, key: Option<&str>) -> egui::Id {
-    // Leaves room for the widest control and its Reset button.
-    let width = (ui.available_width() - 350.0).clamp(200.0, 520.0);
+fn caption(
+    ui: &mut egui::Ui,
+    text: &Text,
+    name: String,
+    description: String,
+    key: Option<&str>,
+) -> egui::Id {
+    let width = control::name_width(ui, &text.get("reset")).clamp(200.0, 520.0);
     ui.vertical(|ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -1767,6 +1772,8 @@ mod live;
 mod newer_umbriel;
 #[cfg(test)]
 mod restart_notice;
+#[cfg(test)]
+mod translation_tests;
 
 /// Need Umbriel installed: `cargo test -- --ignored`. They never touch the user's folder, and
 /// preview stays off so they never touch the running compositor.
@@ -2014,7 +2021,7 @@ mod tests {
         (temp, store, ui)
     }
 
-    fn monitor(name: &str, x: i64) -> Monitor {
+    pub(super) fn monitor(name: &str, x: i64) -> Monitor {
         serde_json::from_value(serde_json::json!({
             "name": name, "config_name": format!("Acme {name}"), "scale": 1.0,
             "transform": "normal", "position": { "x": x, "y": 0 },
