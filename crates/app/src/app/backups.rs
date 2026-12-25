@@ -107,31 +107,35 @@ impl App {
         self.last_edit.clear();
         self.confirmed.clear();
         self.message = match self.store.restore(&backup.path) {
-            Ok(replaced) => match (self.reload(), replaced) {
-                (Ok(changed), Some(replaced)) => {
-                    if changed {
-                        self.refresh_global_shortcuts(ctx);
-                    }
-                    self.with_waiting(self.text.with(
+            Ok(replaced) => {
+                let reloaded = self.reload();
+                let mut message = match (&reloaded, &replaced) {
+                    (Ok(_), Some(replaced)) => self.text.with(
                         "restore-done-backup",
                         &[("folder", &replaced.to_string_lossy())],
-                    ))
+                    ),
+                    (Ok(_), None) => self.text.get("restore-done"),
+                    (Err(error), _) => self
+                        .text
+                        .with("restore-unreadable", &[("reason", &self.text.error(error))]),
+                };
+                if let Some(replaced) = &replaced {
+                    message = self.with_old_backups_deleted(message, replaced);
                 }
-                (Ok(changed), None) => {
-                    if changed {
-                        self.refresh_global_shortcuts(ctx);
+                match reloaded {
+                    Ok(changed) => {
+                        if changed {
+                            self.refresh_global_shortcuts(ctx);
+                        }
+                        self.with_waiting(message)
                     }
-                    self.with_waiting(self.text.get("restore-done"))
+                    Err(_) => {
+                        // What was not saved belonged to files that are gone.
+                        self.loaded.owned = self.saved.clone();
+                        message
+                    }
                 }
-                (Err(error), _) => {
-                    // What was not saved belonged to files that are gone.
-                    self.loaded.owned = self.saved.clone();
-                    self.text.with(
-                        "restore-unreadable",
-                        &[("reason", &self.text.error(&error))],
-                    )
-                }
-            },
+            }
             Err(error) => {
                 if let Ok(status) = self.store.status() {
                     self.set_status(status);

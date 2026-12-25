@@ -1,11 +1,12 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use umbriel_config_core::action::Action;
+use umbriel_config_core::app_settings::AppSettings;
 use umbriel_config_core::curves as core_curves;
 use umbriel_config_core::effects::{self as core_effects, BundledEffect};
 use umbriel_config_core::global_shortcuts::ReportedApp;
@@ -32,6 +33,7 @@ use crate::trial::{Answer, Trial};
 use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
+mod app_settings;
 mod backups;
 pub(crate) mod curves;
 mod effects;
@@ -74,7 +76,10 @@ pub struct App {
     bundled_effects: Vec<BundledEffect>,
     /// Preset settings accepted per effect kind, probed from the installed validator.
     preset_fields: core_effects::PresetFields,
+    /// Whether live preview is possible. The user may still have turned it off.
     preview: bool,
+    /// The options of this app itself.
+    settings: AppSettings,
     monitors: Vec<Monitor>,
     /// Currently open windows reported by Umbriel, for window rules.
     open_windows: Vec<OpenWindow>,
@@ -132,13 +137,21 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(umbriel: Umbriel, store: Store, preview: bool, text: Text) -> Result<Self, String> {
-        Self::open(umbriel, store, preview, text).map_err(|(text, error)| text.error(&error))
+    pub fn new(
+        umbriel: Umbriel,
+        store: Store,
+        settings: AppSettings,
+        preview: bool,
+        text: Text,
+    ) -> Result<Self, String> {
+        Self::open(umbriel, store, settings, preview, text)
+            .map_err(|(text, error)| text.error(&error))
     }
 
     fn open(
         umbriel: Umbriel,
         store: Store,
+        settings: AppSettings,
         preview: bool,
         text: Text,
     ) -> Result<Self, (Text, Error)> {
@@ -232,6 +245,7 @@ impl App {
             schema,
             loaded,
             preview,
+            settings,
         };
         Ok(app)
     }
@@ -419,6 +433,11 @@ impl App {
         ))
     }
 
+    /// Whether changes are shown in Umbriel before they are saved.
+    fn previews(&self) -> bool {
+        self.preview && self.settings.live_preview
+    }
+
     fn end_previews(&mut self, ctx: Option<&egui::Context>) {
         if !self.preview && self.previewed.is_empty() && !self.worker.is_busy() {
             return;
@@ -499,7 +518,7 @@ impl App {
                     && !core_curves::is_saved(name, &self.loaded.effective)
             });
         // A wrong resolution or a monitor turned off could leave the user without a picture.
-        if self.preview && path[0] != "output" && !unsaved_effect && !unsaved_curve {
+        if self.previews() && path[0] != "output" && !unsaved_effect && !unsaved_curve {
             if let Some(shown) = new.clone().or_else(|| control::default(opt)) {
                 self.confirmed
                     .entry(path.clone())
@@ -510,7 +529,7 @@ impl App {
                         generation: self.generation,
                         seq,
                         path,
-                        setting: self.text.setting(&opt.path).0,
+                        setting: opt.path.clone(),
                         shown,
                         applied: new,
                     },
@@ -587,7 +606,7 @@ impl App {
         self.next_edit += 1;
         let seq = self.next_edit;
         self.last_edit.insert(path.clone(), seq);
-        if !self.preview {
+        if !self.previews() {
             self.confirmed.remove(&path);
             return;
         }
@@ -599,7 +618,7 @@ impl App {
             Job::Preview {
                 generation: self.generation,
                 seq,
-                setting: self.text.setting(&opt.path).0,
+                setting: opt.path.clone(),
                 shown: shown.into(),
                 applied: value::get(&self.loaded.owned, &path).cloned(),
                 path,
@@ -707,6 +726,7 @@ impl App {
                         }
                     }
                     Err(error) => {
+                        let setting = self.text.setting(&setting).0;
                         self.message = self.text.with(
                             "preview-refused",
                             &[("setting", &setting), ("reason", &self.text.error(&error))],
@@ -976,10 +996,11 @@ impl App {
                 if changed {
                     self.refresh_global_shortcuts(ctx);
                 }
-                self.with_waiting(self.text.with(
+                let done = self.text.with(
                     "setup-done-backup",
                     &[("folder", &backup.to_string_lossy())],
-                ))
+                );
+                self.with_waiting(self.with_old_backups_deleted(done, &backup))
             }
             Ok((None, changed)) => {
                 if changed {
@@ -1165,9 +1186,7 @@ impl App {
             })
             .cloned()
             .collect();
-        if shown.is_empty() {
-            ui.label(self.text.get("nothing-found"));
-        }
+        let nothing = shown.is_empty();
         let known = Known::read(
             &self.loaded.effective,
             &self.loaded.owned,
@@ -1215,6 +1234,11 @@ impl App {
                 let warning = self.text.get("graphics-card-all-ignored");
                 ui.colored_label(ui.visuals().warn_fg_color, warning);
             }
+        }
+        // Searching also covers the options of this app.
+        let found = !words.is_empty() && self.app_settings(ui, &words);
+        if nothing && !found {
+            ui.label(self.text.get("nothing-found"));
         }
         (keybinds_shown, global_shortcuts_shown, environment_shown)
     }
@@ -1342,20 +1366,7 @@ impl App {
         let mut change = None;
         ui.horizontal(|ui| {
             let (name, description) = self.text.setting(&opt.path);
-            // Leaves room for the widest control and its Reset button.
-            let width = (ui.available_width() - 350.0).clamp(200.0, 520.0);
-            let label = ui
-                .vertical(|ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let name = ui.label(RichText::new(name).strong().size(15.0));
-                    if !description.is_empty() {
-                        ui.label(description);
-                    }
-                    ui.label(RichText::new(&key).monospace().size(10.0).weak());
-                    name.id
-                })
-                .inner;
+            let label = caption(ui, name, description, Some(&key));
             let field = Field {
                 opt,
                 key: &key,
@@ -1487,6 +1498,25 @@ impl App {
     }
 }
 
+/// The left side of a row. Returns the widget with the setting's name, for screen readers.
+fn caption(ui: &mut egui::Ui, name: String, description: String, key: Option<&str>) -> egui::Id {
+    // Leaves room for the widest control and its Reset button.
+    let width = (ui.available_width() - 350.0).clamp(200.0, 520.0);
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let name = ui.label(RichText::new(name).strong().size(15.0));
+        if !description.is_empty() {
+            ui.label(description);
+        }
+        if let Some(key) = key {
+            ui.label(RichText::new(key).monospace().size(10.0).weak());
+        }
+        name.id
+    })
+    .inner
+}
+
 /// Ends previews recorded by an earlier run that did not exit cleanly.
 fn clear_leftover_previews(
     umbriel: &Umbriel,
@@ -1605,7 +1635,7 @@ impl eframe::App for App {
                     let open = (!searching).then_some(self.section.as_str());
                     chosen = sidebar::show(ui, &self.text, &self.sections, open);
                     ui.separator();
-                    let own = [sidebar::BACKUPS.to_owned()];
+                    let own = [sidebar::BACKUPS, sidebar::APP_SETTINGS].map(str::to_owned);
                     chosen = sidebar::show(ui, &self.text, &own, open).or(chosen.take());
                     ui.add_space(8.0);
                     self.tested_versions(ui);
@@ -1620,8 +1650,11 @@ impl eframe::App for App {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    if self.section == sidebar::BACKUPS && self.search.trim().is_empty() {
+                    let searching = !self.search.trim().is_empty();
+                    if self.section == sidebar::BACKUPS && !searching {
                         self.backups(ui);
+                    } else if self.section == sidebar::APP_SETTINGS && !searching {
+                        self.app_settings(ui, &[]);
                     } else {
                         (keybinds_shown, global_shortcuts_shown, environment_shown) =
                             self.options(ui);
@@ -1709,6 +1742,8 @@ fn forward_clipboard_shortcuts(ctx: &egui::Context, raw_input: &mut egui::RawInp
 #[cfg(test)]
 mod actions;
 #[cfg(test)]
+mod app_settings_tests;
+#[cfg(test)]
 mod color_picker;
 #[cfg(test)]
 mod graphics_cards;
@@ -1742,8 +1777,21 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(Umbriel::default(), store, false, Text::new("en-US")).unwrap()
+                let settings = settings(&store);
+                App::new(
+                    Umbriel::default(),
+                    store,
+                    settings,
+                    false,
+                    Text::new("en-US"),
+                )
+                .unwrap()
             })
+    }
+
+    /// In the temporary folder of the test, never the user's own.
+    pub(super) fn settings(store: &Store) -> AppSettings {
+        AppSettings::load(store.state_dir.with_file_name("app/settings.toml"))
     }
 
     fn setup() -> (tempfile::TempDir, Store) {
@@ -1816,7 +1864,8 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(Umbriel::default(), opened, false, marked()).unwrap()
+                let settings = settings(&opened);
+                App::new(Umbriel::default(), opened, settings, false, marked()).unwrap()
             });
         let check = |ui: &Harness<'static, App>| {
             let schema = &ui.state().schema;
@@ -1834,8 +1883,10 @@ mod tests {
                 if monitors.iter().any(|m| text == control::monitor_name(m)) {
                     continue;
                 }
-                // Nor those of keyboard layouts.
-                if ["English (US)", "zz"].contains(&text.as_str()) {
+                // Nor those of keyboard layouts, nor of languages.
+                if ["English (US)", "zz"].contains(&text.as_str())
+                    || Text::languages().any(|(_, name)| text == name)
+                {
                     continue;
                 }
                 let data =
@@ -1902,6 +1953,15 @@ mod tests {
         ui.get_by_label(&format!("{MARK}{RESTORE}"));
         check(&ui);
         ui.get_by_label(&format!("{MARK}Cancel")).click();
+        ui.run();
+        ui.state_mut().section = sidebar::APP_SETTINGS.into();
+        ui.run();
+        check(&ui);
+        ui.get_by_role(egui::accesskit::Role::ComboBox).click();
+        ui.run();
+        ui.get_by_label("English");
+        check(&ui);
+        ui.key_press(egui::Key::Escape);
         ui.run();
         assert!(!close_window(&mut ui));
         ui.get_by_label(&format!("{MARK}{QUESTION}"));
@@ -2810,7 +2870,8 @@ mod tests {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(umbriel, opened, preview, Text::new("en-US")).unwrap()
+                let settings = settings(&opened);
+                App::new(umbriel, opened, settings, preview, Text::new("en-US")).unwrap()
             });
         ui.state_mut().monitors = vec![monitor("DP-1", 0)];
         (store, ui)

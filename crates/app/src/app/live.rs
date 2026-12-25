@@ -11,7 +11,7 @@ use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
-use super::tests::{close_window, closes, settle};
+use super::tests::{close_window, closes, settings, settle};
 use super::*;
 
 const CONFIG: &str = "[general]\nxwayland = false\n[layout]\ngap = 3\n\
@@ -174,7 +174,8 @@ impl Session {
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
-                App::new(umbriel, store, true, Text::new("en-US")).unwrap()
+                let settings = settings(&store);
+                App::new(umbriel, store, settings, true, Text::new("en-US")).unwrap()
             })
     }
 }
@@ -209,6 +210,64 @@ fn safe01_change_in_the_app_is_read_back_from_umbriel() {
     type_gap(&mut ui, "17");
     ui.get_by_label("Unsaved changes");
     assert_eq!(session.get("layout.gap"), "17");
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn lang02_without_live_preview_changes_reach_umbriel_only_on_save() {
+    let session = Session::start();
+    let mut ui = session.open();
+    type_gap(&mut ui, "17");
+    assert_eq!(session.get("layout.gap"), "17");
+
+    // Turning it off ends the preview and keeps the unsaved change.
+    find(&mut ui, "live preview");
+    ui.get_by_role_and_label(Role::CheckBox, "Live preview")
+        .click();
+    settle(&mut ui);
+    assert_eq!(session.get("layout.gap"), "3");
+    session.assert_no_override("layout.gap");
+    ui.get_by_label("Unsaved changes");
+
+    type_gap(&mut ui, "19");
+    let (ctx, opt) = (
+        ui.ctx.clone(),
+        ui.state()
+            .schema
+            .option("input.keyboard.layout")
+            .unwrap()
+            .clone(),
+    );
+    let before = session.get("input.keyboard.layout");
+    let layouts = Layouts::parse("br", "").to_table();
+    let app = ui.state_mut();
+    app.apply_keyboard(&ctx, &opt, Keyboard::Layouts, Some(layouts.into()));
+    settle(&mut ui);
+    assert_eq!(session.get("layout.gap"), "3");
+    assert_eq!(session.get("input.keyboard.layout"), before);
+    session.assert_no_override("layout.gap");
+
+    ui.get_by_label("Save").click();
+    settle(&mut ui);
+    session.wait_for("layout.gap", "19");
+
+    // It is remembered, and a preview left by a crash is ended all the same.
+    drop(ui);
+    session.place.config(&["set", "layout.gap", "5"]).unwrap();
+    let paths = [vec!["layout".to_owned(), "gap".to_owned()]].into();
+    session.place.store.save_previews(&paths).unwrap();
+    let mut ui = session.open();
+    assert_eq!(session.get("layout.gap"), "19");
+    type_gap(&mut ui, "23");
+    assert_eq!(session.get("layout.gap"), "19");
+
+    // Turned on again, changes are shown at once.
+    find(&mut ui, "live preview");
+    ui.get_by_role_and_label(Role::CheckBox, "Live preview")
+        .click();
+    settle(&mut ui);
+    type_gap(&mut ui, "29");
+    assert_eq!(session.get("layout.gap"), "29");
 }
 
 /// Umbriel refuses or ignores a variant that its layout does not have, so changing the settings
@@ -688,6 +747,7 @@ fn safe05_startup_handles_already_gone_previews_and_preview_off() {
     let app = App::new(
         place.umbriel.clone(),
         place.store.clone(),
+        settings(&place.store),
         true,
         Text::new("en-US"),
     )
@@ -701,6 +761,7 @@ fn safe05_startup_handles_already_gone_previews_and_preview_off() {
     let app = App::new(
         session.place.umbriel.clone(),
         session.place.store.clone(),
+        settings(&session.place.store),
         false,
         Text::new("en-US"),
     )

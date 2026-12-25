@@ -10,11 +10,19 @@ mod worker;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use umbriel_config_core::app_settings::AppSettings;
 use umbriel_config_core::store::Store;
 use umbriel_config_core::umbriel::Umbriel;
 
 fn main() -> ExitCode {
-    let text = text::Text::from_environment();
+    let settings = match xdg("XDG_CONFIG_HOME", ".config") {
+        Some(folder) => AppSettings::load(folder.join("umbriel-config/settings.toml")),
+        None => {
+            eprintln!("{}", text::Text::of(None).get("error-no-home"));
+            return ExitCode::from(2);
+        }
+    };
+    let text = text::Text::of(settings.language.as_deref());
     let title = text.get("app-title");
     let (store, preview) = match parse(std::env::args().skip(1), &text) {
         Ok(parsed) => parsed,
@@ -40,6 +48,7 @@ fn main() -> ExitCode {
             Ok(Box::new(app::App::new(
                 Umbriel::default(),
                 store,
+                settings,
                 preview,
                 text,
             )?))
@@ -72,14 +81,7 @@ fn parse(
         return Err(text.get("usage"));
     }
     let preview = config_dir.is_none();
-    let xdg = |variable: &str, fallback: &str| -> Result<PathBuf, String> {
-        match std::env::var_os(variable).map(PathBuf::from) {
-            Some(path) if path.is_absolute() => Ok(path),
-            _ => std::env::home_dir()
-                .map(|home| home.join(fallback))
-                .ok_or_else(|| text.get("error-no-home")),
-        }
-    };
+    let xdg = |variable, fallback| xdg(variable, fallback).ok_or_else(|| text.get("error-no-home"));
     let store = Store {
         config_dir: match config_dir {
             Some(folder) => folder,
@@ -91,4 +93,12 @@ fn parse(
         },
     };
     Ok((store, preview))
+}
+
+/// A folder of the user, or `None` if there is no home folder.
+fn xdg(variable: &str, fallback: &str) -> Option<PathBuf> {
+    match std::env::var_os(variable).map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Some(path),
+        _ => std::env::home_dir().map(|home| home.join(fallback)),
+    }
 }

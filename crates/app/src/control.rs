@@ -505,7 +505,7 @@ impl Field<'_> {
         dragged.or(typed)
     }
 
-    fn menu(
+    pub(crate) fn menu(
         &self,
         ui: &mut egui::Ui,
         current: &str,

@@ -21,6 +21,7 @@ pub enum Job {
         generation: u64,
         seq: u64,
         path: Vec<String>,
+        /// The path in the schema, which has the name to show.
         setting: String,
         shown: Value,
         applied: Option<Value>,

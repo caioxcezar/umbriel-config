@@ -1,5 +1,8 @@
 # Window text and messages. Text in { } is filled in by the app and must stay.
 
+# The name of this language in this language. People find theirs by it in the menu of languages.
+language-name = English
+
 app-title = Umbriel settings
 # The app's entry in the menu of installed apps. After a change, also update
 # packaging/umbriel-config.desktop. A test shows the expected text.
@@ -371,6 +374,9 @@ keep-undone = Undone. Your previous settings are back.
 keep-undo-failed = Could not undo the saved changes. { $reason }
 
 backups-help = The app copies your whole configuration folder before it replaces your files. You can bring back any of these copies.
+# The checkbox beside "Backups to keep".
+backups-keep-all = Keep all
+backups-not-deleted = The old backups could not be deleted. { $reason }
 backups-none = There are no backups yet. The app makes the first one when it sets up your configuration.
 # All parts are numbers with leading zeros, such as 2026-12-23, 09:05:00.
 backup-date = { $year }-{ $month }-{ $day }, { $hour }:{ $minute }:{ $second }
@@ -399,6 +405,7 @@ restart-setting = • { $setting }
 # Added to the description of settings that wait for a restart.
 setting-needs-restart = { $description } Needs a restart of Umbriel.
 not-saved = Not saved. { $reason }
+app-settings-not-stored = Changed for now, but it could not be stored for the next start. { $reason }
 setup-done = Done.
 setup-done-backup = Done. Your files are backed up in { $folder }
 setup-failed = Could not finish. { $reason }
