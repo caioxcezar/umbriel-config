@@ -322,6 +322,9 @@ fn humanize(key: &str) -> String {
 }
 
 #[cfg(test)]
+mod desktop_entry;
+
+#[cfg(test)]
 pub mod tests {
     use std::collections::{BTreeSet, HashSet};
 
@@ -513,6 +516,7 @@ pub mod tests {
             include_str!("main.rs"),
             include_str!("sidebar.rs"),
             include_str!("text.rs"),
+            include_str!("text/desktop_entry.rs"),
         ]
         // Only strip top-level test sections; field/method `#[cfg(test)]` items are indented.
         .map(|file| file.split("\n#[cfg(test)]\n").next().unwrap())

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Umbriel settings
+Comment=Change how Umbriel looks and works
+Keywords=appearance;compositor;display;keyboard;monitor;shortcuts;wayland;windows;
+Exec=umbriel-config
+Icon=umbriel-config
+Terminal=false
+Categories=Settings;DesktopSettings;
+StartupWMClass=umbriel-config

@@ -1,6 +1,11 @@
 # Window text and messages. Text in { } is filled in by the app and must stay.
 
 app-title = Umbriel settings
+# The app's entry in the menu of installed apps. After a change, also update
+# packaging/umbriel-config.desktop. A test shows the expected text.
+desktop-comment = Change how Umbriel looks and works
+# Words people may search for, each followed by a semicolon.
+desktop-keywords = appearance;compositor;display;keyboard;monitor;shortcuts;wayland;windows;
 # Placed between the items of a list.
 list-separator = { ", " }
 
