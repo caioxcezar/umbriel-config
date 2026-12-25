@@ -258,6 +258,48 @@ fn lang01_text_of_settings_fits_in_every_language() {
     }
 }
 
+/// Values of external files are marked in the row, where others have their Reset button.
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn lang01_text_of_external_values_fits_in_every_language() {
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("external.toml");
+    let external = "[hot_corners.top_left]\nenabled = true\naction = \"overview-toggle\"\n\
+        delay_ms = 200\n\
+        [environment]\nEDITOR = \"vim\"\n\
+        [animation.beziers]\nmine = [0.1, 0.2, 0.3, 0.4]\n\
+        [animation.springs]\nsoft = { stiffness = 200.0, damping = 20.0 }\n\
+        [global_shortcuts.\"org.example.App\"]\ntoggle = \"\"\n";
+    std::fs::write(&file, external).unwrap();
+    let (_temp, store, _) = managed(&format!("[include]\nfiles = [{file:?}]\n"));
+    for language in languages() {
+        let mut check = Check::new(language, &store);
+        let mark = check.text("set-elsewhere");
+        for section in [
+            "hot_corners",
+            "environment",
+            "animation",
+            "global_shortcuts",
+        ] {
+            check.show(section);
+            let marks = check.ui.query_all_by_label_contains(&mark).count();
+            assert!(marks > 0, "{language}: no mark in {section}");
+        }
+
+        // Every setting, with each of its choices.
+        let schema = check.ui.state().schema.clone();
+        let longest = schema.options.iter().filter(|opt| opt.kind == "enum");
+        let rounds = longest.map(|opt| opt.values.len()).max().unwrap();
+        for round in 0..rounds {
+            check.ui.state_mut().loaded.effective = everything(&schema, round);
+            for section in check.ui.state().sections.clone() {
+                check.show(&section);
+            }
+        }
+        check.finish(language);
+    }
+}
+
 #[test]
 #[ignore = "needs the umbriel binary"]
 fn lang01_text_of_menus_fits_in_every_language() {

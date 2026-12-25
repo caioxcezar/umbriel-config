@@ -1434,7 +1434,9 @@ impl App {
             }
         });
         if from_elsewhere {
-            ui.weak(self.text.get("set-elsewhere"));
+            // Wider than the Reset button, whose place it takes, so it wraps there.
+            let mark = RichText::new(self.text.get("set-elsewhere")).weak();
+            ui.add(egui::Label::new(mark).wrap());
         }
         change
     }
