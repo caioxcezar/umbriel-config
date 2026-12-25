@@ -3,8 +3,15 @@
 A settings app for the [Umbriel](https://docs.noctalia.dev/umbriel/) Wayland compositor, built with
 [egui](https://github.com/emilk/egui).
 
-Early prototype: most settings can be searched, changed, reset and saved, and monitors can be dragged
-into place. Keybinds, window rules and a few other collections have no editor yet.
+![The Windows page, with sliders and checkboxes for borders, corners and blur](docs/images/windows.png)
+
+Search, change and reset Umbriel's settings, and see most changes before you save them. Drag monitors into
+place, record keyboard shortcuts, and edit window rules, workspaces, effects and animation curves without
+writing TOML. The app is available in English and Brazilian Portuguese.
+
+| Monitors | Keyboard shortcuts |
+| --- | --- |
+| ![The Monitors page, with two monitors that can be dragged into place](docs/images/monitors.png) | ![The Keyboard shortcuts page, with a list of keys and their actions](docs/images/keyboard-shortcuts.png) |
 
 Tested with Umbriel 1.1.0. With other versions, new settings appear by themselves, but may lack a
 description or an editor.
