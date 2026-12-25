@@ -39,6 +39,7 @@ fn open(temp: &tempfile::TempDir, umbriel: Umbriel, config: &str) -> (Store, Win
         "name": "DP-1", "scale": 1.0, "transform": "normal", "position": { "x": 0, "y": 0 },
         "modes": [{ "width": 1920, "height": 1080, "refresh_mhz": 60000, "current": true }],
     });
+    super::tests::made_up_session(ui.state_mut());
     ui.state_mut().monitors = vec![serde_json::from_value(monitor).unwrap()];
     ui.run();
     (store, ui)

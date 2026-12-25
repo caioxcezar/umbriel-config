@@ -1823,9 +1823,31 @@ mod tests {
 
     const ORIGINAL: &str = "# note\n[appearance]\nprefer_no_csd = false\n";
 
+    /// Replaces what the session that runs the tests has open or connected. Its window titles and
+    /// shortcut descriptions can hold any text, even characters that no font of the app has.
+    pub(super) fn made_up_session(app: &mut App) {
+        app.open_windows = vec![OpenWindow {
+            app_id: "org.example.Editor".into(),
+            title: "Notes — Editor".into(),
+        }];
+        app.open_layers = vec![OpenLayer {
+            namespace: "example-bar".into(),
+            layer: "top".into(),
+        }];
+        app.input_devices = vec![InputDevice {
+            name: "Example Touchpad".into(),
+            kinds: input_devices::DeviceKinds {
+                touchpad: true,
+                ..Default::default()
+            },
+        }];
+        app.reported_global_shortcuts.clear();
+        app.global_shortcuts_unavailable = false;
+    }
+
     fn harness(store: &Store) -> Harness<'static, App> {
         let store = store.clone();
-        Harness::builder()
+        let mut ui = Harness::builder()
             .with_size([1000.0, 1400.0])
             .build_eframe(move |cc| {
                 sidebar::install_icons(&cc.egui_ctx);
@@ -1838,7 +1860,9 @@ mod tests {
                     Text::new("en-US"),
                 )
                 .unwrap()
-            })
+            });
+        made_up_session(ui.state_mut());
+        ui
     }
 
     /// In the temporary folder of the test, never the user's own.
@@ -1919,6 +1943,7 @@ mod tests {
                 let settings = settings(&opened);
                 App::new(Umbriel::default(), opened, settings, false, marked()).unwrap()
             });
+        made_up_session(ui.state_mut());
         let check = |ui: &Harness<'static, App>| {
             let schema = &ui.state().schema;
             for node in ui.root().children_recursive() {
