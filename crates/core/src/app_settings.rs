@@ -11,6 +11,7 @@ use crate::{Error, Result};
 const LANGUAGE: &str = "language";
 const LIVE_PREVIEW: &str = "live_preview";
 const BACKUPS: &str = "backups_to_keep";
+const UPDATES: &str = "check_for_updates";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
@@ -20,6 +21,8 @@ pub struct AppSettings {
     pub live_preview: bool,
     /// How many backups to keep besides the first one. At least 1. `None` keeps all.
     pub backups_to_keep: Option<u32>,
+    /// Whether to ask GitHub for newer versions of this app.
+    pub check_for_updates: bool,
 }
 
 impl AppSettings {
@@ -42,6 +45,7 @@ impl AppSettings {
             backups_to_keep: number
                 .and_then(|number| u32::try_from(number).ok())
                 .filter(|number| *number > 0),
+            check_for_updates: stored.get(UPDATES).and_then(Value::as_bool).unwrap_or(true),
             file,
         }
     }
@@ -57,6 +61,9 @@ impl AppSettings {
         }
         if let Some(number) = self.backups_to_keep {
             table.insert(BACKUPS.into(), i64::from(number).into());
+        }
+        if !self.check_for_updates {
+            table.insert(UPDATES.into(), false.into());
         }
         let text = toml::to_string(&table).map_err(|e| Error::Internal(e.to_string()))?;
         write_atomic(&self.file, &text)
@@ -96,6 +103,22 @@ mod tests {
         settings.backups_to_keep = None;
         settings.save().unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    }
+
+    #[test]
+    fn rel06_checking_for_updates_is_on_until_turned_off() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("settings.toml");
+        let mut settings = AppSettings::load(file.clone());
+        assert!(settings.check_for_updates);
+        settings.check_for_updates = false;
+        settings.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "check_for_updates = false\n"
+        );
+        assert!(!AppSettings::load(file).check_for_updates);
+        assert!(read("check_for_updates = \"no\"\n").check_for_updates);
     }
 
     #[test]
