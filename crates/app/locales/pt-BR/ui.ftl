@@ -502,6 +502,11 @@ about-license = Licença
 about-license-name = Ler a { $license }
 close = Fechar
 
+# The row at the bottom of the window when there is a newer version of this app.
+update-available = A versão { $version } deste app está disponível.
+update-page = Abrir a página da versão
+update-dismiss = Dispensar
+
 saved = Salvo.
 # Shown above a list of settings, each on its own line as in "restart-setting".
 restart-waiting =

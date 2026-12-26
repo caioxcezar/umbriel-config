@@ -29,6 +29,7 @@ fn open(language: &'static str, store: &Store) -> Window {
             App::new(Umbriel::default(), store, settings, false, text).unwrap()
         });
     made_up_session(ui.state_mut());
+    ui.state_mut().show_made_up_update();
     // Names of installed fonts and themes can be in any script too.
     let app = ui.state_mut();
     app.installed = Rc::new(Installed {

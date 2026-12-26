@@ -45,7 +45,8 @@ chmod +x umbriel-config-*-x86_64.AppImage
 ./umbriel-config-*-x86_64.AppImage
 ```
 
-To update, download the file of the newer version.
+The app tells you when there is a newer version. For this, it uses `curl` to contact GitHub at most once a day.
+You can turn this off in **App settings**. To update, download the file of the newer version.
 
 ### Arch package
 On Arch-based systems, build and install the package. It adds "Umbriel settings" to your menu of apps.
@@ -66,7 +67,7 @@ Needs Rust 1.95 or newer and `umbriel` on `PATH`.
 cargo run -p umbriel-config
 ```
 
-To try it without touching your configuration, work on a copy. Live preview is off in this mode. The
+To try it without touching your configuration, work on a copy. Live preview and the check for new versions are off in this mode. The
 options of the app itself are still stored in `~/.config/umbriel-config`, unless you set
 `XDG_CONFIG_HOME`.
 

@@ -49,6 +49,7 @@ mod groups;
 mod keybinds;
 mod list;
 mod recorder;
+mod updates;
 
 /// How long saved monitor changes wait to be kept.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -146,6 +147,7 @@ pub struct App {
     effects: effects::State,
     lists: list::State,
     groups: groups::State,
+    updates: updates::State,
 }
 
 impl App {
@@ -254,6 +256,7 @@ impl App {
             effects: effects::State::default(),
             lists: list::State::default(),
             groups: groups::State::default(),
+            updates: updates::State::new(&store),
             umbriel,
             worker,
             watcher,
@@ -1702,6 +1705,7 @@ impl eframe::App for App {
         self.poll_worker(ctx);
         self.poll_watcher();
         self.poll_global_shortcuts_retry(ctx);
+        self.poll_updates(ctx);
         let close = ctx.input(|i| i.viewport().close_requested());
         let mut settled = true;
         if let Some(outcome) = self.trial.as_ref().and_then(Trial::expired) {
@@ -1751,6 +1755,7 @@ impl eframe::App for App {
             }
             ui.add_space(4.0);
         });
+        self.update_notice(ui);
         let mut chosen = None;
         egui::Panel::left("sections")
             .resizable(false)
@@ -2046,6 +2051,9 @@ mod tests {
                 App::new(Umbriel::default(), opened, settings, false, marked()).unwrap()
             });
         made_up_session(ui.state_mut());
+        ui.state_mut().show_made_up_update();
+        ui.run();
+        ui.get_by_label(&format!("{MARK}Dismiss"));
         let check = |ui: &Harness<'static, App>| {
             let schema = &ui.state().schema;
             for node in ui.root().children_recursive() {

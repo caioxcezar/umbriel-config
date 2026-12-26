@@ -25,3 +25,4 @@
 | 2026-12-25 | Draw the app's icon with `egui_extras` and `resvg` | The About page shows the package's own SVG file, sharp at any scale, instead of a copy as pixels |
 | 2026-12-25 | Keep our own list of settings that need a restart, checked against the documentation | The schema does not tell, and the documentation of 1.1.0 is the only source |
 | 2026-12-26 | Show config paths only while pointing at or focusing a name | Owner's decision (#66). Most people never need them, and they added a technical line to every row |
+| 2026-12-26 | Look for new versions with the installed `curl` instead of an HTTP crate | One small request a day does not justify a TLS library in the program. `curl` uses the system's certificates and proxies, and can be stopped at any time. Without it, there is only no notice |

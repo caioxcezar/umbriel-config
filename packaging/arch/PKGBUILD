@@ -7,7 +7,7 @@ arch=('x86_64')
 url='https://github.com/caioxcezar/umbriel-config'
 license=('Apache-2.0')
 # The app opens most of these libraries while it runs, so ldd and namcap do not find them.
-depends=('fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'libxkbcommon' 'umbriel' 'wayland' 'xdg-utils')
+depends=('curl' 'fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'libxkbcommon' 'umbriel' 'wayland' 'xdg-utils')
 makedepends=('cargo' 'git')
 provides=('umbriel-config')
 conflicts=('umbriel-config')
