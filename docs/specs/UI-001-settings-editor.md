@@ -27,6 +27,8 @@ must, first milestone.
   is in the general group, also settings of a newer Umbriel.
 - "Animations" (`animation`) shows `enabled`, `duration_ms` and `curve` at the top, and below them three
   groups with headings: "Windows", "Desktop" and "Curves and springs" (UI-014). See "Animations" below.
+- "Windows" (`appearance`), "Colors" (`colors`) and "Arrangement" (`layout`) show the settings directly in
+  their section at the top, and below them one group per table. See "Groups by table" below.
 - Other sections have no groups.
 - Menu choices are shown as words: `on_overflow` is "On overflow".
 - Search matches names, descriptions and paths.
@@ -79,6 +81,17 @@ the last one. Speeds are in units of the device per millisecond, without correct
   puts it in use. A custom value in the configuration always shows its editor.
 - A value the editor cannot read is kept, is shown in the menu, and "Custom…" opens it as text.
 - Unfinished edits follow the rules of UI-014.
+
+### Groups by table
+| Page | Groups, by their table in the section |
+| --- | --- |
+| Windows | "Blur" (`blur`), "Shadows" (`shadow`), "Tab bar" (`tab_bar`), "Title bar" (`title_bar`) |
+| Colors | "Borders" (`border`), "Tab bar" (`tab_bar`), "Title bar" (`title_bar`), "Overview" (`overview`) |
+| Arrangement | "Scrolling" (`scrolling`), "Splits" (`dwindle`), "Main window" (`master`), "Stacking" (`stacking`), "Tabs" (`tabs`), "Reserved space" (`struts`) |
+
+- A group holds everything in its table, also settings of a newer Umbriel. Those outside these tables are
+  shown at the top, with the general settings.
+- No group is ever hidden, because a monitor or workspace can use another arrangement.
 
 ### Animations
 | Group | Animations, by their key in `animation` |
@@ -148,6 +161,9 @@ once the whole merge gate passed with it installed.
     `UNSPECIFIED (OQ-011)`.
   - "Animations": at first "Windows" is open, the other groups and every animation are closed
     `UNSPECIFIED (OQ-012)`.
+  - "Windows" and "Colors": at first all groups are closed `UNSPECIFIED (OQ-013)`.
+  - "Arrangement": the first time the page is shown, the group of the `layout.mode` in use is open and the
+    others are closed. Choosing another mode later opens and closes nothing.
 - A dragged or typed value is saved with at most three decimals.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
@@ -236,6 +252,9 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] A setting without a name of its own shows its config path.
 - [ ] "Animations" has one row per animation, in groups, and no setting is lost.
 - [ ] The groups and rows of "Animations" open and close with pointer and keyboard, and lose no edit.
+- [ ] "Windows", "Colors" and "Arrangement" show their general settings and groups, and no setting is lost.
+- [ ] The groups of these three pages open and close with pointer and keyboard, and lose no edit.
+- [ ] "Arrangement" opens the group of the chosen mode at first, and hides none.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies
