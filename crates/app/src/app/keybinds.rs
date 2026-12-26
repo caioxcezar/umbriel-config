@@ -9,7 +9,7 @@ use umbriel_config_core::Value;
 use umbriel_config_core::keybinds::{self, Bind, Defaults, Modifier};
 use umbriel_config_core::schema::Opt;
 
-use crate::control::action::{Summary, forget_pending_of, summary};
+use crate::control::action::{Summary, forget_pending_of, move_pending, summary};
 use crate::control::{Field, Known, number_box};
 
 use super::recorder::{self, Outcome, Recording};
@@ -62,6 +62,24 @@ impl State {
         self.pending_chords.clear();
     }
 
+    /// Closes the editor too, because undone keys may belong to another shortcut now.
+    pub(crate) fn discard(&mut self) {
+        self.reset();
+        self.open = None;
+        self.next = None;
+        self.expanded.clear();
+    }
+
+    /// Forgets shortcuts that no longer exist, or else a new one with the same keys would be
+    /// taken for them.
+    fn forget_missing(&mut self, exists: impl Fn(&str) -> bool) {
+        self.open.take_if(|open| !exists(&open.chord));
+        self.next
+            .take_if(|next| next.as_ref().is_some_and(|open| !exists(&open.chord)));
+        self.expanded.retain(|chord| exists(chord));
+        self.pending_chords.retain(|chord, _| exists(chord));
+    }
+
     pub(crate) fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
@@ -71,7 +89,10 @@ impl State {
     }
 
     /// Follows a shortcut to its new keys.
-    fn renamed(&mut self, old: &str, new: &str) {
+    fn renamed(&mut self, ctx: &egui::Context, old: &str, new: &str) {
+        for (old, new) in action_keys(old).iter().zip(&action_keys(new)) {
+            move_pending(ctx, old, new);
+        }
         if self.expanded.remove(old) {
             self.expanded.insert(new.to_owned());
         }
@@ -87,6 +108,14 @@ impl State {
             rec.target = RecordTarget::Existing(new.to_owned());
         }
     }
+}
+
+/// The names of a shortcut's action pickers, on press and on release.
+fn action_keys(chord: &str) -> [String; 2] {
+    [
+        format!("keybinds.action.{chord}"),
+        format!("keybinds.release.{chord}"),
+    ]
 }
 
 struct NewShortcut {
@@ -106,11 +135,14 @@ impl App {
         if self.finish {
             self.keybinds.reset();
         }
+        let table = self.loaded.owned.get("keybinds").and_then(Value::as_table);
+        self.keybinds
+            .forget_missing(|chord| table.is_some_and(|table| table.contains_key(chord)));
         let editable = self.editable();
         let defaults = Defaults::from_schema(&self.schema);
         let external_chords = self.external_chords();
         let mod_key = keybinds::mod_key(&self.loaded.owned, &self.saved, &self.loaded.effective);
-        if editable && self.resolve_pending_chords(&external_chords, mod_key) {
+        if editable && self.resolve_pending_chords(ui.ctx(), &external_chords, mod_key) {
             ui.ctx().request_repaint();
         }
 
@@ -210,7 +242,7 @@ impl App {
                 }
             }
 
-            if editable && self.resolve_pending_chords(&external_chords, mod_key) {
+            if editable && self.resolve_pending_chords(ui.ctx(), &external_chords, mod_key) {
                 ui.ctx().request_repaint();
             }
         }
@@ -325,7 +357,12 @@ impl App {
 
     /// Applies any pending chord edits whose conflict has since been resolved, and drops stale
     /// entries whose original chord no longer exists. Returns `true` if any shortcut was renamed.
-    fn resolve_pending_chords(&mut self, external_chords: &[String], mod_key: Modifier) -> bool {
+    fn resolve_pending_chords(
+        &mut self,
+        ctx: &egui::Context,
+        external_chords: &[String],
+        mod_key: Modifier,
+    ) -> bool {
         if self.keybinds.pending_chords.is_empty() {
             return false;
         }
@@ -369,7 +406,7 @@ impl App {
                     && keybinds::rename(&mut self.loaded.owned, &chord, candidate, mod_key)
                 {
                     self.keybinds.pending_chords.remove(&chord);
-                    self.keybinds.renamed(&chord, candidate);
+                    self.keybinds.renamed(ctx, &chord, candidate);
                     pass_changed = true;
                     changed = true;
                 }
@@ -654,6 +691,7 @@ impl App {
         let mut new_full_chord: Option<String> = None;
         let mut remove = false;
         let target = RecordTarget::Existing(chord.to_owned());
+        let [action_key, release_key] = action_keys(chord);
 
         ui.add_enabled_ui(editable, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -738,7 +776,6 @@ impl App {
             // Press action picker (UI-004). Its name is above it, so that it always fits.
             let action_label = ui.label(self.text.get("shortcut-action")).id;
             ui.horizontal_top(|ui| {
-                let action_key = format!("keybinds.action.{chord}");
                 let field = Field {
                     opt,
                     key: &action_key,
@@ -920,10 +957,9 @@ impl App {
                     // On release action (UI-004).
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label(self.text.get("shortcut-release")).id;
-                        let key = format!("keybinds.release.{chord}");
                         let field = Field {
                             opt,
-                            key: &key,
+                            key: &release_key,
                             label,
                             text: &self.text,
                             known,
@@ -955,6 +991,9 @@ impl App {
 
         if remove {
             keybinds::remove(&mut self.loaded.owned, chord);
+            for key in [&action_key, &release_key] {
+                forget_pending_of(ui.ctx(), key);
+            }
             self.keybinds.expanded.remove(chord);
             self.keybinds.pending_chords.remove(chord);
             if self
@@ -985,7 +1024,7 @@ impl App {
         if let Some(new_chord) = new_full_chord
             && keybinds::rename(&mut self.loaded.owned, chord, &new_chord, mod_key)
         {
-            self.keybinds.renamed(chord, &new_chord);
+            self.keybinds.renamed(ui.ctx(), chord, &new_chord);
         }
     }
 
@@ -2434,5 +2473,120 @@ mod tests {
             ui.get_all_by_label("Cancel").last().unwrap().click();
             ui.run();
         }
+    }
+
+    /// Adds a shortcut with the form's own action, "Open the overview".
+    fn add_shortcut(ui: &mut Window, chord: &str) {
+        ui.get_by_label("Add shortcut").click();
+        ui.run();
+        // The form stands above the editor.
+        ui.get_all_by(|node| {
+            node.role() == Role::TextInput && node.label().as_deref() == Some("Shortcut")
+        })
+        .next()
+        .unwrap()
+        .click();
+        ui.run();
+        ui.event(egui::Event::Text(chord.into()));
+        ui.run();
+        ui.get_by_label("Add").click();
+        ui.run();
+        assert!(binds(ui).get(chord).is_some(), "{chord}");
+    }
+
+    /// Types other keys for the open shortcut.
+    fn retype(ui: &mut Window, chord: &str) {
+        ui.get_by_role_and_label(Role::TextInput, "Shortcut")
+            .click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text(chord.into()));
+        ui.key_press(egui::Key::Enter);
+        ui.run();
+        assert!(binds(ui).get(chord).is_some(), "{chord}");
+    }
+
+    const TWO: &str = "[keybinds]\n\
+        \"Mod+F\" = \"window-toggle-fullscreen\"\n\
+        \"Mod+Q\" = \"window-close\"\n";
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look16_new_shortcut_does_not_take_the_place_of_one_that_is_gone() {
+        for gone in ["removed", "discarded"] {
+            let (_temp, _store, mut ui) = open_keybinds(TWO);
+            open_row(&mut ui, "Mod+Q");
+            ui.get_by_label("More options").click();
+            ui.run();
+            let chord = if gone == "removed" {
+                ui.get_by_label("Remove Mod+Q").click();
+                "Mod+Q"
+            } else {
+                retype(&mut ui, "Mod+W");
+                ui.get_by_label("Discard").click();
+                "Mod+W"
+            };
+            ui.run();
+            assert!(binds(&ui).get(chord).is_none(), "{gone}");
+
+            add_shortcut(&mut ui, chord);
+            let remove = format!("Remove {chord}");
+            assert!(ui.query_by_label(&remove).is_none(), "{gone}");
+            // It is not among the windows, where the old one was.
+            let top = |label: &str| ui.get_by_label(label).rect().top();
+            let new = top(&format!("{chord}: Open the overview"));
+            let windows = top("Mod+F: Fullscreen on or off");
+            let heading = ui
+                .get_by_role_and_label(Role::Label, "Overview")
+                .rect()
+                .top();
+            assert_eq!(new > windows, heading > windows, "{gone}");
+            assert!(new > heading, "{gone}");
+
+            open_row(&mut ui, chord);
+            assert!(ui.query_by_label("Hide options").is_none(), "{gone}");
+            ui.get_by_label("More options");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look16_discard_closes_an_editor_whose_keys_belong_to_another_shortcut_again() {
+        let (_temp, _store, mut ui) = open_keybinds(TWO);
+        open_row(&mut ui, "Mod+F");
+        ui.get_by_label("Remove Mod+F").click();
+        ui.run();
+        open_row(&mut ui, "Mod+Q");
+        retype(&mut ui, "Mod+F");
+        ui.get_by_label("Discard").click();
+        ui.run();
+        assert_eq!(binds(&ui).len(), 2);
+        assert!(ui.query_by_label("Remove Mod+F").is_none());
+        assert!(ui.query_by_label("Remove Mod+Q").is_none());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look16_unfinished_choice_follows_its_shortcut_and_goes_with_it() {
+        let config = "[keybinds]\n\"Mod+Q\" = \"overview-open\"\n";
+        // Removed: a new shortcut with the same keys and action starts without it.
+        let (_temp, _store, mut ui) = open_keybinds(config);
+        open_row(&mut ui, "Mod+Q");
+        pick_program(&mut ui, "Open the overview");
+        ui.get_by_label("Remove Mod+Q").click();
+        ui.run();
+        add_shortcut(&mut ui, "Mod+Q");
+        open_row(&mut ui, "Mod+Q");
+        assert!(ui.query_by_label(INCOMPLETE).is_none());
+
+        // Given other keys: it moves along, and nothing is left for the old keys.
+        pick_program(&mut ui, "Open the overview");
+        retype(&mut ui, "Mod+W");
+        ui.get_by_label(INCOMPLETE);
+        ui.get_by_label_contains("Mod+W: ").click();
+        ui.run();
+        add_shortcut(&mut ui, "Mod+Q");
+        open_row(&mut ui, "Mod+Q");
+        assert!(ui.query_by_label(INCOMPLETE).is_none());
     }
 }

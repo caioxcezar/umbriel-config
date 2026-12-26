@@ -984,7 +984,7 @@ impl App {
             return;
         }
         control::action::forget_pending(ctx);
-        self.keybinds.reset();
+        self.keybinds.discard();
         self.global_shortcuts.reset();
         self.environment.reset();
         self.curves.reset();

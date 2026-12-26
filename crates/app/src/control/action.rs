@@ -485,6 +485,18 @@ pub fn forget_pending_of(ctx: &egui::Context, key: &str) {
     ctx.data_mut(|d| d.remove::<Pending>(pending_id(key)));
 }
 
+/// Lets the choice of one picker that was not used yet follow its setting to a new name.
+pub fn move_pending(ctx: &egui::Context, old: &str, new: &str) {
+    ctx.data_mut(|d| {
+        let pending = d.get_temp::<Pending>(pending_id(old));
+        d.remove::<Pending>(pending_id(old));
+        d.remove::<Pending>(pending_id(new));
+        if let Some(pending) = pending {
+            d.insert_temp(pending_id(new), pending);
+        }
+    });
+}
+
 /// Forgets all choices that were not used yet, also those of pickers that are not shown.
 pub fn forget_pending(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_by_type::<Pending>());
