@@ -11,6 +11,7 @@ marker and move the entry to Resolved with the date. Never reuse an ID.
 | OQ-010 | REL-001 | Should there be a package in the AUR? | No. The package in this repository builds the main branch, and tagged releases have an AppImage | Publishing is the owner's choice |
 | OQ-011 | UI-001 | Which groups of "Mouse and keyboard" are open at first? | General settings open, settings per device closed, and choices kept until the app closes | The issue only suggests it |
 | OQ-012 | UI-001 | Which groups of "Animations" are open at first? | "Windows" open, the others and every animation closed | The issue only suggests it |
+| OQ-013 | UI-001 | Which groups of "Windows" and "Colors" are open at first? | None | The issue only suggests it |
 
 ## Resolved
 

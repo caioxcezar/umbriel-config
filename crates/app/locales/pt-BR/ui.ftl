@@ -311,6 +311,38 @@ accel-point-name = { $setting }, velocidade do ponteiro no ponto { $number }
 accel-add-name = Adicionar ponto: { $setting }
 accel-remove-name = Remover o último ponto: { $setting }
 
+# The groups of the page "Windows".
+appearance-group-blur = Desfoque
+appearance-group-blur-help = Atrás de janelas e painéis transparentes.
+appearance-group-shadows = Sombras
+appearance-group-shadows-help = Atrás das janelas: suavidade e posição.
+appearance-group-tab-bar = Barra de abas
+appearance-group-tab-bar-help = Para janelas agrupadas em abas.
+appearance-group-title-bar = Barra de título
+appearance-group-title-bar-help = Tamanho, texto e botões.
+# The groups of the page "Colors".
+colors-group-borders = Bordas
+colors-group-borders-help = As linhas ao redor das janelas.
+colors-group-tab-bar = Barra de abas
+colors-group-tab-bar-help = As abas, o texto delas e a barra.
+colors-group-title-bar = Barra de título
+colors-group-title-bar-help = A barra, o texto e os botões dela.
+colors-group-overview = Visão geral
+colors-group-overview-help = O fundo, os espaços e os indicadores de teclas.
+# The groups of the page "Arrangement".
+layout-group-scrolling = Rolagem
+layout-group-scrolling-help = Para janelas em uma faixa que rola.
+layout-group-splits = Divisões
+layout-group-splits-help = Para janelas que dividem o espaço.
+layout-group-main-window = Janela principal
+layout-group-main-window-help = Para uma janela principal ao lado das outras.
+layout-group-stacking = Empilhamento
+layout-group-stacking-help = Para janelas posicionadas livremente.
+layout-group-tabs = Abas
+layout-group-tabs-help = Como se comportam as janelas agrupadas em abas.
+layout-group-reserved-space = Espaço reservado
+layout-group-reserved-space-help = Mantido vazio nas bordas da tela.
+
 # The groups of the page "Animations".
 animation-group-windows = Janelas
 animation-group-windows-help = Abrir, fechar, mover, bordas e mais.
