@@ -22,6 +22,12 @@ set = Set
 reset = Reset
 not-set = Not set
 set-elsewhere = Set by another file
+# Read out by screen readers. { $setting } is a name such as "Top left corner action" and { $control }
+# the text of a button or field that belongs to it, such as "Reset".
+control-name = { $setting }: { $control }
+# In the row of a screen corner.
+corner-action = Action
+corner-delay = Delay in milliseconds
 set-separately = Set for each direction below
 automatic = Automatic
 custom = Custom…

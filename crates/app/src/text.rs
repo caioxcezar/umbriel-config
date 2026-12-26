@@ -651,6 +651,7 @@ pub mod tests {
             include_str!("app/animations.rs"),
             include_str!("app/app_settings.rs"),
             include_str!("app/backups.rs"),
+            include_str!("app/corners.rs"),
             include_str!("app/curves.rs"),
             include_str!("app/effects.rs"),
             include_str!("app/environment.rs"),

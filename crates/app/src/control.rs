@@ -165,6 +165,8 @@ pub struct Field<'a> {
     pub finish: bool,
     /// Set when an edit is still waiting to be finished.
     pub unfinished: &'a Cell<bool>,
+    /// The name of the setting, where the accessible names of all its controls include it.
+    pub full_name: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -346,19 +348,34 @@ pub fn default(opt: &Opt) -> Option<Value> {
     fits.then_some(value)
 }
 
-/// How wide the name of a setting may be. Leaves room for the widest control and the button after
-/// it, whose text is longer in some languages.
+/// How wide the name of a setting may be. Leaves room for its control.
 pub(crate) fn name_width(ui: &egui::Ui, button: &str) -> f32 {
+    ui.available_width() - control_width(ui, button)
+}
+
+/// Room for the widest control and the button after it, whose text is longer in some languages.
+pub(crate) fn control_width(ui: &egui::Ui, button: &str) -> f32 {
     const CONTROL: f32 = 316.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let text = ui
         .painter()
         .layout_no_wrap(button.to_owned(), font, egui::Color32::PLACEHOLDER);
-    let button = text.size().x + 2.0 * ui.spacing().button_padding.x;
-    ui.available_width() - CONTROL - button
+    CONTROL + text.size().x + 2.0 * ui.spacing().button_padding.x
 }
 
 impl Field<'_> {
+    /// Adds the name of the setting to the accessible name of one of its controls, where needed.
+    pub fn name_in_full(&self, response: &egui::Response, control: &str) {
+        let Some(setting) = self.full_name else {
+            return;
+        };
+        let variables = [("setting", setting), ("control", control)];
+        let name = self.text.with("control-name", &variables);
+        response
+            .ctx
+            .accesskit_node_builder(response.id, |node| node.set_label(name));
+    }
+
     /// Shows the control. Returns the new value once the user finishes changing it, so that
     /// dragging or typing does not send every intermediate value.
     pub fn show(&self, ui: &mut egui::Ui, current: &Value) -> Option<Value> {
@@ -765,17 +782,23 @@ impl Field<'_> {
                 ui.horizontal(|ui| {
                     let place = chosen.iter().position(|v| v == value);
                     let mut on = place.is_some();
-                    if ui.checkbox(&mut on, self.choice(value)).changed() {
+                    let name = self.choice(value);
+                    let choice = ui.checkbox(&mut on, &name);
+                    self.name_in_full(&choice, &name);
+                    if choice.changed() {
                         if on {
                             new.push(value.clone());
                         } else {
                             new.retain(|v| v != value);
                         }
                     }
-                    if let Some(place) = place.filter(|place| ordered && *place > 0)
-                        && ui.small_button(self.text.get("move-earlier")).clicked()
-                    {
-                        new.swap(place, place - 1);
+                    if let Some(place) = place.filter(|place| ordered && *place > 0) {
+                        let name = self.text.get("move-earlier");
+                        let earlier = ui.small_button(&name);
+                        self.name_in_full(&earlier, &name);
+                        if earlier.clicked() {
+                            new.swap(place, place - 1);
+                        }
                     }
                 });
             }

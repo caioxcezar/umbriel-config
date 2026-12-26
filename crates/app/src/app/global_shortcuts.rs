@@ -578,6 +578,7 @@ impl App {
                         monitor: None,
                         finish: self.finish,
                         unfinished: &self.unfinished,
+                        full_name: None,
                     };
                     let displayed = if enabled {
                         shortcut.displayed_chord()

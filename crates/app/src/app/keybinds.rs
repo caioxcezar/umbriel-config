@@ -311,6 +311,7 @@ impl App {
                     monitor: None,
                     finish: self.finish,
                     unfinished: &self.unfinished,
+                    full_name: None,
                 };
                 if let Some(submap) = submap_picker(&field, ui, &draft.submap, &self.text, false) {
                     draft.submap = submap;
@@ -358,6 +359,7 @@ impl App {
                         monitor: None,
                         finish: self.finish,
                         unfinished: &self.unfinished,
+                        full_name: None,
                     };
                     if let Some(action) = field.action(ui, &draft.action) {
                         draft.action = action;
@@ -451,6 +453,7 @@ impl App {
                     monitor: None,
                     finish: self.finish,
                     unfinished: &self.unfinished,
+                    full_name: None,
                 };
                 if let Some(typed) = field.line(ui, "keys", &displayed_keys) {
                     let typed = typed.trim().to_owned();
@@ -506,6 +509,7 @@ impl App {
                     monitor: None,
                     finish: self.finish,
                     unfinished: &self.unfinished,
+                    full_name: None,
                 };
                 if let Some(current_action) = &bind.action {
                     if let Some(updated) = field.action(ui, current_action) {
@@ -621,6 +625,7 @@ impl App {
                             monitor: None,
                             finish: self.finish,
                             unfinished: &self.unfinished,
+                            full_name: None,
                         };
                         if let Some(chosen) = submap_picker(
                             &field,
@@ -670,6 +675,7 @@ impl App {
                             monitor: None,
                             finish: self.finish,
                             unfinished: &self.unfinished,
+                            full_name: None,
                         };
                         if let Some(chosen) =
                             submap_picker(&field, ui, &bind.submap, &self.text, true)
@@ -706,6 +712,7 @@ impl App {
                             monitor: None,
                             finish: self.finish,
                             unfinished: &self.unfinished,
+                            full_name: None,
                         };
                         let range = defaults.cooldown_min..=defaults.cooldown_max;
                         let unit = self.text.get("shortcut-cooldown-unit");
@@ -741,6 +748,7 @@ impl App {
                             monitor: None,
                             finish: self.finish,
                             unfinished: &self.unfinished,
+                            full_name: None,
                         };
                         if let Some(current_release) = &bind.release {
                             if let Some(updated) = field.action(ui, current_release) {

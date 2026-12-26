@@ -109,7 +109,10 @@ fn key01_a_corner_action_is_found_by_name_and_saved() {
 
     pick(&mut ui, "Show the desktop");
     assert_eq!(action(&ui), "workspace-toggle-show-desktop");
-    assert!(ui.query_by_label("Search actions").is_none());
+    assert!(
+        ui.query_by_label("Top left corner action: Search actions")
+            .is_none()
+    );
     click(&mut ui, "Save");
     ui.get_by_label("Saved.");
     let saved = store.load().unwrap().owned;
@@ -131,14 +134,21 @@ fn key01_running_a_program_asks_for_the_command() {
     enter(&mut ui, "  foot -e \"a b\"  $HOME ");
     assert_eq!(action(&ui), "spawn foot -e \"a b\"  $HOME");
     assert!(ui.query_by_label(INCOMPLETE).is_none());
-    assert!(ui.query_by_label("Cancel").is_none());
+    assert!(
+        ui.query_by_label("Top left corner action: Cancel")
+            .is_none()
+    );
 }
 
 #[test]
 #[ignore = "needs the umbriel binary"]
 fn key01_an_unfinished_choice_can_be_cancelled_or_left() {
     let (_temp, _store, mut ui) = corner("overview-open");
-    for leave in ["Cancel", "Discard", "Graphics cards"] {
+    for leave in [
+        "Top left corner action: Cancel",
+        "Discard",
+        "Graphics cards",
+    ] {
         pick(&mut ui, "Run a program");
         if leave == "Discard" {
             // Only possible with another change.
@@ -156,7 +166,7 @@ fn key01_an_unfinished_choice_can_be_cancelled_or_left() {
     // Text that was being written when the user cancelled is not used either.
     pick(&mut ui, "Run a program");
     write(&mut ui, "foot");
-    click(&mut ui, "Cancel");
+    click(&mut ui, "Top left corner action: Cancel");
     assert_eq!(action(&ui), "overview-open");
     assert!(ui.query_by_label(INCOMPLETE).is_none());
 
@@ -191,7 +201,10 @@ fn key01_workspaces_are_chosen_by_name_or_position() {
     menu(&mut ui, 2);
     click(&mut ui, "my web");
     assert_eq!(action(&ui), "workspace-switch 'my web'");
-    click(&mut ui, "Create it if it does not exist");
+    click(
+        &mut ui,
+        "Top left corner action: Create it if it does not exist",
+    );
     assert_eq!(action(&ui), "workspace-switch 'my web' --create");
 
     menu(&mut ui, 1);
@@ -243,13 +256,13 @@ fn key01_arrangements_take_turns_in_the_chosen_order() {
     menu(&mut ui, 1);
     click(&mut ui, "Take turns");
     assert_eq!(action(&ui), "workspace-set-layout toggle");
-    click(&mut ui, "Main window");
+    click(&mut ui, "Top left corner action: Main window");
     // One alone cannot take turns.
     ui.get_by_label(INCOMPLETE);
     assert_eq!(action(&ui), "workspace-set-layout toggle");
-    click(&mut ui, "Splits");
+    click(&mut ui, "Top left corner action: Splits");
     assert_eq!(action(&ui), "workspace-set-layout toggle master dwindle");
-    click(&mut ui, "Move up");
+    click(&mut ui, "Top left corner action: Move up");
     assert_eq!(action(&ui), "workspace-set-layout toggle dwindle master");
 }
 
@@ -265,7 +278,10 @@ fn key01_picking_the_same_action_keeps_its_arguments() {
         pick(&mut ui, name);
         assert_eq!(action(&ui), text);
         assert!(!ui.state().dirty());
-        assert!(ui.query_by_label("Cancel").is_none());
+        assert!(
+            ui.query_by_label("Top left corner action: Cancel")
+                .is_none()
+        );
 
         // Also on the way back from a choice that was not used.
         pick(&mut ui, "Run a program");
@@ -278,7 +294,10 @@ fn key01_picking_the_same_action_keeps_its_arguments() {
         pick(&mut ui, name);
         assert_eq!(action(&ui), text);
         assert!(!ui.state().dirty());
-        assert!(ui.query_by_label("Cancel").is_none());
+        assert!(
+            ui.query_by_label("Top left corner action: Cancel")
+                .is_none()
+        );
     }
     // An unfinished choice stays as it is, too.
     let (_temp, _store, mut ui) = corner("overview-open");
@@ -387,7 +406,10 @@ fn key01_a_known_action_can_be_written_as_text() {
     click(&mut ui, "Write it as text…");
     enter(&mut ui, "overview-open spread");
     assert_eq!(action(&ui), "overview-open spread");
-    click(&mut ui, "Show windows instead of workspaces");
+    click(
+        &mut ui,
+        "Top left corner action: Show windows instead of workspaces",
+    );
     assert_eq!(action(&ui), "overview-open");
 }
 
@@ -397,9 +419,9 @@ fn key01_a_corner_without_an_action_starts_with_one() {
     let (_temp, _store, mut ui) = managed("[layout]\ngap = 3\n");
     ui.state_mut().search = KEY.join(".");
     ui.run();
-    click(&mut ui, "Set");
+    click(&mut ui, "Top left corner action: Set");
     assert_eq!(action(&ui), "overview-open");
-    click(&mut ui, "Reset");
+    click(&mut ui, "Top left corner action: Reset");
     assert_eq!(owned(&ui, &KEY), None);
     ui.get_by_label("Not set");
 }
@@ -412,7 +434,7 @@ fn key01_long_help_leaves_room_for_reset() {
     ui.set_size(egui::vec2(960.0, 680.0));
     ui.run();
     ui.get_by_label_contains("Leave empty for the window in use.");
-    let reset = ui.get_by_label("Reset").rect();
+    let reset = ui.get_by_label("Top left corner action: Reset").rect();
     assert!(reset.right() <= 960.0, "{reset:?}");
 }
 

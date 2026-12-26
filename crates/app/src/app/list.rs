@@ -763,6 +763,7 @@ impl App {
                         monitor: None,
                         finish: self.finish,
                         unfinished: &self.unfinished,
+                        full_name: None,
                     };
                     ui.add_enabled_ui(editable, |ui| {
                         ui.spacing_mut().slider_width = 150.0;

@@ -635,7 +635,7 @@ fn key01_a_picked_action_is_previewed_and_a_refused_one_undone() {
     let session = Session::start();
     let mut ui = session.open();
     find(&mut ui, KEY);
-    ui.get_by_label("Set").click();
+    ui.get_by_label("Top left corner action: Set").click();
     settle(&mut ui);
     assert!(session.get(KEY).contains("overview-open"));
     for (typed, accepted) in [("workspace-next", true), ("no-such-action", false)] {

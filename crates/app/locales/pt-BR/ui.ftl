@@ -25,6 +25,12 @@ set = Definir
 reset = Redefinir
 not-set = Não definido
 set-elsewhere = Definido por outro arquivo
+# Read out by screen readers. { $setting } is a name such as "Top left corner action" and { $control }
+# the text of a button or field that belongs to it, such as "Reset".
+control-name = { $setting }: { $control }
+# In the row of a screen corner.
+corner-action = Ação
+corner-delay = Atraso em milissegundos
 set-separately = Definido abaixo para cada direção
 automatic = Automático
 custom = Personalizado…
