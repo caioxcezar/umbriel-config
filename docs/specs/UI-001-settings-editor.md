@@ -8,8 +8,9 @@ must, first milestone.
 
 ## 3. Layout and controls
 - Top bar: "Search all settings", "Save", "Discard", and "Unsaved changes" when there are any.
-- Left: one entry per section, with an icon, its plain name, and a short description in small type below
-  it. "Windows" (`appearance`) is open at start.
+- Left: one entry per page, with an icon, its plain name, and a short description in small type below
+  it. "Windows" (`appearance`) is open at start. A page shows one section, or a few. See "Joined
+  sections" below.
 - Section icons come from Phosphor and are chosen in `crates/app/src/sidebar.rs`. A section from a
   newer Umbriel gets a neutral icon.
 - Right: one row per setting. Name in bold, short description below it. The control sits beside them,
@@ -31,7 +32,7 @@ must, first milestone.
   their section at the top, and below them one group per table. See "Groups by table" below.
 - "Monitors" (`output`) has groups for the settings of the chosen monitor (UI-002).
 - "Screen corners" (`hot_corners`) has one row per corner. See "Screen corners" below.
-- Other sections have no groups.
+- Other pages have no groups that open and close.
 - Menu choices are shown as words: `on_overflow` is "On overflow".
 - Search matches names, descriptions and paths.
 - Each kind of value has its own control:
@@ -83,6 +84,20 @@ the last one. Speeds are in units of the device per millisecond, without correct
   puts it in use. A custom value in the configuration always shows its editor.
 - A value the editor cannot read is kept, is shown in the menu, and "Custom…" opens it as text.
 - Unfinished edits follow the rules of UI-014.
+
+### Joined sections
+| Page | Sections, in this order |
+| --- | --- |
+| Workspaces | `workspaces`, then "Named workspaces" (`workspace`, UI-008) |
+| General | `general`, then "Laptop lid" (`events`) and "Screen sharing" (`screencast`) |
+
+- The page has the name of its first section, whose settings come first and have no heading. Each other
+  section follows below a heading with its name and description, which is always open.
+- Settings of a newer Umbriel are shown with their section.
+- Any other section has its own entry, also one from a newer Umbriel. So does a joined section when the
+  installed Umbriel lacks the section it would join.
+- Joining changes only what is shown. Each section is still saved in its own file (CFG-001).
+- A search shows what it finds without these headings.
 
 ### Groups by table
 | Page | Groups, by their table in the section |
@@ -271,6 +286,8 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] "Arrangement" opens the group of the chosen mode at first, and hides none.
 - [ ] "Screen corners" has one row per corner, whose three settings are reset and marked on their own.
 - [ ] The rows of the corners wrap in a narrow window, and every control in them names its corner.
+- [ ] Joined sections have no entry in the menu, and all their settings are on the page they join, below a heading.
+- [ ] Settings of joined sections are saved under the same paths as before.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies

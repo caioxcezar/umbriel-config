@@ -68,7 +68,10 @@ pub struct App {
     store: Store,
     schema: Schema,
     text: Text,
+    /// Every section of the configuration, which decides the files that are saved.
     sections: Vec<String>,
+    /// The sections in the menu. Their pages show the others too.
+    pages: Vec<String>,
     status: Status,
     loaded: Loaded,
     /// The owned values as they are on disk.
@@ -172,8 +175,9 @@ impl App {
         let mut sections = schema.sections();
         Text::sort(&mut schema, &mut sections);
         // A newer Umbriel may have renamed the usual one.
-        let usual = sections.iter().find(|s| *s == "appearance");
-        let section = usual.or(sections.first()).cloned().unwrap_or_default();
+        let pages = sidebar::pages(&sections);
+        let usual = pages.iter().find(|s| *s == "appearance");
+        let section = usual.or(pages.first()).cloned().unwrap_or_default();
         let mut message = String::new();
         let mut previewed = BTreeSet::new();
         if preview {
@@ -200,6 +204,7 @@ impl App {
         let preset_fields = core_effects::PresetFields::probe(&schema, &umbriel);
         let app = Self {
             sections,
+            pages,
             text,
             status,
             saved: loaded.owned.clone(),
@@ -1185,7 +1190,8 @@ impl App {
             .editable()
             .filter(|o| {
                 if words.is_empty() {
-                    return o.path.split('.').next() == Some(self.section.as_str());
+                    let section = o.path.split('.').next().unwrap_or_default();
+                    return sidebar::page(section, &self.sections) == self.section;
                 }
                 let (name, description) = self.text.setting(&o.path);
                 let text = format!("{name} {description} {}", o.path).to_lowercase();
@@ -1199,8 +1205,12 @@ impl App {
         if grouped {
             self.open_arrangement();
         }
+        let page = self.section.clone();
         let place = |opt: &Opt| match grouped {
-            true => Place::of(&opt.path),
+            true => Place {
+                joined: sidebar::joined(&page, &opt.path),
+                ..Place::of(&opt.path)
+            },
             false => Place::default(),
         };
         shown.sort_by_key(place);
@@ -1222,13 +1232,21 @@ impl App {
         let environment_shown = shows("environment");
         let is_cards = |opt: &&Opt| matches!(control::kind(opt), Some(Kind::Cards(_)));
         let last_cards = shown.iter().rfind(is_cards).map(|opt| &opt.path);
+        let mut section = None;
         let mut heading = None;
         for part in shown.chunk_by(|a, b| place(a) == place(b)) {
             let Place {
+                joined,
                 group,
                 animation,
                 corner,
             } = place(&part[0]);
+            if joined != section {
+                section = joined;
+                if let Some((_, joined)) = joined {
+                    self.section_heading(ui, joined);
+                }
+            }
             if let Some(group) = group {
                 let open = match heading {
                     Some((shown, open)) if shown == group => open,
@@ -1248,8 +1266,11 @@ impl App {
                 continue;
             }
             for opt in part {
-                // The heading of the devices already says what their list is.
-                self.setting(ui, opt, &known, group != Some(Group::Devices));
+                // The heading of the devices, or of a section that is one list, already says what
+                // the list is.
+                let titled = group != Some(Group::Devices)
+                    && joined.is_none_or(|(_, section)| section != opt.path);
+                self.setting(ui, opt, &known, titled);
                 if last_cards == Some(&opt.path) && self.all_cards_ignored() {
                     let warning = self.text.get("graphics-card-all-ignored");
                     ui.colored_label(ui.visuals().warn_fg_color, warning);
@@ -1738,7 +1759,7 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let searching = !self.search.trim().is_empty();
                     let open = (!searching).then_some(self.section.as_str());
-                    chosen = sidebar::show(ui, &self.text, &self.sections, open);
+                    chosen = sidebar::show(ui, &self.text, &self.pages, open);
                     ui.separator();
                     let own = sidebar::OWN.map(str::to_owned);
                     chosen = sidebar::show(ui, &self.text, &own, open).or(chosen.take());
@@ -1872,6 +1893,8 @@ mod graphics_cards;
 mod input_group_tests;
 #[cfg(test)]
 mod installed;
+#[cfg(test)]
+mod joined_section_tests;
 #[cfg(test)]
 mod live;
 #[cfg(test)]
@@ -2063,7 +2086,7 @@ mod tests {
             .click();
         settle(&mut ui);
         ui.state_mut().groups.open_all();
-        for section in ui.state().sections.clone() {
+        for section in ui.state().pages.clone() {
             ui.state_mut().section = section;
             ui.run();
             check(&ui);

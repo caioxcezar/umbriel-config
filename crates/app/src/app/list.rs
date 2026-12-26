@@ -1973,7 +1973,7 @@ layout.mode = "scrolling"
         ui.run();
         ui.get_by_label("Trackpad: Reverse scrolling");
 
-        ui.state_mut().section = "workspace".into();
+        ui.state_mut().section = "workspaces".into();
         ui.run();
         ui.get_by_label("Web: Window arrangement: Scrolling");
 
@@ -2802,7 +2802,7 @@ dim_behind = 0.25
 
     fn open_workspaces(config: &str) -> (tempfile::TempDir, Store, Window) {
         let (temp, store, mut ui) = managed(config);
-        ui.state_mut().section = "workspace".into();
+        ui.state_mut().section = "workspaces".into();
         ui.run();
         (temp, store, ui)
     }

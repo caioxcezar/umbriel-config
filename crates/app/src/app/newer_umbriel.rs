@@ -90,8 +90,8 @@ fn rel03_the_window_states_the_tested_versions() {
 fn rel03_unknown_settings_and_types_are_shown() {
     let (_temp, _store, mut ui) = open_newer("");
     // Without the usual first section, another one is open.
-    assert!(ui.state().sections.contains(&ui.state().section));
-    for section in ui.state().sections.clone() {
+    assert!(ui.state().pages.contains(&ui.state().section));
+    for section in ui.state().pages.clone() {
         go_to(&mut ui, &section);
         assert_eq!(count(&ui, "Nothing to show."), 0, "{section}");
     }
@@ -381,7 +381,7 @@ fn rel03_no_change_of_the_schema_breaks_the_window() {
             control::initial(opt);
         }
         let mut opened = 0;
-        for section in ui.state().sections.clone() {
+        for section in ui.state().pages.clone() {
             go_to(&mut ui, &section);
             // Opens every entry. An open one says "Hide" instead.
             for _ in 0..ui.query_all_by_label_contains("Edit ").count() {
