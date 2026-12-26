@@ -160,6 +160,11 @@ impl Text {
         (name, description)
     }
 
+    /// Whether this setting has a name of its own, and not one made from its path.
+    pub fn names(&self, path: &str) -> bool {
+        self.find(&setting_id(path), None, &[]).is_some()
+    }
+
     /// The settings that wait for a restart of Umbriel, one per line. Nothing if there are none.
     pub fn waiting(&self, settings: &[&Opt]) -> Option<String> {
         if settings.is_empty() {

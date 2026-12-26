@@ -9,12 +9,13 @@ use umbriel_config_core::curves::{
     self, Curve, CurveUsage, DEFAULT_BEZIER, DEFAULT_SPRING, NameError, Spring,
 };
 use umbriel_config_core::schema::Opt;
+use umbriel_config_core::value;
 
 use crate::control::{Known, NewCurve, number_box};
 use crate::text::Text;
 
 use super::groups::{Fold, Group};
-use super::{App, animations};
+use super::{App, animations, config_path};
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -210,7 +211,7 @@ impl App {
         let editable = self.editable();
         let (name, description) = self.text.setting(&opt.path);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(name).strong().size(15.0));
+            config_path::name(ui, RichText::new(name).strong().size(15.0), &opt.path);
             ui.add_enabled_ui(editable && self.curves.adding_bezier.is_none(), |ui| {
                 if ui.button(self.text.get("curves-bezier-add")).clicked() {
                     self.curves.adding_bezier = Some(String::new());
@@ -220,7 +221,7 @@ impl App {
         if !description.is_empty() {
             ui.label(description);
         }
-        ui.label(RichText::new(&opt.path).monospace().size(10.0).weak());
+        config_path::if_unnamed(ui, &self.text, &opt.path, &opt.path);
         ui.add_space(4.0);
 
         if editable && self.curves.adding_bezier.is_some() {
@@ -266,7 +267,7 @@ impl App {
         let editable = self.editable();
         let (name, description) = self.text.setting(&opt.path);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(name).strong().size(15.0));
+            config_path::name(ui, RichText::new(name).strong().size(15.0), &opt.path);
             ui.add_enabled_ui(editable && self.curves.adding_spring.is_none(), |ui| {
                 if ui.button(self.text.get("curves-spring-add")).clicked() {
                     self.curves.adding_spring = Some(String::new());
@@ -276,7 +277,7 @@ impl App {
         if !description.is_empty() {
             ui.label(description);
         }
-        ui.label(RichText::new(&opt.path).monospace().size(10.0).weak());
+        config_path::if_unnamed(ui, &self.text, &opt.path, &opt.path);
         ui.add_space(4.0);
 
         if editable && self.curves.adding_spring.is_some() {
@@ -977,6 +978,7 @@ fn spring_editor_panel(
         .data(|d| d.get_temp::<(Spring, ())>(draft_id))
         .map_or(current, |(spring, ())| spring);
 
+    let path = |key: &str| value::dotted(&["animation", "springs", name, key].map(str::to_owned));
     let mut commit: Option<Spring> = None;
 
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -995,7 +997,8 @@ fn spring_editor_panel(
             // Stiffness slider (logarithmic when range is wide, matching UI-001).
             let k_log = stiffness_range.1 - stiffness_range.0 >= 999.0;
             ui.horizontal(|ui| {
-                let lbl = ui.label(text.get("curves-spring-stiffness"));
+                let lbl =
+                    config_path::name(ui, text.get("curves-spring-stiffness"), &path("stiffness"));
                 let slider_resp = ui
                     .add(
                         egui::Slider::new(
@@ -1025,7 +1028,8 @@ fn spring_editor_panel(
 
             // Damping slider.
             ui.horizontal(|ui| {
-                let lbl = ui.label(text.get("curves-spring-damping"));
+                let lbl =
+                    config_path::name(ui, text.get("curves-spring-damping"), &path("damping"));
                 let slider_resp = ui
                     .add(
                         egui::Slider::new(&mut spring.damping, damping_range.0..=damping_range.1)
@@ -1061,10 +1065,10 @@ mod tests {
     use eframe::egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{By, NodeT, Queryable};
+    use umbriel_config_core::Value;
     use umbriel_config_core::curves;
     use umbriel_config_core::store::Store;
     use umbriel_config_core::umbriel::Umbriel;
-    use umbriel_config_core::{Value, value};
 
     use super::*;
     use crate::app::tests::{managed_with, settle};
