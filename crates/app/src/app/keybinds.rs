@@ -9,12 +9,13 @@ use umbriel_config_core::Value;
 use umbriel_config_core::keybinds::{self, Bind, Defaults, Modifier};
 use umbriel_config_core::schema::Opt;
 
-use crate::control::action::{Summary, summary};
+use crate::control::action::{Summary, forget_pending_of, summary};
 use crate::control::{Field, Known, number_box};
 
 use super::recorder::{self, Outcome, Recording};
 use super::{App, leave_field};
 
+const NEW_ACTION: &str = "keybinds.new.action";
 const PADDING: f32 = 6.0;
 const ARROW: f32 = 10.0;
 
@@ -119,6 +120,8 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(editable && self.keybinds.adding.is_none(), |ui| {
                 if ui.button(self.text.get("shortcuts-add")).clicked() {
+                    // The last form may have been left with an unfinished choice.
+                    forget_pending_of(ui.ctx(), NEW_ACTION);
                     self.keybinds.adding = Some(NewShortcut {
                         submap: String::new(),
                         keys: String::new(),
@@ -483,7 +486,7 @@ impl App {
                     let action_label = ui.label(self.text.get("shortcut-action")).id;
                     let field = Field {
                         opt,
-                        key: "keybinds.new.action",
+                        key: NEW_ACTION,
                         label: action_label,
                         text: &self.text,
                         known,
@@ -2333,6 +2336,103 @@ mod tests {
             let node = row.accesskit_node();
             assert_eq!(node.label().unwrap(), format!("{chord}: Close a window"));
             assert!(node.description().unwrap().contains(filter), "{filter}");
+        }
+    }
+
+    const INCOMPLETE: &str = "Not used yet, because something is missing.";
+
+    /// Picks "Run a program" in the last action picker, without writing a command.
+    fn pick_program(ui: &mut Window, now: &str) {
+        ui.get_all_by_role(Role::ComboBox)
+            .rfind(|menu| menu.value().as_deref() == Some(now))
+            .expect("an action picker")
+            .click();
+        ui.run();
+        ui.event(egui::Event::Text("Run a program".into()));
+        ui.run();
+        ui.get_by_label_contains("Run a program\n").click();
+        ui.run();
+        ui.get_by_label(INCOMPLETE);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look16_unfinished_choice_of_a_closed_shortcut_is_forgotten_with_the_section() {
+        let config = "[keybinds]\n\
+            \"Mod+Q\" = { action = \"window-close\", release = \"overview-open\" }\n\
+            \"Mod+Left\" = \"window-focus-left\"\n";
+        for now in ["Close a window", "Open the overview"] {
+            for hide in ["Mod+Q: Close a window", "Mod+Left: ", "filter"] {
+                let (_temp, _store, mut ui) = open_keybinds(config);
+                ui.state_mut().keybinds.expanded.insert("Mod+Q".into());
+                open_row(&mut ui, "Mod+Q");
+                pick_program(&mut ui, now);
+                if hide == "filter" {
+                    ui.state_mut().keybinds.filter = "left".into();
+                } else {
+                    ui.get_by_label_contains(hide).click_accesskit();
+                }
+                ui.run();
+                assert!(ui.query_by_label(INCOMPLETE).is_none(), "{now}, {hide}");
+
+                // Only closing the editor keeps it.
+                ui.state_mut().keybinds.filter.clear();
+                ui.run();
+                open_row(&mut ui, "Mod+Q");
+                ui.get_by_label(INCOMPLETE);
+                if hide == "filter" {
+                    ui.state_mut().keybinds.filter = "left".into();
+                } else {
+                    ui.get_by_label_contains(hide).click_accesskit();
+                }
+                ui.run();
+
+                for section in ["Environment", "Keyboard shortcuts"] {
+                    ui.get_by_label(section).click_accesskit();
+                    settle(&mut ui);
+                }
+                ui.state_mut().keybinds.filter.clear();
+                ui.run();
+                open_row(&mut ui, "Mod+Q");
+                assert!(ui.query_by_label(INCOMPLETE).is_none(), "{now}, {hide}");
+                assert!(!ui.state().dirty());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look16_new_shortcut_starts_without_the_last_unfinished_choice() {
+        let (_temp, _store, mut ui) = open_keybinds("[keybinds]\n\"Mod+Q\" = \"window-close\"\n");
+        for leave in ["Cancel", "section", "search"] {
+            ui.get_by_label("Add shortcut").click();
+            ui.run();
+            pick_program(&mut ui, "Open the overview");
+            match leave {
+                // The picker has a "Cancel" of its own above the one of the form.
+                "Cancel" => {
+                    ui.get_all_by_label("Cancel").last().unwrap().click();
+                    settle(&mut ui);
+                }
+                "section" => {
+                    for section in ["Environment", "Keyboard shortcuts"] {
+                        ui.get_by_label(section).click_accesskit();
+                        settle(&mut ui);
+                    }
+                }
+                _ => {
+                    ui.state_mut().search = "layout.gap".into();
+                    ui.run();
+                    ui.state_mut().search.clear();
+                    ui.run();
+                }
+            }
+            assert!(ui.state().keybinds.adding.is_none(), "{leave}");
+            ui.get_by_label("Add shortcut").click();
+            ui.run();
+            assert!(ui.query_by_label(INCOMPLETE).is_none(), "{leave}");
+            ui.get_all_by_label("Cancel").last().unwrap().click();
+            ui.run();
         }
     }
 }

@@ -1797,6 +1797,7 @@ impl eframe::App for App {
         if finish {
             // The edit was taken, so a pointer that is still down must not change it further.
             ui.ctx().stop_dragging();
+            control::action::forget_pending(ui.ctx());
         }
         if let Some(section) = chosen {
             if ["appearance", "drm", "input", "window_rule"].contains(&section.as_str()) {

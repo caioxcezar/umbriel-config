@@ -88,7 +88,7 @@ fn shown_number(value: &str, scale: f64) -> f64 {
 
 impl Field<'_> {
     pub fn action(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
-        let id = egui::Id::unique(("action", self.key));
+        let id = pending_id(self.key);
         let pending = ui
             .data(|d| d.get_temp::<Pending>(id))
             .filter(|pending| pending.base == current);
@@ -476,7 +476,16 @@ fn row(ui: &egui::Ui, name: &str, description: &str) -> LayoutJob {
     job
 }
 
-/// Forgets choices that were not used yet.
+fn pending_id(key: &str) -> egui::Id {
+    egui::Id::unique(("action", key))
+}
+
+/// Forgets the choice of one picker that was not used yet.
+pub fn forget_pending_of(ctx: &egui::Context, key: &str) {
+    ctx.data_mut(|d| d.remove::<Pending>(pending_id(key)));
+}
+
+/// Forgets all choices that were not used yet, also those of pickers that are not shown.
 pub fn forget_pending(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_by_type::<Pending>());
 }
