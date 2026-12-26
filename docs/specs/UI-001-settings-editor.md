@@ -33,7 +33,7 @@ must, first milestone.
 | Color | Button in that color, which opens the color picker, and a hex field |
 | One of a fixed set | Menu |
 | Several of a fixed set | Checkboxes, with "Move up" when the order matters |
-| Curve | Graph preview with menu of built-in and custom curves, and "Custom…" for typing (UI-014) |
+| Curve | Graph preview with a menu of built-in curves, custom curves and custom springs, which can also create one (UI-014) |
 | Pointer acceleration | Menu of "Steady", "Speeds up" and "Custom…", which opens a graph (below) |
 | Effect, monitor, resolution, color profile | Menu of what exists, and "Custom…" for typing |
 | Font | Menu of the installed fonts and "Custom…", with a box for the size |

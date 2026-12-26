@@ -17,9 +17,16 @@ should, third milestone.
     expanding vertically when a curve overshoots below `0` or above `1`.
   - Built-in curves have the shapes of Umbriel 1.1.0. Springs are drawn until they settle, for at
     most ten seconds, as Umbriel plays them.
-  - The menu lists the built-in curves, all active custom curves and custom springs (including
-    unsaved ones), and "Custom…" for typing any other Umbriel curve name or inline syntax
-    (`x1,y1,x2,y2` or `spring:damping,stiffness`).
+  - The menu has headed groups: "Built-in curves" (a selection), "Custom curves" and "Custom springs".
+    The last two hold all active ones, also unsaved ones and those of other files. A group without
+    entries is not shown. A name that a custom curve took is only listed there.
+  - A value from the configuration that is in no group, such as another built-in name,
+    `x1,y1,x2,y2` or `spring:damping,stiffness`, comes first in the menu, as the current choice. Such
+    values cannot be typed. A name in another spelling shows the entry it means, and is kept. If it
+    means a built-in curve whose name a custom one took (`ease-out` beside a custom `easeout`), it
+    is in no group.
+  - "Create curve…" and "Create spring…" end the menu. They open a dialog with a name field, "Add" and
+    "Cancel".
 
 - **Custom curves (`animation.beziers`):**
   - Inside the "Animations" section, shows the setting name, description, config path, and an
@@ -59,6 +66,9 @@ should, third milestone.
 - **Matching names:** As in Umbriel, a setting refers to a custom curve or spring whatever the case
   of its ASCII letters: `Silk` means `silk`, but `si-lk` does not. This holds for the graph, the
   in-use check, name collisions and live preview. Built-in names also ignore `-`, `_` and spaces.
+- **Creating from a menu:** "Add" creates the curve or spring, chooses it for the setting, and opens
+  its editor in "Animations", scrolled into view and with the focus on "Hide". This ends a search.
+  "Cancel", Escape or a click outside creates nothing, keeps the choice and returns to the menu.
 - **Defaults for new entries:** A new custom curve starts at `[0.25, 0.1, 0.25, 1.0]` and expands
   for editing. A new custom spring starts at `stiffness = 300.0`, `damping = 0.8` (clamped to the
   schema limits) and expands for editing.
@@ -93,6 +103,8 @@ CFG-001.
 ## 6. Acceptance criteria
 - [ ] The chosen curve is drawn.
 - [ ] Custom curves are made by dragging two handles, and springs with two sliders.
+- [ ] The curve menu is grouped, and creates curves and springs that the setting then uses.
+- [ ] A value written directly in the configuration is kept, drawn and shown as the current choice.
 - [ ] A curve that is in use cannot be removed without a warning.
 
 ## 7. Dependencies

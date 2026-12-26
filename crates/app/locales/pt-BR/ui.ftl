@@ -312,6 +312,17 @@ accel-add-name = Adicionar ponto: { $setting }
 accel-remove-name = Remover o último ponto: { $setting }
 
 curves-graph-name = Gráfico da curva { $name }
+# Headings in the menu of a curve, and its last two entries.
+curves-group-builtin = Curvas incluídas
+curves-group-custom = Curvas personalizadas
+curves-group-springs = Molas personalizadas
+curves-create = Criar curva…
+curves-create-spring = Criar mola…
+# The question for a name. { $setting } is a name such as "Default curve".
+curves-new-title = Nova curva
+curves-new-help = “{ $setting }” vai usá-la. Em seguida, você pode mudar a forma dela.
+curves-new-spring-title = Nova mola
+curves-new-spring-help = “{ $setting }” vai usá-la. Em seguida, você pode mudar como ela balança.
 curves-bezier-add = Adicionar curva
 curves-bezier-empty = Nenhuma curva personalizada ainda.
 curves-spring-add = Adicionar mola

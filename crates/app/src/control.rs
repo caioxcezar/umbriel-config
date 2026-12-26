@@ -21,27 +21,13 @@ use crate::text::Text;
 mod acceleration;
 pub mod action;
 mod color;
+mod curve;
 mod graphics;
 mod installed;
 
+pub use curve::NewCurve;
 pub use graphics::Cards;
 pub use installed::Keyboard;
-
-/// The curves worth offering out of Umbriel's fifty. Any other can be typed.
-const CURVES: &[&str] = &[
-    "linear",
-    "ease",
-    "easein",
-    "easeout",
-    "easeinout",
-    "smooth",
-    "snappy",
-    "stiff",
-    "overshoot",
-    "bouncy",
-    "bounce",
-    "elastic",
-];
 
 /// The menu entry for typing. Not a value Umbriel could accept, so it cannot collide with one.
 const CUSTOM: &str = "\n";
@@ -65,6 +51,8 @@ pub struct Known {
     pub monitors: Vec<Monitor>,
     /// Active custom curves and springs (owned and external).
     pub curves: ActiveCurves,
+    /// Set by the menu of a curve setting when the user wants to make a new one.
+    pub new_curve: Cell<Option<NewCurve>>,
     /// Kind and name of each effect preset and pool.
     effects: Vec<(String, String)>,
     /// Those of them that are pools.
@@ -146,6 +134,7 @@ impl Known {
             submaps: binds.filter_map(submap).collect(),
             monitors,
             curves: ActiveCurves::read(owned, saved, config),
+            new_curve: Cell::new(None),
             effects: all_effects,
             pools,
         }
@@ -637,17 +626,6 @@ impl Field<'_> {
         let raw = |v: &String| (v.clone(), v.clone());
         let none = || (String::new(), self.text.get("none"));
         match self.opt.format.as_deref() {
-            Some("curve") => CURVES
-                .iter()
-                .map(|v| worded(v))
-                .chain(
-                    self.known
-                        .curves
-                        .names()
-                        .into_iter()
-                        .map(|v| (v.clone(), v)),
-                )
-                .collect(),
             Some("effect") => {
                 let is_overlay = self.opt.path == "effects.preset.<name>.overlay";
                 let wanted = match self.opt.path.rsplit('.').next() {
@@ -707,24 +685,6 @@ impl Field<'_> {
         monitors
             .map(|m| (m.name.clone(), monitor_name(m)))
             .collect()
-    }
-
-    fn curve(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
-        let resolved = self.known.curves.resolve(current);
-        let graph_name = self.text.with(
-            "curves-graph-name",
-            &[("name", &self.text.setting(&self.opt.path).0)],
-        );
-        ui.horizontal(|ui| {
-            crate::app::curves::draw_curve_preview(
-                ui,
-                resolved,
-                egui::Vec2::new(56.0, 36.0),
-                &graph_name,
-            );
-            self.suggest(ui, current)
-        })
-        .inner
     }
 
     fn suggest(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {

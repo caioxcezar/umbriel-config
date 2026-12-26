@@ -1,7 +1,7 @@
 //! Animation curve evaluation, custom cubic Béziers (`animation.beziers`), custom springs
 //! (`animation.springs`), and curve usage lookup for UI-014.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use toml::{Table, Value};
@@ -366,21 +366,19 @@ impl ActiveCurves {
         Self { beziers, springs }
     }
 
-    /// All custom curve and spring names, sorted.
-    pub fn names(&self) -> Vec<String> {
-        let mut all = BTreeSet::new();
-        all.extend(self.beziers.keys().cloned());
-        all.extend(self.springs.keys().cloned());
-        all.into_iter().collect()
-    }
-
-    /// The custom curve or spring that `name` refers to. Umbriel looks at the curves first.
-    pub fn custom(&self, name: &str) -> Option<Curve> {
+    /// The custom curve or spring that `name` refers to, with its name as it was defined. Umbriel
+    /// looks at the curves first.
+    pub fn find(&self, name: &str) -> Option<(&str, Curve)> {
         let bezier = self.beziers.iter().find(|(own, _)| same_name(name, own));
         let spring = || self.springs.iter().find(|(own, _)| same_name(name, own));
         bezier
-            .map(|(_, &pts)| Curve::Bezier(pts))
-            .or_else(|| spring().map(|(_, &spring)| Curve::Spring(spring)))
+            .map(|(own, &pts)| (own.as_str(), Curve::Bezier(pts)))
+            .or_else(|| spring().map(|(own, &spring)| (own.as_str(), Curve::Spring(spring))))
+    }
+
+    /// The custom curve or spring that `name` refers to.
+    pub fn custom(&self, name: &str) -> Option<Curve> {
+        self.find(name).map(|(_, curve)| curve)
     }
 
     /// Resolves a curve name or inline expression against these custom curves and Umbriel's
@@ -419,17 +417,26 @@ pub fn parse_inline(text: &str) -> Option<Curve> {
     None
 }
 
+/// A built-in name without what Umbriel ignores in it: case, `-`, `_` and spaces.
+fn builtin_key(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Whether both are spellings of the same built-in name.
+pub fn same_builtin(a: &str, b: &str) -> bool {
+    builtin_key(a) == builtin_key(b)
+}
+
 /// Resolves a built-in Umbriel curve name (ignoring case, `-`, `_` and spaces).
 ///
 /// Umbriel does not report these shapes, so they are copied from `src/core/animation.cpp` of
 /// Umbriel 1.1.0.
 pub fn resolve_builtin(name: &str) -> Option<Curve> {
-    let key: String = name
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, '-' | '_' | ' '))
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
+    let key = builtin_key(name);
     let spring = |damping, stiffness| Curve::Spring(Spring { stiffness, damping });
     Some(match key.as_str() {
         "linear" => Curve::Bezier([0.0, 0.0, 1.0, 1.0]),
@@ -876,7 +883,14 @@ mod tests {
         assert_eq!(round3(f64::MAX), f64::MAX);
 
         let active = ActiveCurves::read(&owned, &saved, &effective);
-        assert_eq!(active.names(), vec!["ext_bez", "silk", "snap"]);
+        let found = |name: &str| active.find(name).map(|(own, _)| own.to_owned());
+        assert_eq!(found("ext_bez").as_deref(), Some("ext_bez"));
+        // By its name as it was defined, however the setting spells it.
+        assert_eq!(found("Silk").as_deref(), Some("silk"));
+        assert_eq!(found("SNAP").as_deref(), Some("snap"));
+        assert_eq!(found("si-lk"), None);
+        assert!(same_builtin("Ease-Out", "easeout"));
+        assert!(!same_builtin("easein", "easeout"));
 
         remove_bezier(&mut owned, "silk");
         remove_spring(&mut owned, "snap");

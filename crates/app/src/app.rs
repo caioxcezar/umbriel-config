@@ -1258,6 +1258,9 @@ impl App {
                 ui.colored_label(ui.visuals().warn_fg_color, warning);
             }
         }
+        if let Some(new) = known.new_curve.take() {
+            self.create_curve(new);
+        }
         self.close_group(ui.ctx());
         // Searching also covers the options of this app.
         let found = !words.is_empty() && self.app_settings(ui, &words);
@@ -1741,6 +1744,7 @@ impl eframe::App for App {
         self.show_license(&ui.ctx().clone());
         self.ask_to_restore(&ui.ctx().clone());
         self.ask_to_remove_curve(&ui.ctx().clone());
+        self.ask_for_curve_name(&ui.ctx().clone());
         self.ask_to_keep(&ui.ctx().clone());
         self.close(&ui.ctx().clone());
     }
@@ -1796,6 +1800,8 @@ mod actions;
 mod app_settings_tests;
 #[cfg(test)]
 mod color_picker;
+#[cfg(test)]
+mod curve_menu_tests;
 #[cfg(test)]
 mod graphics_cards;
 #[cfg(test)]
@@ -2015,6 +2021,21 @@ mod tests {
         ui.get_by_label(&format!("{MARK}Saturation and brightness"));
         check(&ui);
         ui.key_press(egui::Key::Escape);
+        ui.run();
+        // The menu of a curve, and the question for the name of a new one.
+        let path = ["animation", "curve"].map(str::to_owned);
+        value::set(&mut ui.state_mut().loaded.owned, &path, "linear".into());
+        ui.state_mut().search = "animation.curve".into();
+        for entry in ["Create curve…", "Create spring…"] {
+            ui.run();
+            ui.get_by_role(egui::accesskit::Role::ComboBox).click();
+            ui.run();
+            check(&ui);
+            ui.get_by_label(&format!("{MARK}{entry}")).click();
+            ui.run();
+            check(&ui);
+            ui.get_by_label(&format!("{MARK}Cancel")).click();
+        }
         ui.run();
         // The list of actions, and the arguments of some.
         ui.state_mut().search = "hot_corners.top_left.action".into();

@@ -15,7 +15,8 @@ use super::tests::{close_window, closes, settings, settle};
 use super::*;
 
 const CONFIG: &str = "[general]\nxwayland = false\n[layout]\ngap = 3\n\
-                      [animation]\ncurve = \"easeout\"\n[input.mouse]\nscroll_factor = 2.0\n";
+                      [animation]\ncurve = \"easeout\"\n[input.mouse]\nscroll_factor = 2.0\n\
+                      [overview]\nshortcut_keys = \"asdf\"\n";
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Everything a session may touch, inside one temporary folder.
@@ -370,27 +371,24 @@ fn safe02_closing_after_the_question_leaves_no_override() {
     }
 }
 
+/// A typed setting in which Umbriel refuses to have the same key twice.
+const SHORTCUT_KEYS: &str = "overview.shortcut_keys";
+
 /// Closing finishes the edit. A refusal must be seen, so the window stays.
 #[test]
 #[ignore = "needs the umbriel binary"]
 fn safe02_refusal_of_an_edit_in_progress_keeps_the_window_open() {
     let session = Session::start();
     let mut ui = session.open();
-    find(&mut ui, "animation.curve");
-    ui.get_by_role(Role::ComboBox).click();
-    ui.run();
-    ui.get_by_label("Custom…").scroll_to_me();
-    ui.run();
-    ui.get_by_label("Custom…").click();
-    ui.run();
+    find(&mut ui, SHORTCUT_KEYS);
     ui.get_all_by_role(Role::TextInput).last().unwrap().click();
     ui.run();
     ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    ui.event(egui::Event::Text("no-such-curve".into()));
+    ui.event(egui::Event::Text("zz".into()));
     ui.run();
     assert!(!close_window(&mut ui));
     let message = ui.state().message.clone();
-    assert!(message.contains("no-such-curve"), "{message}");
+    assert!(message.contains("duplicate key"), "{message}");
     ui.get_by_label(&message);
     assert!(!ui.state().dirty());
     // With the reason shown and nothing left to save, the next attempt closes.
@@ -402,30 +400,23 @@ fn safe02_refusal_of_an_edit_in_progress_keeps_the_window_open() {
 fn safe01_refused_value_is_undone_with_the_reason() {
     let session = Session::start();
     let mut ui = session.open();
-    let before = session.get("animation.curve");
-    find(&mut ui, "animation.curve");
-    ui.get_by_role(Role::ComboBox).click();
-    ui.run();
-    // It is at the end of a menu that scrolls.
-    ui.get_by_label("Custom…").scroll_to_me();
-    ui.run();
-    ui.get_by_label("Custom…").click();
-    ui.run();
+    assert_eq!(session.get(SHORTCUT_KEYS), "asdf");
+    find(&mut ui, SHORTCUT_KEYS);
     // The first text field is the search.
     ui.get_all_by_role(Role::TextInput).last().unwrap().click();
     ui.run();
-    type_over(&mut ui, "no-such-curve");
+    type_over(&mut ui, "zz");
 
     let message = ui.state().message.clone();
     assert!(message.contains("Umbriel refused"), "{message}");
-    assert!(message.contains("no-such-curve"), "{message}");
+    assert!(message.contains("duplicate key"), "{message}");
     ui.get_by_label(&message);
     // The control shows the old value again, and there is nothing to save.
-    let shown = ui.get_by_role(Role::ComboBox).value();
-    assert_eq!(shown.as_deref(), Some("Slow end"));
+    let shown = ui.get_all_by_role(Role::TextInput).last().unwrap().value();
+    assert_eq!(shown.as_deref(), Some("asdf"));
     assert!(!ui.state().dirty());
-    assert_eq!(session.get("animation.curve"), before);
-    session.assert_no_override("animation.curve");
+    assert_eq!(session.get(SHORTCUT_KEYS), "asdf");
+    session.assert_no_override(SHORTCUT_KEYS);
 }
 
 /// Without a default there is nothing to preview instead, and with nothing left to save, neither

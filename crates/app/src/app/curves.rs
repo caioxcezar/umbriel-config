@@ -10,7 +10,7 @@ use umbriel_config_core::curves::{
 };
 use umbriel_config_core::schema::Opt;
 
-use crate::control::{Known, number_box};
+use crate::control::{Known, NewCurve, number_box};
 use crate::text::Text;
 
 use super::App;
@@ -22,6 +22,11 @@ pub(crate) struct State {
     adding_bezier: Option<String>,
     adding_spring: Option<String>,
     pending_remove: Option<PendingRemove>,
+    creating: Option<Creating>,
+    /// The menu that gets the focus back once the question for a name is gone.
+    refocus: Option<egui::Id>,
+    /// A new curve or spring whose editor is not in view yet.
+    reveal: Option<String>,
 }
 
 impl State {
@@ -31,7 +36,27 @@ impl State {
         self.adding_bezier = None;
         self.adding_spring = None;
         self.pending_remove = None;
+        self.creating = None;
+        self.refocus = None;
+        self.reveal = None;
     }
+}
+
+/// The section with the editors of curves and springs.
+const SECTION: &str = "animation";
+
+/// A curve or spring that waits for its name.
+struct Creating {
+    new: NewCurve,
+    name: String,
+    /// Whether the question was shown already.
+    opened: bool,
+}
+
+/// How the user answered the question for a name.
+enum Naming {
+    Add(String),
+    Cancel,
 }
 
 struct PendingRemove {
@@ -313,87 +338,160 @@ impl App {
     }
 
     fn new_curve_form(&mut self, ui: &mut egui::Ui, is_spring: bool) {
-        let mut draft = if is_spring {
-            self.curves.adding_spring.clone().unwrap_or_default()
+        let adding = if is_spring {
+            &mut self.curves.adding_spring
         } else {
-            self.curves.adding_bezier.clone().unwrap_or_default()
+            &mut self.curves.adding_bezier
         };
-        let mut submit = false;
-        let mut cancel = false;
-
-        let validation = curves::validate_name(
-            &draft,
-            &self.loaded.owned,
-            &self.saved,
-            &self.loaded.effective,
-        );
-
+        let mut draft = adding.take().unwrap_or_default();
         let salt = if is_spring {
             "new-spring-form"
         } else {
             "new-bezier-form"
         };
-        ui.push_id(salt, |ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let label = ui.label(self.text.get("curves-name-label"));
-                    let edit = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut draft)
-                                .desired_width(180.0)
-                                .hint_text(self.text.get("curves-name-hint")),
-                        )
-                        .labelled_by(label.id);
-                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        submit = true;
-                    }
-                    ui.add_enabled_ui(validation.is_ok(), |ui| {
-                        if ui.button(self.text.get("add")).clicked() {
-                            submit = true;
-                        }
-                    });
-                    if ui.button(self.text.get("cancel")).clicked() {
-                        cancel = true;
-                    }
-                });
-                if !draft.is_empty()
-                    && let Err(NameError::Duplicate) = validation
-                {
-                    ui.label(
-                        RichText::new(self.text.get("curves-name-duplicate"))
-                            .color(ui.visuals().error_fg_color),
-                    );
+        let answer = ui
+            .push_id(salt, |ui| {
+                egui::Frame::group(ui.style())
+                    .show(ui, |ui| self.ask_name(ui, &mut draft, false))
+                    .inner
+            })
+            .inner;
+        match answer {
+            Some(Naming::Add(name)) => self.add_curve(name, is_spring),
+            Some(Naming::Cancel) => {}
+            None if is_spring => self.curves.adding_spring = Some(draft),
+            None => self.curves.adding_bezier = Some(draft),
+        }
+    }
+
+    /// A field for the name of a new curve or spring, with "Add" and "Cancel".
+    fn ask_name(&self, ui: &mut egui::Ui, draft: &mut String, focus: bool) -> Option<Naming> {
+        let mut submit = false;
+        let mut cancel = false;
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(self.text.get("curves-name-label"));
+            let edit = ui
+                .add(
+                    egui::TextEdit::singleline(draft)
+                        .desired_width(180.0)
+                        .hint_text(self.text.get("curves-name-hint")),
+                )
+                .labelled_by(label.id);
+            if focus {
+                edit.request_focus();
+            }
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                submit = true;
+            }
+            let valid = self.editable() && self.new_name(draft).is_ok();
+            ui.add_enabled_ui(valid, |ui| {
+                if ui.button(self.text.get("add")).clicked() {
+                    submit = true;
                 }
             });
-        });
-
-        if cancel {
-            if is_spring {
-                self.curves.adding_spring = None;
-            } else {
-                self.curves.adding_bezier = None;
+            if ui.button(self.text.get("cancel")).clicked() {
+                cancel = true;
             }
+        });
+        let name = self.new_name(draft);
+        if !draft.is_empty() && name == Err(NameError::Duplicate) {
+            ui.label(
+                RichText::new(self.text.get("curves-name-duplicate"))
+                    .color(ui.visuals().error_fg_color),
+            );
+        }
+        if cancel {
+            return Some(Naming::Cancel);
+        }
+        let name = name.ok().filter(|_| submit && self.editable());
+        name.map(Naming::Add)
+    }
+
+    fn new_name(&self, draft: &str) -> Result<String, NameError> {
+        curves::validate_name(
+            draft,
+            &self.loaded.owned,
+            &self.saved,
+            &self.loaded.effective,
+        )
+    }
+
+    /// Adds a curve or spring with its starting shape, and opens its editor.
+    fn add_curve(&mut self, name: String, is_spring: bool) {
+        if is_spring {
+            let initial = DEFAULT_SPRING.clamped(&self.schema);
+            curves::set_spring(&mut self.loaded.owned, &name, initial);
+            self.curves.expanded_springs.insert(name);
+        } else {
+            curves::set_bezier(&mut self.loaded.owned, &name, DEFAULT_BEZIER);
+            self.curves.expanded_beziers.insert(name);
+        }
+        self.message.clear();
+    }
+
+    /// Starts making a curve or spring that was asked for in the menu of a setting.
+    pub(super) fn create_curve(&mut self, new: NewCurve) {
+        self.curves.creating = Some(Creating {
+            new,
+            name: String::new(),
+            opened: false,
+        });
+    }
+
+    /// Asks for the name of a curve or spring made from the menu of a setting, which then uses it.
+    pub(super) fn ask_for_curve_name(&mut self, ctx: &egui::Context) {
+        if let Some(menu) = self.curves.refocus.take() {
+            ctx.memory_mut(|memory| memory.request_focus(menu));
+        }
+        if self.closing || self.trial.is_some() || self.saving || self.planning {
             return;
         }
-
-        if submit {
-            if let Ok(name) = validation {
-                if is_spring {
-                    let initial = DEFAULT_SPRING.clamped(&self.schema);
-                    curves::set_spring(&mut self.loaded.owned, &name, initial);
-                    self.curves.expanded_springs.insert(name);
-                    self.curves.adding_spring = None;
-                } else {
-                    curves::set_bezier(&mut self.loaded.owned, &name, DEFAULT_BEZIER);
-                    self.curves.expanded_beziers.insert(name);
-                    self.curves.adding_bezier = None;
-                }
-                self.message.clear();
-            }
-        } else if is_spring {
-            self.curves.adding_spring = Some(draft);
+        let Some(mut creating) = self.curves.creating.take() else {
+            return;
+        };
+        let is_spring = creating.new.is_spring;
+        let (title, help) = if is_spring {
+            ("curves-new-spring-title", "curves-new-spring-help")
         } else {
-            self.curves.adding_bezier = Some(draft);
+            ("curves-new-title", "curves-new-help")
+        };
+        let setting = self.text.setting(&creating.new.path).0;
+        let dialog = egui::Modal::new(egui::Id::unique("creating-curve")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(self.text.get(title));
+            ui.label(self.text.with(help, &[("setting", &setting)]));
+            ui.add_space(8.0);
+            self.ask_name(ui, &mut creating.name, !creating.opened)
+        });
+        creating.opened = true;
+        let cancelled = dialog.should_close();
+        match dialog.inner {
+            Some(Naming::Add(name)) => {
+                self.add_curve(name.clone(), is_spring);
+                if let Some(opt) = self.schema.option(&creating.new.path).cloned() {
+                    self.apply(ctx, &opt, &opt.segments(), Some(name.clone().into()));
+                }
+                // The setting may have been found by a search that leaves out the editor.
+                self.search.clear();
+                self.section = SECTION.into();
+                self.curves.reveal = Some(name);
+                ctx.request_repaint();
+            }
+            None if !cancelled => self.curves.creating = Some(creating),
+            // In this frame the question still keeps the focus from what is behind it.
+            _ => {
+                self.curves.refocus = Some(creating.new.menu);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Brings the editor of a curve that was just made into view, with the focus on its button.
+    fn reveal(&mut self, name: &str, row: &egui::Response, button: egui::Id) {
+        if self.curves.reveal.as_deref() == Some(name) {
+            self.curves.reveal = None;
+            row.scroll_to_me(Some(egui::Align::Center));
+            row.ctx.memory_mut(|memory| memory.request_focus(button));
         }
     }
 
@@ -418,8 +516,9 @@ impl App {
         let expanded = self.curves.expanded_beziers.contains(curve_name);
         let mut toggle_expand = false;
         let mut request_remove = false;
+        let mut button = egui::Id::NULL;
 
-        ui.push_id(("owned-bezier", curve_name), |ui| {
+        let row = ui.push_id(("owned-bezier", curve_name), |ui| {
             ui.horizontal_wrapped(|ui| {
                 let preview_label = self.text.with("curves-graph-name", &[("name", curve_name)]);
                 draw_curve_preview(
@@ -443,6 +542,7 @@ impl App {
                     )
                 };
                 let btn = ui.small_button(btn_text);
+                button = btn.id;
                 ui.ctx()
                     .accesskit_node_builder(btn.id, |node| node.set_label(btn_acc));
                 if btn.clicked() {
@@ -472,6 +572,7 @@ impl App {
             }
         });
 
+        self.reveal(curve_name, &row.response, button);
         if request_remove {
             self.request_remove_curve(curve_name, false);
         } else if toggle_expand {
@@ -493,8 +594,9 @@ impl App {
         let expanded = self.curves.expanded_springs.contains(spring_name);
         let mut toggle_expand = false;
         let mut request_remove = false;
+        let mut button = egui::Id::NULL;
 
-        ui.push_id(("owned-spring", spring_name), |ui| {
+        let row = ui.push_id(("owned-spring", spring_name), |ui| {
             ui.horizontal_wrapped(|ui| {
                 let preview_label = self
                     .text
@@ -520,6 +622,7 @@ impl App {
                     )
                 };
                 let btn = ui.small_button(btn_text);
+                button = btn.id;
                 ui.ctx()
                     .accesskit_node_builder(btn.id, |node| node.set_label(btn_acc));
                 if btn.clicked() {
@@ -563,6 +666,7 @@ impl App {
             }
         });
 
+        self.reveal(spring_name, &row.response, button);
         if request_remove {
             self.request_remove_curve(spring_name, true);
         } else if toggle_expand {
