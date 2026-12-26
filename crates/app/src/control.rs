@@ -140,6 +140,17 @@ impl Known {
         }
     }
 
+    /// Umbriel's names of the groups of actions, in its order.
+    pub fn action_groups(&self) -> Vec<&str> {
+        let mut groups: Vec<&str> = Vec::new();
+        for action in self.actions.iter() {
+            if !groups.contains(&action.group.as_str()) {
+                groups.push(&action.group);
+            }
+        }
+        groups
+    }
+
     /// Preset names (excluding pools) of the given kind.
     pub fn presets_of_kind(&self, kind: &str) -> Vec<String> {
         self.effects
