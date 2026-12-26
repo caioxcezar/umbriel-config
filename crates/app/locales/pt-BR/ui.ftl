@@ -211,6 +211,10 @@ shortcuts-help = As alterações nos atalhos são aplicadas quando você salva.
 shortcuts-add = Adicionar atalho
 shortcuts-filter = Filtrar atalhos
 shortcuts-empty = Nenhum atalho configurado.
+# Shortcuts whose action this app cannot read.
+shortcuts-group-other = Outros
+# For screen readers.
+shortcut-row-name = { $chord }: { $action }
 shortcut-chord = Atalho
 shortcut-record = Gravar
 shortcut-record-name = Gravar atalho para { $chord }

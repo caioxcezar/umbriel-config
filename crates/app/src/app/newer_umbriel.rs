@@ -188,6 +188,10 @@ scale = 20.0
         ("output", None, 3),
     ] {
         go_to(&mut ui, section);
+        if section == "keybinds" {
+            ui.get_by_label_contains("Mod+T: ").click();
+            ui.run();
+        }
         if let Some(open) = open {
             for _ in 0..ui.query_all_by_label_contains(open).count() {
                 let entries: Vec<_> = ui.query_all_by_label_contains(open).collect();

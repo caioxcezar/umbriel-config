@@ -4,7 +4,8 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, FontSelection, RichText};
 use umbriel_config_core::action::{Action, Call, Part, Slot};
 
-use super::Field;
+use super::{Field, Known};
+use crate::text::Text;
 
 const WIDTH: f32 = 280.0;
 
@@ -22,9 +23,72 @@ enum Picked {
     Text,
 }
 
+/// An action in a few words, for lists.
+pub struct Summary {
+    pub name: String,
+    /// Its arguments. Empty when it has none.
+    pub details: String,
+    /// Umbriel's name of its group. `None` for an action that cannot be read.
+    pub group: Option<String>,
+}
+
+pub fn summary(text: &Text, known: &Known, current: &str) -> Summary {
+    let on_one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some(call) = Call::parse(current, &known.actions) else {
+        return Summary {
+            name: text.get("action-custom"),
+            details: on_one_line(current),
+            group: None,
+        };
+    };
+    let mut details = Vec::new();
+    for (part, values) in call.parts().iter().zip(&call.values) {
+        details.extend(values.iter().filter(|value| !value.is_empty()).map(
+            |value| match &part.slot {
+                Slot::Word(_) if !part.optional => text.named("form", form_id(&call, call.form)),
+                Slot::Word(_) => text.named("argument", &part.id),
+                Slot::Choice(_) | Slot::Several(_) => text.named("choice", value),
+                Slot::Number { .. } => {
+                    let (scale, unit) = unit(text, &part.id);
+                    format!("{}{unit}", shown_number(value, scale))
+                }
+                Slot::Command => on_one_line(value),
+                Slot::Text => match (role(&call.action.name, &part.id), value.as_str()) {
+                    ("submap", "reset") => text.get("submap-reset"),
+                    ("effect", "off") => text.get("effect-off"),
+                    _ => value.clone(),
+                },
+            },
+        ));
+    }
+    Summary {
+        name: text.action(&call.action).0,
+        details: text.list(&details),
+        group: Some(call.action.group),
+    }
+}
+
+/// How a number is shown: what to multiply it by, and its unit.
+fn unit(text: &Text, id: &str) -> (f64, String) {
+    let (scale, unit) = match id {
+        "delta" | "fraction" => (100.0, Some("percent")),
+        "nits" => (1.0, Some("nits")),
+        "x" | "y" | "delta-x" | "delta-y" => (1.0, Some("pixels")),
+        _ => (1.0, None),
+    };
+    (
+        scale,
+        unit.map_or_else(String::new, |unit| text.named("unit", unit)),
+    )
+}
+
+fn shown_number(value: &str, scale: f64) -> f64 {
+    (value.parse::<f64>().unwrap_or_default() * scale * 10.0).round() / 10.0
+}
+
 impl Field<'_> {
     pub fn action(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
-        let id = egui::Id::unique(("action", self.key));
+        let id = pending_id(self.key);
         let pending = ui
             .data(|d| d.get_temp::<Pending>(id))
             .filter(|pending| pending.base == current);
@@ -321,15 +385,9 @@ impl Field<'_> {
         (min, max): (f64, f64),
         whole: bool,
     ) -> Option<String> {
-        let (scale, unit) = match id {
-            "delta" | "fraction" => (100.0, Some("percent")),
-            "nits" => (1.0, Some("nits")),
-            "x" | "y" | "delta-x" | "delta-y" => (1.0, Some("pixels")),
-            _ => (1.0, None),
-        };
-        let unit = unit.map_or_else(String::new, |unit| self.text.named("unit", unit));
+        let (scale, unit) = unit(self.text, id);
         // As the box shows it, so that only entering the box changes nothing.
-        let shown = (now.parse::<f64>().unwrap_or_default() * scale * 10.0).round() / 10.0;
+        let shown = shown_number(now, scale);
         let range = min * scale..=max * scale;
         let mut dragged = None;
         if max - min <= 1000.0 {
@@ -418,7 +476,28 @@ fn row(ui: &egui::Ui, name: &str, description: &str) -> LayoutJob {
     job
 }
 
-/// Forgets choices that were not used yet.
+fn pending_id(key: &str) -> egui::Id {
+    egui::Id::unique(("action", key))
+}
+
+/// Forgets the choice of one picker that was not used yet.
+pub fn forget_pending_of(ctx: &egui::Context, key: &str) {
+    ctx.data_mut(|d| d.remove::<Pending>(pending_id(key)));
+}
+
+/// Lets the choice of one picker that was not used yet follow its setting to a new name.
+pub fn move_pending(ctx: &egui::Context, old: &str, new: &str) {
+    ctx.data_mut(|d| {
+        let pending = d.get_temp::<Pending>(pending_id(old));
+        d.remove::<Pending>(pending_id(old));
+        d.remove::<Pending>(pending_id(new));
+        if let Some(pending) = pending {
+            d.insert_temp(pending_id(new), pending);
+        }
+    });
+}
+
+/// Forgets all choices that were not used yet, also those of pickers that are not shown.
 pub fn forget_pending(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_by_type::<Pending>());
 }

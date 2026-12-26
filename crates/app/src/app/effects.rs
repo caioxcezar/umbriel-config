@@ -1288,6 +1288,8 @@ mod tests {
         ui.run();
 
         // Pick `pulse` for Mod+E press action.
+        ui.get_by_label_contains("Mod+E: ").click();
+        ui.run();
         ui.get(By::new().label("Effect").role(Role::ComboBox))
             .click();
         ui.run();
@@ -1302,11 +1304,11 @@ mod tests {
         );
 
         // Expand Mod+R options and pick `audio` for its release action.
-        ui.get_all_by_label("More options").nth(1).unwrap().click();
+        ui.get_by_label_contains("Mod+R: ").click();
         ui.run();
-        ui.get_all(By::new().label("Effect").role(Role::ComboBox))
-            .nth(1)
-            .unwrap()
+        ui.get_by_label("More options").click();
+        ui.run();
+        ui.get(By::new().label("Effect").role(Role::ComboBox))
             .click();
         ui.run();
         ui.get(By::new().label("audio").role(Role::Button)).click();

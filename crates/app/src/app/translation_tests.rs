@@ -367,6 +367,8 @@ fn lang01_text_of_editors_fits_in_every_language() {
     for language in languages() {
         let mut check = Check::new(language, &store);
         check.show("keybinds");
+        check.ui.get_by_label_contains("Mod+Q: ").click();
+        check.look(false);
         check.press_all(&["shortcut-options"]);
         check.press_all(&["shortcuts-add"]);
         check.show("environment");

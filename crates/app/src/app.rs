@@ -426,7 +426,13 @@ impl App {
         let previous_saved = std::mem::take(&mut self.saved);
         let previous_effective = std::mem::take(&mut self.loaded.effective);
         match self.store.load() {
-            Ok(loaded) => self.loaded = loaded,
+            Ok(loaded) => {
+                // After a save they are the same, and the open editor stays.
+                if loaded.owned.get("keybinds") != self.loaded.owned.get("keybinds") {
+                    self.keybinds.discard();
+                }
+                self.loaded = loaded;
+            }
             Err(error) => {
                 self.saved = previous_saved;
                 self.loaded.effective = previous_effective;
@@ -984,7 +990,7 @@ impl App {
             return;
         }
         control::action::forget_pending(ctx);
-        self.keybinds.reset();
+        self.keybinds.discard();
         self.global_shortcuts.reset();
         self.environment.reset();
         self.curves.reset();
@@ -1797,6 +1803,7 @@ impl eframe::App for App {
         if finish {
             // The edit was taken, so a pointer that is still down must not change it further.
             ui.ctx().stop_dragging();
+            control::action::forget_pending(ui.ctx());
         }
         if let Some(section) = chosen {
             if ["appearance", "drm", "input", "window_rule"].contains(&section.as_str()) {

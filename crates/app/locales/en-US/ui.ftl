@@ -208,6 +208,10 @@ shortcuts-help = Changes to shortcuts apply when you save.
 shortcuts-add = Add shortcut
 shortcuts-filter = Filter shortcuts
 shortcuts-empty = No shortcuts configured.
+# Shortcuts whose action this app cannot read.
+shortcuts-group-other = Other
+# For screen readers.
+shortcut-row-name = { $chord }: { $action }
 shortcut-chord = Shortcut
 shortcut-record = Record
 shortcut-record-name = Record shortcut for { $chord }
