@@ -409,6 +409,7 @@ impl App {
                         monitor: None,
                         finish: self.finish,
                         unfinished: &self.unfinished,
+                        full_name: None,
                     };
                     ui.add_enabled_ui(editable, |ui| {
                         ui.spacing_mut().slider_width = 150.0;
@@ -1233,8 +1234,12 @@ mod tests {
         ui.state_mut().search = "hot_corners.top_left.action".into();
         ui.run();
 
-        ui.get(By::new().label("Effect").role(Role::ComboBox))
-            .click();
+        ui.get(
+            By::new()
+                .label("Top left corner action: Effect")
+                .role(Role::ComboBox),
+        )
+        .click();
         ui.run();
         ui.get(By::new().label("pulse").role(Role::Button)).click();
         settle(&mut ui);

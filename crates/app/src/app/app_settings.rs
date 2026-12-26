@@ -42,6 +42,7 @@ impl App {
                     monitor: None,
                     finish: self.finish,
                     unfinished: &self.unfinished,
+                    full_name: None,
                 };
                 match path {
                     LANGUAGE => language(ui, &field, &mut settings),

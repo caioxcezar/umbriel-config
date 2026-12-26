@@ -36,7 +36,7 @@ impl Field<'_> {
         let (mut changed, mut cancelled, mut result) = (false, false, None);
         ui.vertical(|ui| {
             // Help wraps here, so that the Reset button beside it stays in the window.
-            ui.set_max_width(WIDTH);
+            ui.set_max_width(WIDTH.min(ui.available_width()));
             let is = |call: &Option<Call>, action: &Action| {
                 call.as_ref().is_some_and(|c| c.action.name == action.name)
             };
@@ -73,7 +73,7 @@ impl Field<'_> {
                     ui.weak(self.text.get("action-incomplete"));
                 }
             } else {
-                let label = ui.label(self.text.get("action-text")).id;
+                let label = self.argument_label(ui, &self.text.get("action-text"));
                 let field = Field { label, ..*self };
                 result = field
                     .line(ui, "text", current)
@@ -81,7 +81,9 @@ impl Field<'_> {
                     .filter(|typed| !typed.is_empty());
             }
             if waiting {
-                let cancel = ui.small_button(self.text.get("cancel"));
+                let name = self.text.get("cancel");
+                let cancel = ui.small_button(&name);
+                self.name_in_full(&cancel, &name);
                 // Pressing it already takes the focus from a text field, which finishes the edit.
                 let pressed = result.is_some() && cancel.is_pointer_button_down_on();
                 cancelled |= cancel.clicked() || pressed;
@@ -109,7 +111,7 @@ impl Field<'_> {
         let id = egui::Id::unique(("action search", self.key));
         let menu = egui::ComboBox::from_id_salt((self.key, "action"))
             .selected_text(shown)
-            .width(WIDTH)
+            .width(WIDTH.min(ui.available_width()))
             // Room for the list, the search field and the last choice, so that only the list scrolls.
             .height(400.0)
             // The end of a name often tells it from others, so it must not be cut off.
@@ -128,7 +130,8 @@ impl Field<'_> {
                         .desired_width(f32::INFINITY),
                 );
                 ui.ctx()
-                    .accesskit_node_builder(search.id, |node| node.set_label(name));
+                    .accesskit_node_builder(search.id, |node| node.set_label(name.clone()));
+                self.name_in_full(&search, &name);
                 if opened {
                     search.request_focus();
                 }
@@ -210,8 +213,10 @@ impl Field<'_> {
                 Slot::Word(word) => {
                     let mut on = !now.is_empty();
                     let name = self.text.named("argument", &part.id);
-                    let clicked = ui.checkbox(&mut on, name).changed();
-                    clicked.then(|| on.then(|| word.clone()).into_iter().collect())
+                    let part = ui.checkbox(&mut on, &name);
+                    self.name_in_full(&part, &name);
+                    part.changed()
+                        .then(|| on.then(|| word.clone()).into_iter().collect())
                 }
                 Slot::Several(values) => self.argument(ui, call, &part.id, |field, ui| {
                     let new = field.pick_several(ui, now, values, true);
@@ -252,7 +257,7 @@ impl Field<'_> {
         role: &str,
         add: impl FnOnce(&Field, &mut egui::Ui) -> Option<T>,
     ) -> Option<T> {
-        let label = ui.label(self.text.named("argument", role)).id;
+        let label = self.argument_label(ui, &self.text.named("argument", role));
         let key = format!("{} {} {} {role}", self.key, call.action.name, call.form);
         let field = Field {
             label,
@@ -260,6 +265,19 @@ impl Field<'_> {
             ..*self
         };
         ui.horizontal(|ui| add(&field, ui)).inner
+    }
+
+    /// The visible name of a control, which carries it for screen readers.
+    fn argument_label(&self, ui: &mut egui::Ui, name: &str) -> egui::Id {
+        let label = ui.label(name);
+        if let Some(setting) = self.full_name {
+            let variables = [("setting", setting), ("control", name)];
+            let spoken = self.text.with("control-name", &variables);
+            // The name of a label is its value.
+            ui.ctx()
+                .accesskit_node_builder(label.id, |node| node.set_value(spoken));
+        }
+        label.id
     }
 
     fn single(&self, ui: &mut egui::Ui, action: &str, part: &Part, now: &str) -> Option<String> {

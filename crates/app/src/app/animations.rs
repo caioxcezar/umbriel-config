@@ -52,6 +52,7 @@ pub(super) fn place(path: &str) -> Place {
             return Place {
                 group: Some(group),
                 animation: Some((i, animations[i])),
+                ..Place::default()
             };
         }
     }

@@ -10,6 +10,7 @@ use umbriel_config_core::Value;
 use crate::control;
 use crate::text::Text;
 
+use super::corners::{self, Corner};
 use super::{App, animations, config_path, leave_field};
 
 /// The setting that has a group of its own.
@@ -128,6 +129,7 @@ pub(super) struct Place {
     pub group: Option<Group>,
     /// The animation it belongs to, by its place in the group and its key.
     pub animation: Option<(usize, &'static str)>,
+    pub corner: Option<Corner>,
 }
 
 impl Place {
@@ -138,6 +140,7 @@ impl Place {
             Some("input") => Group::General.into(),
             Some(animations::SECTION) => animations::place(path),
             Some("output") => of_monitor(path).map(Self::from).unwrap_or_default(),
+            Some(corners::SECTION) => corners::place(path),
             _ => of_table(path).map(Self::from).unwrap_or_default(),
         }
     }
@@ -147,7 +150,7 @@ impl From<Group> for Place {
     fn from(group: Group) -> Self {
         Self {
             group: Some(group),
-            animation: None,
+            ..Self::default()
         }
     }
 }

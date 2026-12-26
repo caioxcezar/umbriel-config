@@ -40,6 +40,7 @@ mod animations;
 mod app_settings;
 mod backups;
 mod config_path;
+mod corners;
 pub(crate) mod curves;
 mod effects;
 mod environment;
@@ -1223,7 +1224,11 @@ impl App {
         let last_cards = shown.iter().rfind(is_cards).map(|opt| &opt.path);
         let mut heading = None;
         for part in shown.chunk_by(|a, b| place(a) == place(b)) {
-            let Place { group, animation } = place(&part[0]);
+            let Place {
+                group,
+                animation,
+                corner,
+            } = place(&part[0]);
             if let Some(group) = group {
                 let open = match heading {
                     Some((shown, open)) if shown == group => open,
@@ -1236,6 +1241,10 @@ impl App {
             }
             if let Some((_, animation)) = animation {
                 self.animation(ui, animation, part, &known);
+                continue;
+            }
+            if let Some(corner) = corner {
+                self.corner(ui, corner, part, &known);
                 continue;
             }
             for opt in part {
@@ -1414,7 +1423,9 @@ impl App {
         let mut change = None;
         ui.horizontal(|ui| {
             let label = caption(ui, &self.text, &opt.path, Some(&key));
-            let field = self.field(opt, &key, label, known, monitor);
+            let mut field = self.field(opt, &key, label, known, monitor);
+            let name = self.text.setting(&opt.path).0;
+            field.full_name = corners::is_named_in_full(&opt.path).then_some(name.as_str());
             change = self.value(ui, &field, path);
         });
         ui.separator();
@@ -1444,6 +1455,7 @@ impl App {
             monitor,
             finish: self.finish,
             unfinished: &self.unfinished,
+            full_name: None,
         }
     }
 
@@ -1476,12 +1488,20 @@ impl App {
                 change = field.show(ui, current).map(Some);
             } else {
                 ui.weak(self.text.get("not-set"));
-                if ui.button(self.text.get("set")).clicked() {
+                let name = self.text.get("set");
+                let set = ui.button(&name);
+                field.name_in_full(&set, &name);
+                if set.clicked() {
                     change = Some(Some(initial(field)));
                 }
             }
-            if is_set && ui.small_button(self.text.get("reset")).clicked() {
-                change = Some(None);
+            if is_set {
+                let name = self.text.get("reset");
+                let reset = ui.small_button(&name);
+                field.name_in_full(&reset, &name);
+                if reset.clicked() {
+                    change = Some(None);
+                }
             }
         });
         if from_elsewhere {
@@ -1570,8 +1590,19 @@ fn leave_field(button: &egui::Response) {
 /// The left side of a row. `key` is its config path, which options of this app do not have. Returns
 /// the widget with the setting's name, for screen readers.
 fn caption(ui: &mut egui::Ui, text: &Text, setting: &str, key: Option<&str>) -> egui::Id {
-    let (name, description) = text.setting(setting);
     let width = control::name_width(ui, &text.get("reset")).clamp(200.0, 520.0);
+    caption_within(ui, text, setting, key, width)
+}
+
+/// `caption` with a width of its own.
+fn caption_within(
+    ui: &mut egui::Ui,
+    text: &Text,
+    setting: &str,
+    key: Option<&str>,
+    width: f32,
+) -> egui::Id {
+    let (name, description) = text.setting(setting);
     ui.vertical(|ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -1831,6 +1862,8 @@ mod app_settings_tests;
 mod color_picker;
 #[cfg(test)]
 mod config_path_tests;
+#[cfg(test)]
+mod corner_tests;
 #[cfg(test)]
 mod curve_menu_tests;
 #[cfg(test)]
