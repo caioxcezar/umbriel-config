@@ -1654,7 +1654,12 @@ pub(crate) fn format_summary(
     }
 }
 
-fn format_setting_value(text: &Text, opt_path: &str, value: &Value, is_enum: bool) -> String {
+pub(super) fn format_setting_value(
+    text: &Text,
+    opt_path: &str,
+    value: &Value,
+    is_enum: bool,
+) -> String {
     let name = text.setting(opt_path).0;
     match value {
         Value::Boolean(true) => name,

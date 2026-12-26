@@ -1029,6 +1029,8 @@ mod tests {
         // Animations section also offers bundled animation effects such as `reveal`.
         ui.get_by_label("Animations").click();
         ui.run();
+        ui.get_by_label("Edit Window opening animation").click();
+        ui.run();
         ui.get(
             By::new()
                 .label("Window opening effect")

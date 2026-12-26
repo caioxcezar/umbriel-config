@@ -10,6 +10,7 @@ marker and move the entry to Resolved with the date. Never reuse an ID.
 | OQ-009 | UI-015 | Should restoring a backup with other monitor settings also ask "Keep these changes?" | No. They were in use before, and the replaced files are backed up | Undoing a restore without a picture needs more than undoing a save |
 | OQ-010 | REL-001 | Should there be a package in the AUR? | No. The package in this repository builds the main branch, and tagged releases have an AppImage | Publishing is the owner's choice |
 | OQ-011 | UI-001 | Which groups of "Mouse and keyboard" are open at first? | General settings open, settings per device closed, and choices kept until the app closes | The issue only suggests it |
+| OQ-012 | UI-001 | Which groups of "Animations" are open at first? | "Windows" open, the others and every animation closed | The issue only suggests it |
 
 ## Resolved
 

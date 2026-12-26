@@ -13,7 +13,8 @@ use umbriel_config_core::schema::Opt;
 use crate::control::{Known, NewCurve, number_box};
 use crate::text::Text;
 
-use super::App;
+use super::groups::{Fold, Group};
+use super::{App, animations};
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -41,9 +42,6 @@ impl State {
         self.reveal = None;
     }
 }
-
-/// The section with the editors of curves and springs.
-const SECTION: &str = "animation";
 
 /// A curve or spring that waits for its name.
 struct Creating {
@@ -473,7 +471,8 @@ impl App {
                 }
                 // The setting may have been found by a search that leaves out the editor.
                 self.search.clear();
-                self.section = SECTION.into();
+                self.section = animations::SECTION.into();
+                self.groups.set_open(Fold::Group(Group::Curves), true);
                 self.curves.reveal = Some(name);
                 ctx.request_repaint();
             }

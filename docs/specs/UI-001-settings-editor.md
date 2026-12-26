@@ -19,7 +19,10 @@ must, first milestone.
 - A setting without text there, from a newer Umbriel, gets a name made from its path and comes last.
 - "Mouse and keyboard" (`input`) has two groups that open and close, each below a heading with a name and
   a description: "General settings", then "Settings per device" (UI-007). Everything but `input.device`
-  is in the general group, also settings of a newer Umbriel. Other sections have no groups.
+  is in the general group, also settings of a newer Umbriel.
+- "Animations" (`animation`) shows `enabled`, `duration_ms` and `curve` at the top, and below them three
+  groups with headings: "Windows", "Desktop" and "Curves and springs" (UI-014). See "Animations" below.
+- Other sections have no groups.
 - Menu choices are shown as words: `on_overflow` is "On overflow".
 - Search matches names, descriptions and paths.
 - Each kind of value has its own control:
@@ -72,6 +75,22 @@ the last one. Speeds are in units of the device per millisecond, without correct
 - A value the editor cannot read is kept, is shown in the menu, and "Custom…" opens it as text.
 - Unfinished edits follow the rules of UI-014.
 
+### Animations
+| Group | Animations, by their key in `animation` |
+| --- | --- |
+| Windows | `windows_in`, `windows_out`, `windows_move`, `windows_resize`, `windows_minimize`, `windows_opacity`, `windows_drag`, `border`, `dim_unfocused`, `dialogs` |
+| Desktop | `workspaces`, `overview`, `scratchpad`, `layers` |
+
+- Each animation has one row: the name, description and checkbox of its on/off setting, with "Reset",
+  a summary, and "Edit" / "Hide", which shows or hides all its other settings below the row. The on/off
+  setting is `enabled`, or `physics` for `windows_drag`.
+- The summary has the duration and curve that apply: those of the animation, or else the general ones if
+  they are set, or else Umbriel's own. Springs set their own duration, so none is shown for them. The
+  schema does not name the default curves, so these are called "Umbriel’s own curve". `windows_drag` has
+  neither, and shows its first two numbers.
+- A setting of a newer Umbriel is shown with its animation. If the app does not know the animation, the
+  setting is shown above the groups. An on/off setting of an unknown type is shown with the others.
+
 ### Shared editor for lists of entries
 Window rules, panel rules, input devices, named workspaces, scratchpads and sandboxed app rules
 (`array_of_tables` collections) share one list and entry editor:
@@ -118,8 +137,12 @@ once the whole merge gate passed with it installed.
   it too, and Discard, which then drops it.
 - **Groups.** A click on the heading, or Enter or Space while it has the focus, opens or closes a group.
   Screen readers are told whether it is open. Closing one first finishes an edit that is still open.
-  At first the general settings are open and those per device closed; later choices are kept until the
-  app closes `UNSPECIFIED (OQ-011)`. A search shows what it finds in both, without headings.
+  The same holds for the rows of animations. Later choices are kept until the app closes. A search shows
+  what it finds in all of them as plain settings, without headings and rows of animations.
+  - "Mouse and keyboard": at first the general settings are open and those per device closed
+    `UNSPECIFIED (OQ-011)`.
+  - "Animations": at first "Windows" is open, the other groups and every animation are closed
+    `UNSPECIFIED (OQ-012)`.
 - A dragged or typed value is saved with at most three decimals.
 - "Set" starts from the value in use where it is known, and always from one Umbriel accepts.
 - Preview is off for monitors (UI-002), when the user turned it off (UI-016), and when `--config-dir` is given.
@@ -203,6 +226,8 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] Saving a setting that needs a restart names it, and the list of these matches the documentation.
 - [ ] The groups of "Mouse and keyboard" open and close with pointer and keyboard, and lose no edit.
 - [ ] A search finds settings in closed groups.
+- [ ] "Animations" has one row per animation, in groups, and no setting is lost.
+- [ ] The groups and rows of "Animations" open and close with pointer and keyboard, and lose no edit.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies

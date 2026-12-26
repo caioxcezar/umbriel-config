@@ -308,6 +308,18 @@ accel-point-name = { $setting }, pointer speed at point { $number }
 accel-add-name = Add point to { $setting }
 accel-remove-name = Remove last point from { $setting }
 
+# The groups of the page "Animations".
+animation-group-windows = Windows
+animation-group-windows-help = Opening, closing, moving, borders and more.
+animation-group-desktop = Desktop
+animation-group-desktop-help = Workspaces, the overview, scratchpads and panels.
+animation-group-curves = Curves and springs
+animation-group-curves-help = Motions of your own, for any animation.
+# How an animation plays, next to its name. { $ms } is a number of milliseconds.
+animation-duration = { $ms } ms
+# Instead of the name of a curve, where none is chosen.
+animation-curve-standard = Umbriel’s own curve
+
 curves-graph-name = Curve graph for { $name }
 # Headings in the menu of a curve, and its last two entries.
 curves-group-builtin = Built-in curves

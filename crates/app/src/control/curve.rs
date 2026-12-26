@@ -1,9 +1,10 @@
 //! The menu of an animation curve, beside a graph of the chosen one (UI-014).
 
 use eframe::egui::{self, RichText};
-use umbriel_config_core::curves;
+use umbriel_config_core::curves::{self, ActiveCurves};
 
-use super::Field;
+use super::{Field, Known};
+use crate::text::Text;
 
 /// The curves worth offering out of Umbriel's fifty. Any other stays if the configuration has it.
 const BUILTIN: &[&str] = &[
@@ -29,6 +30,27 @@ pub struct NewCurve {
     pub is_spring: bool,
     /// The menu it was asked for in, which gets the focus back.
     pub menu: egui::Id,
+}
+
+/// The entry of the menu that `value` means, which may be spelled in another way.
+fn meant<'a>(customs: &'a ActiveCurves, value: &str) -> Option<&'a str> {
+    if let Some((name, _)) = customs.find(value) {
+        return Some(name);
+    }
+    // Only among those offered: a custom curve may have taken the name of the one meant.
+    let mut offered = BUILTIN.iter().filter(|name| customs.find(name).is_none());
+    offered
+        .find(|name| curves::same_builtin(name, value))
+        .copied()
+}
+
+/// What the menu of the setting `path` shows when its curve is `value`.
+pub fn curve_name(text: &Text, known: &Known, path: &str, value: &str) -> String {
+    match meant(&known.curves, value) {
+        Some(custom) if known.curves.find(custom).is_some() => custom.to_owned(),
+        Some(builtin) => text.choice(path, builtin),
+        None => value.to_owned(),
+    }
 }
 
 struct Group {
@@ -85,18 +107,8 @@ impl Field<'_> {
 
     fn curve_menu(&self, ui: &mut egui::Ui, current: &str) -> Option<String> {
         let groups = self.curve_groups();
-        // The entry that `current` means, which may be spelled in another way.
-        let meant = match self.known.curves.find(current) {
-            Some((name, _)) => Some(name),
-            // Only among those offered: a custom curve may have taken the name of the one meant.
-            None => {
-                let mut offered = groups[0].entries.iter().map(|(value, _)| value.as_str());
-                offered.find(|name| curves::same_builtin(name, current))
-            }
-        };
-        let mut entries = groups.iter().flat_map(|group| &group.entries);
-        let shown = entries.find(|(value, _)| Some(value.as_str()) == meant);
-        let shown = shown.map_or(current, |(_, name)| name);
+        let meant = meant(&self.known.curves, current);
+        let shown = curve_name(self.text, self.known, &self.opt.path, current);
 
         let mut chosen = None;
         let mut create = None;
