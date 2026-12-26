@@ -18,8 +18,8 @@ must, milestone M1.
 - Clicking the line opens the editor of that shortcut below it, and clicking it again closes it. No
   editor is open at first, and at most one is open at a time. An unfinished edit is used first. An
   open shortcut stays in its group until it is closed, even when its action changes.
-- The filter finds keys, the visible names of actions, arguments and groups, and the text in the
-  configuration.
+- The filter finds keys, the visible names of actions, arguments and groups, the summary of
+  non-default options, and the text in the configuration.
 - The editor has:
   - Its chord in a text field, so it can always be typed directly.
   - A "Record" button that captures keys, mouse buttons (`MouseLeft`, `MouseRight`, `MouseMiddle`,

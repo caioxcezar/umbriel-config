@@ -34,6 +34,8 @@ struct Listed {
     chord: String,
     value: Value,
     action: Summary,
+    /// Its options that are not the default.
+    options: String,
     /// Umbriel's name of the group. `None` for actions this app cannot read.
     group: Option<String>,
 }
@@ -172,17 +174,13 @@ impl App {
             for entry in &listed {
                 if grouped && group != Some(&entry.group) {
                     group = Some(&entry.group);
-                    let name = entry.group.as_ref().map_or_else(
-                        || self.text.get("shortcuts-group-other"),
-                        |group| self.text.action_group(group),
-                    );
+                    let name = self.group_name(entry);
                     ui.add_space(8.0);
                     ui.label(RichText::new(name).strong());
                 }
                 self.shortcut_line(
                     ui,
                     entry,
-                    &defaults,
                     keys_width,
                     editable,
                     &all_chords,
@@ -235,12 +233,16 @@ impl App {
             let bind = Bind::from_value(&value, defaults);
             let action = bind.action.as_ref().or(bind.release.as_ref());
             let action = summary(&self.text, known, action.map_or("", String::as_str));
+            let in_submap = keybinds::split_submap(&chord).0;
+            let options = self.option_summary(in_submap, &bind, defaults);
+            let options = self.text.list(&options);
             let open = self.keybinds.open.as_ref().filter(|o| o.chord == chord);
             let group = open.map_or_else(|| action.group.clone(), |open| open.group.clone());
             Listed {
                 chord,
                 value,
                 action,
+                options,
                 group,
             }
         });
@@ -255,13 +257,19 @@ impl App {
         listed
     }
 
+    fn group_name(&self, entry: &Listed) -> String {
+        entry.group.as_ref().map_or_else(
+            || self.text.get("shortcuts-group-other"),
+            |group| self.text.action_group(group),
+        )
+    }
+
     /// Finds the words people see as well as those in the configuration.
     fn matches_filter(&self, entry: &Listed, defaults: &Defaults, words: &[&str]) -> bool {
         if words.is_empty() {
             return true;
         }
         let bind = Bind::from_value(&entry.value, defaults);
-        let group = entry.group.as_ref().map(|g| self.text.action_group(g));
         let haystack = [
             entry.chord.as_str(),
             bind.action.as_deref().unwrap_or_default(),
@@ -269,7 +277,8 @@ impl App {
             &bind.submap,
             &entry.action.name,
             &entry.action.details,
-            group.as_deref().unwrap_or_default(),
+            &entry.options,
+            &self.group_name(entry),
         ]
         .join(" ")
         .to_lowercase();
@@ -537,7 +546,6 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         entry: &Listed,
-        defaults: &Defaults,
         keys_width: f32,
         editable: bool,
         all_chords: &[String],
@@ -545,10 +553,7 @@ impl App {
         mod_key: Modifier,
     ) {
         let chord = &entry.chord;
-        let bind = Bind::from_value(&entry.value, defaults);
-        let (in_submap, keys) = keybinds::split_submap(chord);
-        let options = self.option_summary(in_submap, &bind, defaults);
-        let options = self.text.list(&options);
+        let keys = keybinds::split_submap(chord).1;
         let action = &entry.action;
         let variables = [("chord", chord.as_str()), ("action", &action.name)];
         let spoken = self.text.with("shortcut-row-name", &variables);
@@ -556,7 +561,7 @@ impl App {
 
         let button = ui
             .push_id(("keybinds.line", chord), |ui| {
-                line(ui, keys, action, &options, &spoken, keys_width, open)
+                line(ui, keys, action, &entry.options, &spoken, keys_width, open)
             })
             .inner;
         if button.clicked() {
@@ -2287,11 +2292,47 @@ mod tests {
     #[ignore = "needs the umbriel binary"]
     fn look16_filter_finds_the_words_on_screen() {
         let (_temp, _store, mut ui) = open_keybinds(MANY);
-        for (filter, count) in [("on the left", 1), ("focus", 2), ("KITTY", 1), ("mod+", 5)] {
+        let filters = [
+            ("on the left", 1),
+            ("focus", 2),
+            ("KITTY", 1),
+            ("mod+", 5),
+            ("no repeat", 1),
+            ("other", 1),
+        ];
+        for (filter, count) in filters {
             ui.state_mut().keybinds.filter = filter.into();
             ui.run();
             let rows = ui.query_all_by_label_contains("Mod+").count();
             assert_eq!(rows, count, "{filter}");
+        }
+
+        // All that a line says about its options is found.
+        let (_temp, _store, mut ui) = open_keybinds(
+            "[keybinds]\n\
+             \"Mod+A\" = { action = \"window-close\", allow_when_locked = true }\n\
+             \"Mod+B\" = { action = \"window-close\", allow_when_inhibited = true }\n\
+             \"Mod+C\" = { action = \"window-close\", cooldown_ms = 250 }\n\
+             \"Mod+D\" = { action = \"window-close\", release = \"overview-open\" }\n\
+             \"Mod+E\" = { action = \"window-close\", submap = \"move\" }\n\
+             \"Mod+F\" = \"window-close\"\n\
+             \"submap[resize],Mod+G\" = { action = \"window-close\", submap = \"reset\" }\n",
+        );
+        for (filter, chord) in [
+            ("While locked", "Mod+A"),
+            ("While inhibited", "Mod+B"),
+            ("Cooldown 250 ms", "Mod+C"),
+            ("On release", "Mod+D"),
+            ("Switches to: move", "Mod+E"),
+            ("Set: resize", "submap[resize],Mod+G"),
+            ("Back to the previous set", "submap[resize],Mod+G"),
+        ] {
+            ui.state_mut().keybinds.filter = filter.into();
+            ui.run();
+            let row = ui.get_by_label_contains("Mod+");
+            let node = row.accesskit_node();
+            assert_eq!(node.label().unwrap(), format!("{chord}: Close a window"));
+            assert!(node.description().unwrap().contains(filter), "{filter}");
         }
     }
 }
