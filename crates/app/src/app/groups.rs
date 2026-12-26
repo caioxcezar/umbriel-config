@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use eframe::egui::collapsing_header::paint_default_icon;
 use eframe::egui::{self, FontId, Sense, StrokeKind, TextStyle, vec2};
 
-use super::{App, animations, leave_field};
+use super::{App, animations, config_path, leave_field};
 
 /// The setting that has a group of its own.
 const DEVICES: &str = "input.device";
@@ -135,7 +135,14 @@ impl App {
             ),
         };
         let fold = Fold::Group(group);
-        let response = heading(ui, &name, &description, self.groups.looks_open(fold));
+        let mut response = heading(ui, &name, &description, self.groups.looks_open(fold));
+        if group == Group::Devices {
+            // This heading is also the name of a setting.
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_description(format!("{description}\n{DEVICES}"));
+            });
+            response = config_path::on_request(response, DEVICES);
+        }
         self.fold_on_click(fold, &response);
         self.groups.is_open(fold)
     }

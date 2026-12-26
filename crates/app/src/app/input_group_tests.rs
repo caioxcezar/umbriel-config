@@ -4,7 +4,7 @@ use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::tests::{close_window, closes, managed, owned, settle};
+use super::tests::{close_window, closes, managed, named, owned, settle};
 use super::*;
 
 type Window = Harness<'static, App>;
@@ -29,8 +29,9 @@ fn click(ui: &mut Window, button: &str) {
     ui.run();
 }
 
+/// Whether this text is shown, or the setting with this config path.
 fn shows(ui: &Window, label: &str) -> bool {
-    ui.query_all_by_label(label).next().is_some()
+    ui.query_all_by_label(label).next().is_some() || !named(ui, label).is_empty()
 }
 
 fn expanded(ui: &Window, heading: &str) -> bool {

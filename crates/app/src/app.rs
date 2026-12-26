@@ -39,6 +39,7 @@ mod about;
 mod animations;
 mod app_settings;
 mod backups;
+mod config_path;
 pub(crate) mod curves;
 mod effects;
 mod environment;
@@ -1397,8 +1398,7 @@ impl App {
         let key = value::dotted(path);
         let mut change = None;
         ui.horizontal(|ui| {
-            let (name, description) = self.text.setting(&opt.path);
-            let label = caption(ui, &self.text, name, description, Some(&key));
+            let label = caption(ui, &self.text, &opt.path, Some(&key));
             let field = self.field(opt, &key, label, known, monitor);
             change = self.value(ui, &field, path);
         });
@@ -1552,24 +1552,24 @@ fn leave_field(button: &egui::Response) {
     });
 }
 
-/// The left side of a row. Returns the widget with the setting's name, for screen readers.
-fn caption(
-    ui: &mut egui::Ui,
-    text: &Text,
-    name: String,
-    description: String,
-    key: Option<&str>,
-) -> egui::Id {
+/// The left side of a row. `key` is its config path, which options of this app do not have. Returns
+/// the widget with the setting's name, for screen readers.
+fn caption(ui: &mut egui::Ui, text: &Text, setting: &str, key: Option<&str>) -> egui::Id {
+    let (name, description) = text.setting(setting);
     let width = control::name_width(ui, &text.get("reset")).clamp(200.0, 520.0);
     ui.vertical(|ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 2.0;
-        let name = ui.label(RichText::new(name).strong().size(15.0));
+        let name = RichText::new(name).strong().size(15.0);
+        let name = match key {
+            Some(key) => config_path::name(ui, name, key),
+            None => ui.label(name),
+        };
         if !description.is_empty() {
             ui.label(description);
         }
         if let Some(key) = key {
-            ui.label(RichText::new(key).monospace().size(10.0).weak());
+            config_path::if_unnamed(ui, text, setting, key);
         }
         name.id
     })
@@ -1815,6 +1815,8 @@ mod app_settings_tests;
 #[cfg(test)]
 mod color_picker;
 #[cfg(test)]
+mod config_path_tests;
+#[cfg(test)]
 mod curve_menu_tests;
 #[cfg(test)]
 mod graphics_cards;
@@ -1837,8 +1839,9 @@ mod translation_tests;
 mod tests {
     use std::fs;
 
+    use eframe::egui::accesskit::Role;
     use egui_kittest::{
-        Harness,
+        Harness, Node,
         kittest::{NodeT, Queryable},
     };
 
@@ -1932,19 +1935,20 @@ mod tests {
 
     #[test]
     #[ignore = "needs the umbriel binary"]
-    fn settings_show_name_description_and_path() {
+    fn settings_show_name_and_description() {
         let (_temp, store) = setup();
         let mut ui = harness(&store);
         assert!(ui.query_all_by_label("Border thickness").next().is_some());
         ui.get_by_label("Thickness of the line around each window.");
-        ui.get_by_label("appearance.border_width");
+        assert_eq!(named(&ui, "appearance.border_width").len(), 1);
+        assert!(ui.query_by_label("appearance.border_width").is_none());
         ui.get_by_label("Graphics cards");
         assert!(ui.query_by_label("drm").is_none());
 
         // Search finds plain words and config paths.
         ui.state_mut().search = "pointer theme".into();
         ui.run();
-        ui.get_by_label("input.cursor.theme");
+        assert_eq!(named(&ui, "input.cursor.theme").len(), 1);
         ui.state_mut().search = "colors.accent_primary".into();
         ui.run();
         assert!(ui.query_all_by_label("Main accent color").next().is_some());
@@ -2151,6 +2155,15 @@ mod tests {
             ui.event(egui::Event::PointerMoved(from + by * (part as f32 / 4.0)));
             ui.step();
         }
+    }
+
+    /// The names of the settings with this config path, which says so to screen readers.
+    pub(super) fn named<'a>(ui: &'a Harness<'static, App>, path: &str) -> Vec<Node<'a>> {
+        let is_name = |node: &Node<'_>| {
+            let node = node.accesskit_node();
+            node.data().role() == Role::Label && node.data().description() == Some(path)
+        };
+        ui.root().children_recursive().filter(is_name).collect()
     }
 
     pub(super) fn owned(ui: &Harness<'static, App>, path: &[&str]) -> Option<Value> {

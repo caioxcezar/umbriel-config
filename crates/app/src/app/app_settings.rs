@@ -36,7 +36,7 @@ impl App {
                 let field = Field {
                     opt: &opt,
                     key: path,
-                    label: caption(ui, &self.text, name, description, None),
+                    label: caption(ui, &self.text, path, None),
                     text: &self.text,
                     known: &Known::default(),
                     monitor: None,

@@ -46,7 +46,7 @@ fn open(temp: &tempfile::TempDir, umbriel: Umbriel, config: &str) -> (Store, Win
 }
 
 /// Needs no Umbriel: the script answers with the changed schema and accepts every configuration.
-fn open_newer(config: &str) -> (tempfile::TempDir, Store, Window) {
+pub(super) fn open_newer(config: &str) -> (tempfile::TempDir, Store, Window) {
     let temp = tempfile::tempdir().unwrap();
     let schema = temp.path().join("schema.json");
     fs::write(&schema, NEWER).unwrap();
@@ -62,7 +62,7 @@ fn open_newer(config: &str) -> (tempfile::TempDir, Store, Window) {
     (temp, store, ui)
 }
 
-fn go_to(ui: &mut Window, section: &str) {
+pub(super) fn go_to(ui: &mut Window, section: &str) {
     ui.state_mut().section = section.to_owned();
     ui.run();
 }

@@ -11,7 +11,7 @@ use umbriel_config_core::{Table, Value, value};
 use crate::control::{self, Field, Known};
 use crate::text::Text;
 
-use super::App;
+use super::{App, config_path};
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -46,11 +46,11 @@ impl App {
     pub(super) fn effects_presets(&mut self, ui: &mut egui::Ui, opt: &Opt, known: &Known) {
         let editable = self.editable();
         let (name, description) = self.text.setting(&opt.path);
-        ui.label(RichText::new(name).strong().size(15.0));
+        config_path::name(ui, RichText::new(name).strong().size(15.0), &opt.path);
         if !description.is_empty() {
             ui.label(description);
         }
-        ui.label(RichText::new(&opt.path).monospace().size(10.0).weak());
+        config_path::if_unnamed(ui, &self.text, &opt.path, &opt.path);
         ui.add_space(4.0);
 
         let bundled_list = self.bundled_effects.clone();
@@ -376,7 +376,11 @@ impl App {
                     }
                     continue;
                 };
-                let key = format!("effects.preset.{preset_name}.{}", rel.join("."));
+                let mut path = ["effects", "preset", preset_name]
+                    .map(str::to_owned)
+                    .to_vec();
+                path.extend(rel.iter().cloned());
+                let key = value::dotted(&path);
                 let (label_text, desc) = self.text.setting(&opt.path);
                 let removable = rel != ["kind"] && rel != ["shader"];
 
@@ -387,10 +391,12 @@ impl App {
                         .vertical(|ui| {
                             ui.set_width(width);
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            let l = ui.label(RichText::new(&label_text).strong());
+                            let title = RichText::new(&label_text).strong();
+                            let l = config_path::name(ui, title, &key);
                             if !desc.is_empty() {
                                 ui.label(desc);
                             }
+                            config_path::if_unnamed(ui, &self.text, &opt.path, &key);
                             l.id
                         })
                         .inner;
@@ -596,11 +602,11 @@ impl App {
     pub(super) fn effects_pools(&mut self, ui: &mut egui::Ui, opt: &Opt, known: &Known) {
         let editable = self.editable();
         let (name, description) = self.text.setting(&opt.path);
-        ui.label(RichText::new(name).strong().size(15.0));
+        config_path::name(ui, RichText::new(name).strong().size(15.0), &opt.path);
         if !description.is_empty() {
             ui.label(description);
         }
-        ui.label(RichText::new(&opt.path).monospace().size(10.0).weak());
+        config_path::if_unnamed(ui, &self.text, &opt.path, &opt.path);
         ui.add_space(4.0);
 
         let schema_opts = SchemaOptions::from_schema(&self.schema);
@@ -826,12 +832,14 @@ impl App {
         let mut add_member: Option<String> = None;
         let mut remove_member: Option<usize> = None;
 
+        let path =
+            |key: &str| value::dotted(&["effects", "pool", pool_name, key].map(str::to_owned));
         ui.indent(("pool-details", pool_name), |ui| {
             ui.add_enabled_ui(editable, |ui| {
                 // Kind selector.
                 ui.horizontal_wrapped(|ui| {
                     let (label, _) = self.text.setting("effects.pool.<name>.kind");
-                    ui.label(RichText::new(&label).strong());
+                    config_path::name(ui, RichText::new(&label).strong(), &path("kind"));
                     let mut chosen = kind.clone();
                     let resp = egui::ComboBox::from_id_salt(("pool-kind", pool_name))
                         .selected_text(self.text.choice("effects.pool.<name>.kind", &chosen))
@@ -855,7 +863,7 @@ impl App {
                 // Selection strategy selector.
                 ui.horizontal_wrapped(|ui| {
                     let (label, _) = self.text.setting("effects.pool.<name>.selection");
-                    ui.label(RichText::new(&label).strong());
+                    config_path::name(ui, RichText::new(&label).strong(), &path("selection"));
                     let mut chosen = selection.clone();
                     let resp = egui::ComboBox::from_id_salt(("pool-selection", pool_name))
                         .selected_text(self.text.choice("effects.pool.<name>.selection", &chosen))
@@ -878,7 +886,7 @@ impl App {
 
                 // Members list.
                 let (choose_label, _) = self.text.setting("effects.pool.<name>.choose");
-                ui.label(RichText::new(choose_label).strong());
+                config_path::name(ui, RichText::new(choose_label).strong(), &path("choose"));
                 for (i, member) in members.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(member);

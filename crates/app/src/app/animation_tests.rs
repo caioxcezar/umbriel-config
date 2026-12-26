@@ -4,7 +4,7 @@ use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::tests::{close_window, closes, managed, owned, settle};
+use super::tests::{close_window, closes, managed, named, owned, settle};
 use super::*;
 
 type Window = Harness<'static, App>;
@@ -74,6 +74,14 @@ fn top(ui: &Window, label: &str) -> f32 {
         .top()
 }
 
+fn shows_setting(ui: &Window, path: &str) -> bool {
+    !named(ui, path).is_empty()
+}
+
+fn top_of_setting(ui: &Window, path: &str) -> f32 {
+    named(ui, path).first().expect(path).rect().top()
+}
+
 fn type_into(ui: &mut Window, role: Role, field: &str, text: &str) {
     ui.get_by_role_and_label(role, field).click();
     ui.run();
@@ -106,7 +114,7 @@ fn look10_general_settings_are_above_the_groups() {
     let (_temp, _store, mut ui) = open("");
     click_heading(&mut ui, "Windows");
     for path in GENERAL {
-        assert!(top(&ui, path) < heading(&ui, "Windows").rect().top());
+        assert!(top_of_setting(&ui, path) < heading(&ui, "Windows").rect().top());
     }
     let tops = HEADINGS.map(|name| heading(&ui, name).rect().top());
     assert!(tops.is_sorted(), "{tops:?}");
@@ -152,23 +160,23 @@ fn look10_edit_shows_all_other_settings_of_the_animation() {
     assert_eq!(paths.len(), 6);
     let is_switch = |path: &str| path.ends_with(".enabled") || path.ends_with(".physics");
     for path in &paths {
-        assert_eq!(shows(&ui, path), is_switch(path), "{path}");
+        assert_eq!(shows_setting(&ui, path), is_switch(path), "{path}");
     }
     // The on/off setting can be reset in the row, and the others once they are shown.
     assert_eq!(ui.query_all_by_label("Reset").count(), 1);
     click(&mut ui, "Edit Window opening animation");
     assert_eq!(ui.query_all_by_label("Reset").count(), 2);
     for path in &paths {
-        assert_eq!(ui.query_all_by_label(path).count(), 1, "{path}");
+        assert_eq!(named(&ui, path).len(), 1, "{path}");
         let (_, description) = ui.state().text.setting(path);
         assert!(shows(&ui, &description), "{path}");
     }
     // Another animation stays closed.
-    assert!(!shows(&ui, "animation.windows_out.scale"));
+    assert!(!shows_setting(&ui, "animation.windows_out.scale"));
 
     click(&mut ui, "Edit Wobbly windows");
     for path in inside(&ui, "windows_drag") {
-        assert_eq!(ui.query_all_by_label(&path).count(), 1, "{path}");
+        assert_eq!(named(&ui, &path).len(), 1, "{path}");
     }
 }
 
@@ -215,11 +223,11 @@ fn look10_no_setting_is_lost() {
     // Those without a known animation are visible right away, above the groups.
     for path in ["animation.zz_future", "animation.new_kind.zz_future"] {
         assert!(
-            top(&ui, path) < heading(&ui, "Windows").rect().top(),
+            top_of_setting(&ui, path) < heading(&ui, "Windows").rect().top(),
             "{path}"
         );
     }
-    assert!(!shows(&ui, "animation.windows_in.zz_future"));
+    assert!(!shows_setting(&ui, "animation.windows_in.zz_future"));
     ui.state_mut().groups.open_all();
     ui.run();
     let paths: Vec<_> = ui
@@ -230,7 +238,7 @@ fn look10_no_setting_is_lost() {
         .collect();
     let mut seen = 0;
     for path in paths.iter().filter(|path| path.starts_with("animation.")) {
-        assert_eq!(ui.query_all_by_label(path).count(), 1, "{path}");
+        assert_eq!(named(&ui, path).len(), 1, "{path}");
         seen += 1;
     }
     assert!(seen > 70, "{seen}");
@@ -238,8 +246,8 @@ fn look10_no_setting_is_lost() {
         "animation.windows_in.zz_future",
         "Hide Window closing animation",
     );
-    assert!(top(&ui, new) > top(&ui, "Hide Window opening animation"));
-    assert!(top(&ui, new) < top(&ui, next));
+    assert!(top_of_setting(&ui, new) > top(&ui, "Hide Window opening animation"));
+    assert!(top_of_setting(&ui, new) < top(&ui, next));
 }
 
 #[test]
@@ -376,7 +384,7 @@ fn look10_search_ignores_closed_groups_and_animations() {
     ] {
         ui.state_mut().search = path.into();
         ui.run();
-        assert!(shows(&ui, path), "{path}");
+        assert!(shows_setting(&ui, path), "{path}");
         assert!(!shows(&ui, "Curves and springs"));
     }
     ui.state_mut().search.clear();

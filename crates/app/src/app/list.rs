@@ -17,7 +17,7 @@ use umbriel_config_core::{Table, Value, value};
 use crate::control::{self, Field, Kind, Known};
 use crate::text::Text;
 
-use super::App;
+use super::{App, config_path};
 
 /// Maximum number of configured settings shown in an entry's one-line summary.
 const MAX_SUMMARY_DETAILS: usize = 3;
@@ -290,10 +290,11 @@ impl App {
 
         if titled {
             let (title, description) = self.text.setting(&opt.path);
-            ui.label(RichText::new(title).strong().size(15.0));
+            config_path::name(ui, RichText::new(title).strong().size(15.0), &opt.path);
             if !description.is_empty() {
                 ui.label(description);
             }
+            config_path::if_unnamed(ui, &self.text, &opt.path, &opt.path);
         }
         ui.weak(self.text.get(if is_ordered_rule {
             "window-rule-help"
@@ -744,11 +745,12 @@ impl App {
                         .vertical(|ui| {
                             ui.set_width(width);
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            let heading = ui.label(RichText::new(&name).strong());
+                            let title = RichText::new(&name).strong();
+                            let heading = config_path::name(ui, title, &child.path);
                             if !description.is_empty() {
                                 ui.label(&description);
                             }
-                            ui.label(RichText::new(&rel_key).monospace().size(10.0).weak());
+                            config_path::if_unnamed(ui, &self.text, &child.path, &child.path);
                             heading.id
                         })
                         .inner;
@@ -1587,6 +1589,7 @@ fn pick_setting<'a>(
                         if ui.add(button).clicked() {
                             picked = Some(opt);
                         }
+                        config_path::if_unnamed(ui, text, &opt.path, &opt.path);
                     }
                     if !shown_any {
                         ui.label(text.get("nothing-found"));

@@ -12,11 +12,16 @@ must, first milestone.
   it. "Windows" (`appearance`) is open at start.
 - Section icons come from Phosphor and are chosen in `crates/app/src/sidebar.rs`. A section from a
   newer Umbriel gets a neutral icon.
-- Right: one row per setting. Name in bold, short description below it, then the config path in small
-  weak type. The control sits beside them, with "Reset" when the app sets a value.
+- Right: one row per setting. Name in bold, short description below it. The control sits beside them,
+  with "Reset" when the app sets a value.
+- The config path is shown only on request, on every page: next to the name of a setting while the
+  pointer or the keyboard focus is on it. So Tab also stops at names. Screen readers get the path as the
+  description of the name. Settings of list entries show the path from the schema, such as
+  `window_rule[].blur`. The editors of shortcuts and environment variables name no settings.
 - Names, descriptions and order come from `crates/app/locales/en-US/settings.ftl` (I18N-001). The config path is never the main
   way to identify a setting, in rows or messages.
 - A setting without text there, from a newer Umbriel, gets a name made from its path and comes last.
+  Its path is always shown below, also in "Add setting…" of lists, because such names can be alike.
 - "Mouse and keyboard" (`input`) has two groups that open and close, each below a heading with a name and
   a description: "General settings", then "Settings per device" (UI-007). Everything but `input.device`
   is in the general group, also settings of a newer Umbriel.
@@ -226,6 +231,9 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] Saving a setting that needs a restart names it, and the list of these matches the documentation.
 - [ ] The groups of "Mouse and keyboard" open and close with pointer and keyboard, and lose no edit.
 - [ ] A search finds settings in closed groups.
+- [ ] No row shows the config path of a setting that has a name. Pointer, keyboard and screen readers reach it.
+- [ ] Searching for a config path finds its setting.
+- [ ] A setting without a name of its own shows its config path.
 - [ ] "Animations" has one row per animation, in groups, and no setting is lost.
 - [ ] The groups and rows of "Animations" open and close with pointer and keyboard, and lose no edit.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.

@@ -83,7 +83,7 @@ impl App {
         let on = settings.iter().find(is_switch);
         let fold = Fold::Animation(animation);
         let looks_open = self.groups.looks_open(fold);
-        let (name, description) = self.text.setting(&switch);
+        let name = self.text.setting(&switch).0;
         let summary = self.sum_up(animation, settings, known);
         let mut change = None;
 
@@ -91,7 +91,7 @@ impl App {
             let row = ui.horizontal(|ui| {
                 let whole = format!("{SECTION}.{animation}");
                 let key = on.map_or(&whole, |on| &on.path);
-                let label = caption(ui, &self.text, name.clone(), description, Some(key));
+                let label = caption(ui, &self.text, &switch, Some(key));
                 let controls = ui.vertical(|ui| {
                     if let Some(on) = on {
                         ui.horizontal(|ui| {

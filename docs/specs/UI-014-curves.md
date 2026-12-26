@@ -30,7 +30,7 @@ should, third milestone.
 
 - **Custom curves (`animation.beziers`):**
   - Inside the group "Curves and springs" of "Animations" (UI-001), shows the setting name,
-    description, config path, and an
+    description, config path on request (UI-001), and an
     "Add curve" button. When there are none (owned or external), shows "No custom curves yet."
   - Clicking "Add curve" opens an inline form with a name field, "Add", and "Cancel".
   - Each custom curve row shows a compact graph preview, its name, a coordinate summary
@@ -44,7 +44,7 @@ should, third milestone.
 
 - **Custom springs (`animation.springs`):**
   - Inside the group "Curves and springs" of "Animations" (UI-001), shows the setting name,
-    description, config path, and an
+    description, config path on request (UI-001), and an
     "Add spring" button. When there are none (owned or external), shows "No custom springs yet."
   - Clicking "Add spring" opens an inline form with a name field, "Add", and "Cancel".
   - Each custom spring row shows a compact graph preview, its name, a parameter summary
