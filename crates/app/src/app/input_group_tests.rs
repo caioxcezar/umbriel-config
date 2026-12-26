@@ -268,7 +268,7 @@ fn look07_headings_work_with_the_keyboard_and_say_their_state() {
 #[ignore = "needs the umbriel binary"]
 fn look07_other_sections_have_no_groups() {
     let (_temp, _store, mut ui) = open("");
-    for section in ui.state().sections.clone() {
+    for section in ui.state().pages.clone() {
         ui.state_mut().section = section.clone();
         ui.run();
         assert_eq!(shows(&ui, GENERAL), section == "input", "{section}");

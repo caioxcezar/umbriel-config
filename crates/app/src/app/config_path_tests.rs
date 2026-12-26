@@ -186,7 +186,7 @@ fn look11_no_page_shows_paths() {
         all.map(|opt| opt.path.clone()).collect()
     };
     let mut seen = 0;
-    for section in ui.state().sections.clone() {
+    for section in ui.state().pages.clone() {
         go_to(&mut ui, &section);
         open_entries(&mut ui);
         for node in ui.root().children_recursive() {
@@ -196,7 +196,9 @@ fn look11_no_page_shows_paths() {
         }
         let settings = ui.state().schema.editable().map(|opt| opt.path.clone());
         let here: Vec<_> = settings
-            .filter(|path| path.split('.').next() == Some(section.as_str()))
+            .filter(|path| {
+                sidebar::page(path.split('.').next().unwrap(), &ui.state().sections) == section
+            })
             .filter(|path| !own_pages.contains(&path.as_str()) && path != "input.device")
             .collect();
         for path in here {

@@ -253,11 +253,12 @@ fn lang01_text_of_settings_fits_in_every_language() {
         let rounds = longest.map(|opt| opt.values.len()).max().unwrap();
         for round in 0..rounds {
             check.ui.state_mut().loaded.owned = everything(&schema, round);
-            for section in check.ui.state().sections.clone() {
+            for section in check.ui.state().pages.clone() {
                 check.show(&section);
                 let has_entries = COLLECTIONS
                     .iter()
-                    .any(|collection| collection.split('.').next() == Some(&section));
+                    .map(|collection| collection.split('.').next().unwrap())
+                    .any(|holds| sidebar::page(holds, &check.ui.state().sections) == section);
                 if round == 0 && has_entries {
                     check.press_all(&["list-expand-name"]);
                 }
@@ -301,7 +302,7 @@ fn lang01_text_of_external_values_fits_in_every_language() {
         let rounds = longest.map(|opt| opt.values.len()).max().unwrap();
         for round in 0..rounds {
             check.ui.state_mut().loaded.effective = everything(&schema, round);
-            for section in check.ui.state().sections.clone() {
+            for section in check.ui.state().pages.clone() {
                 check.show(&section);
             }
         }
@@ -315,7 +316,7 @@ fn lang01_text_of_menus_fits_in_every_language() {
     let (_temp, store, _) = managed("[layout]\ngap = 3\n");
     for language in languages() {
         let mut check = Check::new(language, &store);
-        for section in check.ui.state().sections.clone() {
+        for section in check.ui.state().pages.clone() {
             check.show(&section);
             check.open_menus();
         }

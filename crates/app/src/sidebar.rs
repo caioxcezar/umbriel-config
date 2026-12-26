@@ -14,9 +14,41 @@ pub const ABOUT: &str = "app-about";
 /// The pages below Umbriel's sections, in this order.
 pub const OWN: [&str; 3] = [BACKUPS, APP_SETTINGS, ABOUT];
 
+/// Small sections without an entry of their own, and the page that shows each one below its own
+/// settings, in this order.
+const JOINED: [(&str, &str); 3] = [
+    ("workspace", "workspaces"),
+    ("events", "general"),
+    ("screencast", "general"),
+];
+
 const FONT: &str = "phosphor";
 const ICON_SIZE: f32 = 22.0;
 const PADDING: f32 = 8.0;
+
+/// The page that shows a section. Usually its own, also when another Umbriel lacks the page that it
+/// would join.
+pub fn page<'a>(section: &'a str, sections: &[String]) -> &'a str {
+    let joined = JOINED.iter().find(|(joined, _)| *joined == section);
+    let page = joined.map(|(_, page)| *page);
+    page.filter(|page| sections.iter().any(|s| s == page))
+        .unwrap_or(section)
+}
+
+/// The sections that have an entry in the menu.
+pub fn pages(sections: &[String]) -> Vec<String> {
+    let has_entry = |section: &&String| page(section, sections) == section.as_str();
+    sections.iter().filter(has_entry).cloned().collect()
+}
+
+/// The section of a setting that is on the page of another one, and its place there.
+pub fn joined(page: &str, path: &str) -> Option<(usize, &'static str)> {
+    let section = path.split('.').next()?;
+    let place = JOINED
+        .iter()
+        .position(|joined| *joined == (section, page))?;
+    Some((place, JOINED[place].0))
+}
 
 /// Icons get a font family of their own, so they never replace characters in ordinary text. The
 /// app's own icon is an SVG image, which needs a loader.
@@ -134,6 +166,14 @@ fn entry(ui: &mut egui::Ui, text: &Text, section: &str, open: bool) -> egui::Res
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+
+    #[test]
+    fn look15_a_section_without_the_page_it_joins_keeps_its_entry() {
+        let sections = ["events", "future", "workspace", "workspaces"].map(str::to_owned);
+        assert_eq!(super::pages(&sections), ["events", "future", "workspaces"]);
+        assert_eq!(super::page("events", &sections), "events");
+        assert_eq!(super::page("workspace", &sections), "workspaces");
+    }
 
     #[test]
     #[ignore = "needs the umbriel binary"]

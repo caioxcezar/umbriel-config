@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::collapsing_header::paint_default_icon;
-use eframe::egui::{self, FontId, Sense, StrokeKind, TextStyle, vec2};
+use eframe::egui::{self, FontId, RichText, Sense, StrokeKind, TextStyle, vec2};
 
 use umbriel_config_core::Value;
 
@@ -126,6 +126,8 @@ fn of_table(path: &str) -> Option<Group> {
 /// Where a setting is on its page. What is in no group comes first and is always visible.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Place {
+    /// The section it belongs to, if that is on the page of another one.
+    pub joined: Option<(usize, &'static str)>,
     pub group: Option<Group>,
     /// The animation it belongs to, by its place in the group and its key.
     pub animation: Option<(usize, &'static str)>,
@@ -274,6 +276,21 @@ impl App {
         if let Some(group) = group {
             self.groups.set_open(Fold::Group(group), true);
         }
+    }
+
+    /// Shows the heading of a section that is on the page of another one.
+    pub(super) fn section_heading(&self, ui: &mut egui::Ui, section: &str) {
+        let (name, description) = self.text.section(section);
+        let name = RichText::new(name).heading();
+        ui.add_space(PADDING);
+        if self.schema.editable().any(|opt| opt.path == section) {
+            // This heading is also the name of a setting.
+            config_path::name(ui, name, section);
+        } else {
+            ui.label(name);
+        }
+        ui.label(description);
+        ui.add_space(PADDING);
     }
 
     /// Shows the heading of a group. Returns whether to show its settings.
