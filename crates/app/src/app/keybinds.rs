@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::collapsing_header::paint_default_icon;
-use eframe::egui::text::LayoutJob;
-use eframe::egui::{self, FontSelection, RichText, Sense, TextStyle, vec2};
+use eframe::egui::{self, RichText};
 use umbriel_config_core::Value;
 use umbriel_config_core::keybinds::{self, Bind, Defaults, Modifier};
 use umbriel_config_core::schema::Opt;
@@ -13,14 +11,10 @@ use crate::control::action::{Summary, forget_pending_of, move_pending, summary};
 use crate::control::{Field, Known, number_box};
 
 use super::recorder::{self, Outcome, Recording};
+use super::row::{self, Row};
 use super::{App, leave_field};
 
 const NEW_ACTION: &str = "keybinds.new.action";
-const PADDING: f32 = 6.0;
-const ARROW: f32 = 10.0;
-
-/// How wide the keys in the list are at least, and at most as a share of the row.
-const KEYS: (f32, f32) = (120.0, 0.4);
 
 /// The shortcut whose editor is shown.
 #[derive(Clone)]
@@ -203,7 +197,8 @@ impl App {
                 ui.weak(self.text.get("nothing-found"));
             }
         } else {
-            let keys_width = keys_width(ui, &listed);
+            let keys = listed.iter().map(|entry| shown_keys(&entry.chord));
+            let keys_width = row::lead_width(ui, keys);
             let grouped = listed.iter().any(|entry| entry.group.is_some());
             let mut group = None;
             for entry in &listed {
@@ -593,15 +588,28 @@ impl App {
         mod_key: Modifier,
     ) {
         let chord = &entry.chord;
-        let keys = keybinds::split_submap(chord).1;
         let action = &entry.action;
         let variables = [("chord", chord.as_str()), ("action", &action.name)];
         let spoken = self.text.with("shortcut-row-name", &variables);
+        let description = [action.details.as_str(), &entry.options];
+        let description: Vec<_> = description.into_iter().filter(|t| !t.is_empty()).collect();
+        let description = description.join("\n");
         let open = self.keybinds.is_open(chord);
 
         let button = ui
             .push_id(("keybinds.line", chord), |ui| {
-                line(ui, keys, action, &entry.options, &spoken, keys_width, open)
+                let row = Row {
+                    lead: shown_keys(chord),
+                    text: &action.name,
+                    details: &action.details,
+                    // A command can be very long. The editor shows all of it.
+                    max_rows: 2,
+                    below: &entry.options,
+                    spoken: &spoken,
+                    description: &description,
+                    open,
+                };
+                row.show(ui, keys_width)
             })
             .inner;
         if button.clicked() {
@@ -1095,107 +1103,9 @@ impl App {
     }
 }
 
-/// The same for all rows, so that the actions stand below each other.
-fn keys_width(ui: &egui::Ui, listed: &[Listed]) -> f32 {
-    let font = TextStyle::Monospace.resolve(ui.style());
-    let widths = listed.iter().map(|entry| {
-        let keys = keybinds::split_submap(&entry.chord).1.to_owned();
-        let color = egui::Color32::PLACEHOLDER;
-        let galley = ui.painter().layout_no_wrap(keys, font.clone(), color);
-        galley.size().x
-    });
-    let most = (ui.available_width() * KEYS.1).max(KEYS.0);
-    widths.fold(KEYS.0, f32::max).min(most)
-}
-
-fn line(
-    ui: &mut egui::Ui,
-    keys: &str,
-    action: &Summary,
-    options: &str,
-    spoken: &str,
-    keys_width: f32,
-    open: bool,
-) -> egui::Response {
-    let width = ui.available_width();
-    let indent = PADDING + ARROW + PADDING;
-    let action_at = indent + keys_width + 2.0 * PADDING;
-    let lay_out = |parts: Vec<RichText>, width: f32, rows: usize| {
-        let mut job = LayoutJob::default();
-        for part in parts {
-            let align = egui::Align::Center;
-            part.append_to(&mut job, ui.style(), FontSelection::Default, align);
-        }
-        job.wrap.max_width = width.max(40.0);
-        job.wrap.max_rows = rows;
-        ui.painter().layout_job(job)
-    };
-    let room = width - action_at - PADDING;
-    let color = ui.visuals().text_color();
-    let weak = ui.visuals().weak_text_color();
-    let keys = RichText::new(keys)
-        .monospace()
-        .color(ui.visuals().strong_text_color());
-    let keys = lay_out(vec![keys], keys_width, usize::MAX);
-    let mut what = vec![RichText::new(&action.name).color(color)];
-    if !action.details.is_empty() {
-        what.push(RichText::new(format!("   {}", action.details)).color(weak));
-    }
-    // A command can be very long. The editor shows all of it.
-    let what = lay_out(what, room, 2);
-    let options = (!options.is_empty()).then(|| {
-        let options = RichText::new(options).small().color(weak);
-        lay_out(vec![options], room, usize::MAX)
-    });
-
-    let below = options.as_ref().map_or(0.0, |options| options.size().y);
-    let height = keys.size().y.max(what.size().y + below) + 2.0 * PADDING;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), spoken)
-    });
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        let shown = [
-            Some(action.details.as_str()),
-            options.as_ref().map(|options| options.text()),
-        ];
-        let shown: Vec<_> = shown
-            .into_iter()
-            .flatten()
-            .filter(|t| !t.is_empty())
-            .collect();
-        if !shown.is_empty() {
-            node.set_description(shown.join("\n"));
-        }
-        node.set_expanded(open);
-    });
-
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact(&response);
-        if open || response.hovered() || response.has_focus() {
-            ui.painter()
-                .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
-        }
-        if response.has_focus() {
-            let stroke = ui.visuals().selection.stroke;
-            let inside = egui::StrokeKind::Inside;
-            ui.painter()
-                .rect_stroke(rect, visuals.corner_radius, stroke, inside);
-        }
-        let middle = rect.min + vec2(PADDING + ARROW / 2.0, PADDING + what.rows[0].height() / 2.0);
-        let arrow = egui::Rect::from_center_size(middle, egui::Vec2::splat(ARROW));
-        let arrow = response.clone().with_new_rect(arrow);
-        paint_default_icon(ui, if open { 1.0 } else { 0.0 }, &arrow);
-        ui.painter()
-            .galley(rect.min + vec2(indent, PADDING), keys, color);
-        let at = rect.min + vec2(action_at, PADDING);
-        let options_at = at + vec2(0.0, what.size().y);
-        ui.painter().galley(at, what, color);
-        if let Some(options) = options {
-            ui.painter().galley(options_at, options, weak);
-        }
-    }
-    response
+fn shown_keys(chord: &str) -> Vec<RichText> {
+    let keys = keybinds::split_submap(chord).1;
+    vec![RichText::new(keys).monospace().strong()]
 }
 
 fn submap_picker(

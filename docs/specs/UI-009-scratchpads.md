@@ -16,12 +16,12 @@ should, milestone M2.
   - "Add entry" button to add a new scratchpad entry (with `name` and `spawn_when_empty` ready to
     edit) and expand it.
 - Each scratchpad row shows:
-  - "Edit" / "Hide", the readable summary (UI-001, using the scratchpad's `name` as the subject
-    and its configured non-empty settings as details), "Move up", "Move down", "Copy", and
-    "Remove".
+  - The readable summary (UI-001, using the scratchpad's `name` as the subject
+    and its configured non-empty settings as details).
   - If the scratchpad's `name` duplicates another scratchpad in the list or in an external include,
     a warning is shown on the row even when the entry is collapsed.
 - Inside an expanded scratchpad entry:
+  - "Move up", "Move down", "Copy" and "Remove" come first (UI-001).
   - Every `scratchpad[]` setting present on the entry is shown with its plain name, one-sentence
     description, relative config key, standard schema-driven control (UI-001), and "Remove" button.
   - "Scratchpad name" (`name`) is a text field. When its value duplicates another scratchpad in

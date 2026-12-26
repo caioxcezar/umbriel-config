@@ -16,12 +16,12 @@ could, milestone M2.
     when saved and take effect when an app restarts.
   - "Add entry" button to add a new rule (with `allow_globals` ready to fill in) and expand it.
 - Each rule row shows:
-  - "Edit" / "Hide", the readable summary (UI-001, using `match.app_id` and `match.sandbox_engine`
-    patterns as the subject and plain permission names for `allow_globals` as details), "Move up",
-    "Move down", "Copy", and "Remove".
+  - The readable summary (UI-001, using `match.app_id` and `match.sandbox_engine`
+    patterns as the subject and plain permission names for `allow_globals` as details).
   - When a rule has no permissions selected yet, a warning badge appears on the row even when
     collapsed.
 - Inside an expanded rule:
+  - "Move up", "Move down", "Copy" and "Remove" come first (UI-001).
   - Every `security_context_rule[]` setting present on the rule is shown with its plain name,
     one-sentence description, relative config key, control, and "Remove" button.
   - **App (`match.app_id`)** uses the standard text / list-of-texts control alongside a

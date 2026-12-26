@@ -17,8 +17,9 @@ must, milestone M2.
     windows found." when none are available.
 - Each rule row shows:
   - Its 1-based position (`#1`, `#2`, …) so the evaluation order is visible at a glance.
-  - "Edit" / "Hide", the readable summary (UI-001), "Move up", "Move down", "Copy", and "Remove".
+  - The readable summary (UI-001).
 - Inside an expanded rule:
+  - "Move up", "Move down", "Copy" and "Remove" come first (UI-001).
   - Every `window_rule[]` setting present on the rule is shown with its plain name, one-sentence
     description, relative config key, standard schema-driven control (UI-001), and "Remove" button.
   - The "App" (`match.app_id`) setting shows its standard text / list-of-texts control alongside a

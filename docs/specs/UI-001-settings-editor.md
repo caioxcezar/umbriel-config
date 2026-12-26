@@ -146,9 +146,14 @@ Window rules, panel rules, input devices, named workspaces, scratchpads and sand
   or `match` criteria, with outer `^…$` regex anchors stripped for display) and its configured
   settings (for example, `Firefox: Default floating`, or `Empty entry` when nothing is set yet).
   Extra settings beyond the first three are summarized as a count.
-- **Entry actions:** each row has "Edit" / "Hide" to expand or collapse its settings, "Move up" and
-  "Move down" to reorder it, "Copy" to duplicate it right after itself, and "Remove" to delete it.
-  Every button has an accessible name that includes the entry's summary.
+- **Rows:** each entry is one line, with its subject on the left and its settings beside it, in the
+  same column for all entries. Without a subject, the settings stand on the left. Clicking the line
+  opens the entry below it, and clicking it again closes it. An unfinished edit is used first.
+  Warnings stand below the line, also while the entry is closed.
+- **Entry actions:** an open entry starts with "Move up" and "Move down" to reorder it, "Copy" to
+  duplicate it right after itself, and "Remove" to delete it. A moved entry stays open. A copy opens in
+  place of its original. The line and every button have an accessible name that includes the entry's
+  summary, and the line says whether it is open.
 - **Entry view:** an expanded entry shows only the settings currently set on it, each using the
   standard control for its schema type and a "Remove" button to unset it. Unknown keys from a newer
   Umbriel are preserved.

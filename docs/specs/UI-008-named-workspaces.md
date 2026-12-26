@@ -13,11 +13,12 @@ should, milestone M2.
 - Top of the editor:
   - "Add entry" button to add a new named workspace entry (with `name` ready to edit) and expand it.
 - Each workspace row shows:
-  - "Edit" / "Hide", the readable summary (UI-001, using the workspace's `name` or `index` as the
-    subject and its configured settings as details), "Move up", "Move down", "Copy", and "Remove".
+  - The readable summary (UI-001, using the workspace's `name` or `index` as the
+    subject and its configured settings as details).
   - If the workspace's `name` duplicates another workspace in the list or in an external include, a
     warning is shown on the row even when the entry is collapsed.
 - Inside an expanded workspace entry:
+  - "Move up", "Move down", "Copy" and "Remove" come first (UI-001).
   - Every `workspace[]` setting present on the entry is shown with its plain name, one-sentence
     description, relative config key, standard schema-driven control (UI-001), and "Remove" button.
   - "Workspace name" (`name`) is a text field. When its value duplicates another workspace in the

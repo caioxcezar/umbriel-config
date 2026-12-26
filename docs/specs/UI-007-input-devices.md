@@ -22,8 +22,9 @@ should, milestone M2.
   - When all connected input devices are already configured, shows "All connected devices are
     already added."
 - Each device row shows:
-  - "Edit" / "Hide", the readable summary (UI-001), "Move up", "Move down", "Copy", and "Remove".
+  - The readable summary (UI-001).
 - Inside an expanded device entry:
+  - "Move up", "Move down", "Copy" and "Remove" come first (UI-001).
   - Every `input.device[]` setting present on the entry is shown with its plain name, one-sentence
     description, relative config key, standard schema-driven control (UI-001), and "Remove" button.
   - "Pointer acceleration" (`accel_profile`) has the same graph as for all mice and touchpads (UI-001).
