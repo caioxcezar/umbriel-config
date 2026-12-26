@@ -12,6 +12,7 @@ marker and move the entry to Resolved with the date. Never reuse an ID.
 | OQ-011 | UI-001 | Which groups of "Mouse and keyboard" are open at first? | General settings open, settings per device closed, and choices kept until the app closes | The issue only suggests it |
 | OQ-012 | UI-001 | Which groups of "Animations" are open at first? | "Windows" open, the others and every animation closed | The issue only suggests it |
 | OQ-013 | UI-001 | Which groups of "Windows" and "Colors" are open at first? | None | The issue only suggests it |
+| OQ-014 | UI-002 | Which groups of "Monitors" are open at first? | None, and choices kept until the app closes | The issue only suggests it |
 
 ## Resolved
 
