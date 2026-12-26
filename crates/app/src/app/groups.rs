@@ -5,6 +5,11 @@ use std::collections::BTreeSet;
 use eframe::egui::collapsing_header::paint_default_icon;
 use eframe::egui::{self, FontId, Sense, StrokeKind, TextStyle, vec2};
 
+use umbriel_config_core::Value;
+
+use crate::control;
+use crate::text::Text;
+
 use super::{App, animations, config_path, leave_field};
 
 /// The setting that has a group of its own.
@@ -23,6 +28,52 @@ pub(super) enum Group {
     Windows,
     Desktop,
     Curves,
+    /// "Windows", the page of `appearance`.
+    Blur,
+    Shadows,
+    TabBar,
+    TitleBar,
+    /// "Colors".
+    BorderColors,
+    TabBarColors,
+    TitleBarColors,
+    OverviewColors,
+    /// "Arrangement".
+    Scrolling,
+    Splits,
+    MainWindow,
+    Stacking,
+    Tabs,
+    ReservedSpace,
+}
+
+/// The groups that hold everything in one table of the configuration, also what a newer Umbriel adds
+/// there.
+const TABLES: [(&str, Group); 14] = [
+    ("appearance.blur", Group::Blur),
+    ("appearance.shadow", Group::Shadows),
+    ("appearance.tab_bar", Group::TabBar),
+    ("appearance.title_bar", Group::TitleBar),
+    ("colors.border", Group::BorderColors),
+    ("colors.tab_bar", Group::TabBarColors),
+    ("colors.title_bar", Group::TitleBarColors),
+    ("colors.overview", Group::OverviewColors),
+    ("layout.scrolling", Group::Scrolling),
+    ("layout.dwindle", Group::Splits),
+    ("layout.master", Group::MainWindow),
+    ("layout.stacking", Group::Stacking),
+    ("layout.tabs", Group::Tabs),
+    ("layout.struts", Group::ReservedSpace),
+];
+
+/// The group of a table, or of a setting at any depth inside it.
+fn of_table(path: &str) -> Option<Group> {
+    let holds = |table: &str| {
+        let rest = path.strip_prefix(table);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let found = TABLES.iter().find(|(table, _)| holds(table));
+    found.map(|(_, group)| *group)
 }
 
 /// Where a setting is on its page. What is in no group comes first and is always visible.
@@ -40,7 +91,7 @@ impl Place {
             Some("input") if path == DEVICES => Group::Devices.into(),
             Some("input") => Group::General.into(),
             Some(animations::SECTION) => animations::place(path),
-            _ => Self::default(),
+            _ => of_table(path).map(Self::from).unwrap_or_default(),
         }
     }
 }
@@ -67,14 +118,18 @@ pub(super) struct State {
     open: BTreeSet<Fold>,
     /// Asked to close, but still shown until no edit is open.
     closing: BTreeSet<Fold>,
+    /// Whether "Arrangement" was shown before, which opens a group the first time.
+    arrangement_shown: bool,
 }
 
 impl Default for State {
-    /// UNSPECIFIED (OQ-011, OQ-012): which groups are open at first.
+    /// UNSPECIFIED (OQ-011, OQ-012, OQ-013): which groups are open at first. See also
+    /// `App::open_arrangement`.
     fn default() -> Self {
         Self {
             open: [Group::General, Group::Windows].map(Fold::Group).into(),
             closing: BTreeSet::new(),
+            arrangement_shown: false,
         }
     }
 }
@@ -105,35 +160,69 @@ impl State {
         use Group::{Curves, Desktop, Devices, General, Windows};
         let groups = [General, Devices, Windows, Desktop, Curves].map(Fold::Group);
         self.open.extend(groups);
+        self.open
+            .extend(TABLES.map(|(_, group)| Fold::Group(group)));
         for (_, names) in animations::ANIMATIONS {
             self.open.extend(names.iter().copied().map(Fold::Animation));
         }
     }
 }
 
-impl App {
-    /// Shows the heading of a group. Returns whether to show its settings.
-    pub(super) fn group_heading(&mut self, ui: &mut egui::Ui, group: Group) -> bool {
-        let text = &self.text;
-        let (name, description) = match group {
-            Group::General => (
-                text.get("input-group-general"),
-                text.get("input-group-general-help"),
+impl Group {
+    /// Name and description.
+    fn text(self, text: &Text) -> (String, String) {
+        let (name, description) = match self {
+            Group::Devices => return text.setting(DEVICES),
+            Group::General => ("input-group-general", "input-group-general-help"),
+            Group::Windows => ("animation-group-windows", "animation-group-windows-help"),
+            Group::Desktop => ("animation-group-desktop", "animation-group-desktop-help"),
+            Group::Curves => ("animation-group-curves", "animation-group-curves-help"),
+            Group::Blur => ("appearance-group-blur", "appearance-group-blur-help"),
+            Group::Shadows => ("appearance-group-shadows", "appearance-group-shadows-help"),
+            Group::TabBar => ("appearance-group-tab-bar", "appearance-group-tab-bar-help"),
+            Group::TitleBar => (
+                "appearance-group-title-bar",
+                "appearance-group-title-bar-help",
             ),
-            Group::Devices => text.setting(DEVICES),
-            Group::Windows => (
-                text.get("animation-group-windows"),
-                text.get("animation-group-windows-help"),
-            ),
-            Group::Desktop => (
-                text.get("animation-group-desktop"),
-                text.get("animation-group-desktop-help"),
-            ),
-            Group::Curves => (
-                text.get("animation-group-curves"),
-                text.get("animation-group-curves-help"),
+            Group::BorderColors => ("colors-group-borders", "colors-group-borders-help"),
+            Group::TabBarColors => ("colors-group-tab-bar", "colors-group-tab-bar-help"),
+            Group::TitleBarColors => ("colors-group-title-bar", "colors-group-title-bar-help"),
+            Group::OverviewColors => ("colors-group-overview", "colors-group-overview-help"),
+            Group::Scrolling => ("layout-group-scrolling", "layout-group-scrolling-help"),
+            Group::Splits => ("layout-group-splits", "layout-group-splits-help"),
+            Group::MainWindow => ("layout-group-main-window", "layout-group-main-window-help"),
+            Group::Stacking => ("layout-group-stacking", "layout-group-stacking-help"),
+            Group::Tabs => ("layout-group-tabs", "layout-group-tabs-help"),
+            Group::ReservedSpace => (
+                "layout-group-reserved-space",
+                "layout-group-reserved-space-help",
             ),
         };
+        (text.get(name), text.get(description))
+    }
+}
+
+impl App {
+    /// Opens the group of the chosen arrangement when its page is shown for the first time. Later
+    /// only people open and close groups, so choosing another arrangement does not.
+    pub(super) fn open_arrangement(&mut self) {
+        if self.section != "layout" || self.groups.arrangement_shown {
+            return;
+        }
+        self.groups.arrangement_shown = true;
+        let default = || control::default(self.schema.option("layout.mode")?);
+        let mode = self.configured("layout.mode").cloned().or_else(default);
+        // The settings of each arrangement are in the table with its name.
+        let table = mode.as_ref().and_then(Value::as_str);
+        let group = table.and_then(|mode| of_table(&format!("layout.{mode}")));
+        if let Some(group) = group {
+            self.groups.set_open(Fold::Group(group), true);
+        }
+    }
+
+    /// Shows the heading of a group. Returns whether to show its settings.
+    pub(super) fn group_heading(&mut self, ui: &mut egui::Ui, group: Group) -> bool {
+        let (name, description) = group.text(&self.text);
         let fold = Fold::Group(group);
         let mut response = heading(ui, &name, &description, self.groups.looks_open(fold));
         if group == Group::Devices {

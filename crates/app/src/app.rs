@@ -1195,6 +1195,9 @@ impl App {
         let nothing = shown.is_empty();
         // A search shows what it finds, whether its group is open or not.
         let grouped = words.is_empty();
+        if grouped {
+            self.open_arrangement();
+        }
         let place = |opt: &Opt| match grouped {
             true => Place::of(&opt.path),
             false => Place::default(),
@@ -1828,6 +1831,8 @@ mod installed;
 mod live;
 #[cfg(test)]
 mod newer_umbriel;
+#[cfg(test)]
+mod page_group_tests;
 #[cfg(test)]
 mod restart_notice;
 #[cfg(test)]

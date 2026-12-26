@@ -189,7 +189,7 @@ impl App {
     }
 
     /// What the configuration sets, in the app's files or in others.
-    fn configured(&self, path: &str) -> Option<&Value> {
+    pub(super) fn configured(&self, path: &str) -> Option<&Value> {
         let path: Vec<_> = path.split('.').map(str::to_owned).collect();
         value::get(&self.loaded.owned, &path).or_else(|| self.elsewhere(&path))
     }

@@ -308,6 +308,38 @@ accel-point-name = { $setting }, pointer speed at point { $number }
 accel-add-name = Add point to { $setting }
 accel-remove-name = Remove last point from { $setting }
 
+# The groups of the page "Windows".
+appearance-group-blur = Blur
+appearance-group-blur-help = Behind see-through windows and panels.
+appearance-group-shadows = Shadows
+appearance-group-shadows-help = Behind windows: softness and position.
+appearance-group-tab-bar = Tab bar
+appearance-group-tab-bar-help = For windows grouped as tabs.
+appearance-group-title-bar = Title bar
+appearance-group-title-bar-help = Its size, text and buttons.
+# The groups of the page "Colors".
+colors-group-borders = Borders
+colors-group-borders-help = The lines around windows.
+colors-group-tab-bar = Tab bar
+colors-group-tab-bar-help = Tabs, their text and the bar.
+colors-group-title-bar = Title bar
+colors-group-title-bar-help = The bar, its text and its buttons.
+colors-group-overview = Overview
+colors-group-overview-help = The background, workspaces and key hints.
+# The groups of the page "Arrangement".
+layout-group-scrolling = Scrolling
+layout-group-scrolling-help = For windows on a strip that scrolls.
+layout-group-splits = Splits
+layout-group-splits-help = For windows that divide the space.
+layout-group-main-window = Main window
+layout-group-main-window-help = For one main window beside the others.
+layout-group-stacking = Stacking
+layout-group-stacking-help = For windows that are placed freely.
+layout-group-tabs = Tabs
+layout-group-tabs-help = How windows grouped as tabs behave.
+layout-group-reserved-space = Reserved space
+layout-group-reserved-space-help = Kept empty at the edges of the screen.
+
 # The groups of the page "Animations".
 animation-group-windows = Windows
 animation-group-windows-help = Opening, closing, moving, borders and more.
