@@ -9,7 +9,7 @@ should, milestone M4. Comes before the first translation.
 ## 3. Layout and controls
 - "App settings" comes after "Backups" (UI-015) in the menu, below the line that ends Umbriel's sections. It has an
   icon, a name and a short description like the others.
-- Options are rows as in UI-001, without a config path, because they are not Umbriel settings.
+- Options are rows as in UI-001, but never with a config path, because they are not Umbriel settings.
 
 | Option | Control | Default |
 | --- | --- | --- |

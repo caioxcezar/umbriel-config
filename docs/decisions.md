@@ -8,7 +8,7 @@
 | 2026-12-23 | Do not use `--overrides` or `config-overrides` | On the docs site, but not in the 1.1.0 documentation |
 | 2026-12-23 | Live preview plus an explicit Save | Proposed to the owner; `umbriel config set` supports it |
 | 2026-12-23 | The glow renderer instead of wgpu | Fewer dependencies for a simple interface |
-| 2026-12-23 | Identify settings by a plain name and short description, with the config path in small type | Owner's decision. The app exists to make configuration simpler |
+| 2026-12-23 | Identify settings by a plain name and short description, with the config path in small type (since 2026-12-26 only on request) | Owner's decision. The app exists to make configuration simpler |
 | 2026-12-23 | Build for translation from the start; add languages once the interface is finished | Owner's decision |
 | 2026-12-23 | Fluent files, one folder per language | Handles plurals and word order per language, and translation tools support it |
 | 2026-12-23 | Every kind of value gets a control made for it | Owner's decision |
@@ -24,3 +24,4 @@
 | 2026-12-23 | Read the list of actions from `umbriel msg --help` | The schema only says that a value is an action. This way new actions appear without a code change |
 | 2026-12-25 | Draw the app's icon with `egui_extras` and `resvg` | The About page shows the package's own SVG file, sharp at any scale, instead of a copy as pixels |
 | 2026-12-25 | Keep our own list of settings that need a restart, checked against the documentation | The schema does not tell, and the documentation of 1.1.0 is the only source |
+| 2026-12-26 | Show config paths only while pointing at or focusing a name | Owner's decision (#66). Most people never need them, and they added a technical line to every row |
