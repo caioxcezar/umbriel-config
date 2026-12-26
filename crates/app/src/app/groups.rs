@@ -45,6 +45,11 @@ pub(super) enum Group {
     Stacking,
     Tabs,
     ReservedSpace,
+    /// "Monitors". Shared by all monitors, so choosing another one opens and closes nothing.
+    MonitorColor,
+    MonitorSpeed,
+    MonitorWorkspaces,
+    MonitorEffects,
 }
 
 /// The groups that hold everything in one table of the configuration, also what a newer Umbriel adds
@@ -65,6 +70,47 @@ const TABLES: [(&str, Group); 14] = [
     ("layout.tabs", Group::Tabs),
     ("layout.struts", Group::ReservedSpace),
 ];
+
+/// Before the name of a setting that each monitor has.
+const PER_MONITOR: &str = "output.<name>.";
+
+/// The groups of each monitor's settings. Others, also those of a newer Umbriel, are always visible.
+const MONITOR: [(Group, &[&str]); 4] = [
+    (
+        Group::MonitorColor,
+        &[
+            "hdr",
+            "sdr_white",
+            "sdr_transfer",
+            "sdr_gamut",
+            "color_profile",
+            "bit_depth",
+        ],
+    ),
+    (Group::MonitorSpeed, &["vrr", "tearing", "direct_scanout"]),
+    (
+        Group::MonitorWorkspaces,
+        &[
+            "workspaces",
+            "min_workspaces",
+            "cyclic_workspaces",
+            "workspace_axis",
+            "layout.mode",
+            "layout.scrolling.default_extent_fraction",
+        ],
+    ),
+    (
+        Group::MonitorEffects,
+        &["screen_effect", "screen_cast_effect"],
+    ),
+];
+
+/// The group of a setting that each monitor has.
+fn of_monitor(path: &str) -> Option<Group> {
+    let key = path.strip_prefix(PER_MONITOR)?;
+    let found = MONITOR.iter().find(|(_, keys)| keys.contains(&key));
+    found.map(|(group, _)| *group)
+}
 
 /// The group of a table, or of a setting at any depth inside it.
 fn of_table(path: &str) -> Option<Group> {
@@ -91,6 +137,7 @@ impl Place {
             Some("input") if path == DEVICES => Group::Devices.into(),
             Some("input") => Group::General.into(),
             Some(animations::SECTION) => animations::place(path),
+            Some("output") => of_monitor(path).map(Self::from).unwrap_or_default(),
             _ => of_table(path).map(Self::from).unwrap_or_default(),
         }
     }
@@ -123,7 +170,7 @@ pub(super) struct State {
 }
 
 impl Default for State {
-    /// UNSPECIFIED (OQ-011, OQ-012, OQ-013): which groups are open at first. See also
+    /// UNSPECIFIED (OQ-011, OQ-012, OQ-013, OQ-014): which groups are open at first. See also
     /// `App::open_arrangement`.
     fn default() -> Self {
         Self {
@@ -162,6 +209,8 @@ impl State {
         self.open.extend(groups);
         self.open
             .extend(TABLES.map(|(_, group)| Fold::Group(group)));
+        self.open
+            .extend(MONITOR.map(|(group, _)| Fold::Group(group)));
         for (_, names) in animations::ANIMATIONS {
             self.open.extend(names.iter().copied().map(Fold::Animation));
         }
@@ -197,6 +246,10 @@ impl Group {
                 "layout-group-reserved-space",
                 "layout-group-reserved-space-help",
             ),
+            Group::MonitorColor => ("output-group-color", "output-group-color-help"),
+            Group::MonitorSpeed => ("output-group-performance", "output-group-performance-help"),
+            Group::MonitorWorkspaces => ("output-group-workspaces", "output-group-workspaces-help"),
+            Group::MonitorEffects => ("output-group-effects", "output-group-effects-help"),
         };
         (text.get(name), text.get(description))
     }

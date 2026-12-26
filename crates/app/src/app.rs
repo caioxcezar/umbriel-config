@@ -1378,14 +1378,26 @@ impl App {
         };
         // Turning off the last one would leave no picture at all.
         let only_one_on = on == [self.monitor];
-        let settings: Vec<Opt> = self.schema.per_monitor().cloned().collect();
-        for opt in settings {
-            if only_one_on && opt.path.ends_with(".enabled") {
+        let mut settings: Vec<Opt> = self.schema.per_monitor().cloned().collect();
+        settings.retain(|opt| !(only_one_on && opt.path == "output.<name>.enabled"));
+        // A search shows everything, as on the other pages.
+        let searching = !self.search.trim().is_empty();
+        let group = |opt: &Opt| match searching {
+            true => None,
+            false => Place::of(&opt.path).group,
+        };
+        settings.sort_by_key(group);
+        for part in settings.chunk_by(|a, b| group(a) == group(b)) {
+            if let Some(group) = group(&part[0])
+                && !self.group_heading(ui, group)
+            {
                 continue;
             }
-            let mut path = vec!["output".to_owned(), key.clone()];
-            path.extend(opt.segments().into_iter().skip(2));
-            self.row(ui, &opt, &path, known, known.monitors.get(self.monitor));
+            for opt in part {
+                let mut path = vec!["output".to_owned(), key.clone()];
+                path.extend(opt.segments().into_iter().skip(2));
+                self.row(ui, opt, &path, known, known.monitors.get(self.monitor));
+            }
         }
         self.monitor = next;
     }
@@ -1829,6 +1841,8 @@ mod input_group_tests;
 mod installed;
 #[cfg(test)]
 mod live;
+#[cfg(test)]
+mod monitor_group_tests;
 #[cfg(test)]
 mod newer_umbriel;
 #[cfg(test)]

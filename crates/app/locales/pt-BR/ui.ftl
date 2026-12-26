@@ -406,6 +406,15 @@ curves-remove-warning-confirm = Remover mesmo assim
 monitors-help = Arraste os monitores para corresponder à posição deles na sua mesa. As alterações nos monitores são aplicadas quando você salva.
 monitor-off = { $monitor }, desligado
 monitor-absent = { $monitor }, não conectado
+# The groups of the page "Monitors".
+output-group-color = Cores e HDR
+output-group-color-help = Brilho, contraste e riqueza das cores.
+output-group-performance = Desempenho
+output-group-performance-help = Jogos, vídeos e janelas em tela cheia mais fluidos.
+output-group-workspaces = Espaços de trabalho e organização
+output-group-workspaces-help = Como espaços e janelas são organizados aqui.
+output-group-effects = Efeitos
+output-group-effects-help = Para a imagem e para o compartilhamento de tela.
 # A resolution, with and without a refresh rate.
 mode-size = { $width } × { $height }
 mode-rate = { $width } × { $height }, { $rate } Hz
