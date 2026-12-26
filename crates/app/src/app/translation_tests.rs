@@ -37,7 +37,7 @@ fn open(language: &'static str, store: &Store) -> Window {
         ..(*app.installed).clone()
     });
     ui.state_mut().monitors = vec![monitor("DP-1", 0)];
-    ui.state_mut().input_groups.set_open(Group::Devices, true);
+    ui.state_mut().groups.open_all();
     ui
 }
 

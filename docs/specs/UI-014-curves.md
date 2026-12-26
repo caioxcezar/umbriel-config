@@ -29,7 +29,8 @@ should, third milestone.
     "Cancel".
 
 - **Custom curves (`animation.beziers`):**
-  - Inside the "Animations" section, shows the setting name, description, config path, and an
+  - Inside the group "Curves and springs" of "Animations" (UI-001), shows the setting name,
+    description, config path, and an
     "Add curve" button. When there are none (owned or external), shows "No custom curves yet."
   - Clicking "Add curve" opens an inline form with a name field, "Add", and "Cancel".
   - Each custom curve row shows a compact graph preview, its name, a coordinate summary
@@ -42,7 +43,8 @@ should, third milestone.
     "Set by another file".
 
 - **Custom springs (`animation.springs`):**
-  - Inside the "Animations" section, shows the setting name, description, config path, and an
+  - Inside the group "Curves and springs" of "Animations" (UI-001), shows the setting name,
+    description, config path, and an
     "Add spring" button. When there are none (owned or external), shows "No custom springs yet."
   - Clicking "Add spring" opens an inline form with a name field, "Add", and "Cancel".
   - Each custom spring row shows a compact graph preview, its name, a parameter summary
@@ -67,7 +69,8 @@ should, third milestone.
   of its ASCII letters: `Silk` means `silk`, but `si-lk` does not. This holds for the graph, the
   in-use check, name collisions and live preview. Built-in names also ignore `-`, `_` and spaces.
 - **Creating from a menu:** "Add" creates the curve or spring, chooses it for the setting, and opens
-  its editor in "Animations", scrolled into view and with the focus on "Hide". This ends a search.
+  its editor in "Animations", scrolled into view and with the focus on "Hide". This ends a search and
+  opens the group "Curves and springs".
   "Cancel", Escape or a click outside creates nothing, keeps the choice and returns to the menu.
 - **Defaults for new entries:** A new custom curve starts at `[0.25, 0.1, 0.25, 1.0]` and expands
   for editing. A new custom spring starts at `stiffness = 300.0`, `damping = 0.8` (clamped to the

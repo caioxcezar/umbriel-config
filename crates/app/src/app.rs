@@ -33,16 +33,17 @@ use crate::trial::{Answer, Trial};
 use crate::watch::{self, WatchEvent, Watcher};
 use crate::worker::{Event, Job, Worker};
 
-use input_groups::Group;
+use groups::{Group, Place};
 
 mod about;
+mod animations;
 mod app_settings;
 mod backups;
 pub(crate) mod curves;
 mod effects;
 mod environment;
 mod global_shortcuts;
-mod input_groups;
+mod groups;
 mod keybinds;
 mod list;
 mod recorder;
@@ -139,7 +140,7 @@ pub struct App {
     curves: curves::State,
     effects: effects::State,
     lists: list::State,
-    input_groups: input_groups::State,
+    groups: groups::State,
 }
 
 impl App {
@@ -245,7 +246,7 @@ impl App {
             curves: curves::State::default(),
             effects: effects::State::default(),
             lists: list::State::default(),
-            input_groups: input_groups::State::default(),
+            groups: groups::State::default(),
             umbriel,
             worker,
             watcher,
@@ -1192,11 +1193,12 @@ impl App {
             .collect();
         let nothing = shown.is_empty();
         // A search shows what it finds, whether its group is open or not.
-        let grouped = words.is_empty() && self.section == input_groups::SECTION;
-        if grouped {
-            shown.sort_by_key(|opt| Group::of(&opt.path));
-        }
-        let mut group = None;
+        let grouped = words.is_empty();
+        let place = |opt: &Opt| match grouped {
+            true => Place::of(&opt.path),
+            false => Place::default(),
+        };
+        shown.sort_by_key(place);
         let known = Known::read(
             &self.loaded.effective,
             &self.loaded.owned,
@@ -1209,65 +1211,64 @@ impl App {
             self.actions.clone(),
             self.installed.clone(),
         );
-        let mut keybinds_shown = false;
-        let mut global_shortcuts_shown = false;
-        let mut environment_shown = false;
-        let last_cards = shown
-            .iter()
-            .rposition(|opt| matches!(control::kind(opt), Some(Kind::Cards(_))));
-        for (i, opt) in shown.into_iter().enumerate() {
-            if grouped {
-                let own = Group::of(&opt.path);
-                let open = match group {
-                    Some((group, open)) if group == own => open,
-                    _ => self.group_heading(ui, own),
+        let shows = |path: &str| shown.iter().any(|opt| opt.path == path);
+        let keybinds_shown = shows("keybinds");
+        let global_shortcuts_shown = shows("global_shortcuts");
+        let environment_shown = shows("environment");
+        let is_cards = |opt: &&Opt| matches!(control::kind(opt), Some(Kind::Cards(_)));
+        let last_cards = shown.iter().rfind(is_cards).map(|opt| &opt.path);
+        let mut heading = None;
+        for part in shown.chunk_by(|a, b| place(a) == place(b)) {
+            let Place { group, animation } = place(&part[0]);
+            if let Some(group) = group {
+                let open = match heading {
+                    Some((shown, open)) if shown == group => open,
+                    _ => self.group_heading(ui, group),
                 };
-                group = Some((own, open));
+                heading = Some((group, open));
                 if !open {
                     continue;
                 }
             }
-            if opt.path == "output" {
-                self.arrange(ui, &known);
-            } else if opt.path == "keybinds" {
-                keybinds_shown = true;
-                self.keybinds(ui, &opt, &known);
-            } else if opt.path == "global_shortcuts" {
-                global_shortcuts_shown = true;
-                self.global_shortcuts(ui, &opt, &known);
-            } else if opt.path == "environment" {
-                environment_shown = true;
-                self.environment(ui);
-            } else if opt.path == "effects.preset" {
-                self.effects_presets(ui, &opt, &known);
-            } else if opt.path == "effects.pool" {
-                self.effects_pools(ui, &opt, &known);
-            } else if opt.path == "animation.beziers" {
-                self.custom_beziers(ui, &opt, &known);
-            } else if opt.path == "animation.springs" {
-                self.custom_springs(ui, &opt, &known);
-            } else if opt.kind == "array_of_tables" {
-                // The heading of the devices already says what their list is.
-                let titled = !grouped || Group::of(&opt.path) != Group::Devices;
-                self.list_editor(ui, &opt, &known, titled);
-            } else {
-                self.row(ui, &opt, &opt.segments(), &known, None);
+            if let Some((_, animation)) = animation {
+                self.animation(ui, animation, part, &known);
+                continue;
             }
-            if last_cards == Some(i) && self.all_cards_ignored() {
-                let warning = self.text.get("graphics-card-all-ignored");
-                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            for opt in part {
+                // The heading of the devices already says what their list is.
+                self.setting(ui, opt, &known, group != Some(Group::Devices));
+                if last_cards == Some(&opt.path) && self.all_cards_ignored() {
+                    let warning = self.text.get("graphics-card-all-ignored");
+                    ui.colored_label(ui.visuals().warn_fg_color, warning);
+                }
             }
         }
         if let Some(new) = known.new_curve.take() {
             self.create_curve(new);
         }
-        self.close_group(ui.ctx());
+        self.close_folds(ui.ctx());
         // Searching also covers the options of this app.
         let found = !words.is_empty() && self.app_settings(ui, &words);
         if nothing && !found {
             ui.label(self.text.get("nothing-found"));
         }
         (keybinds_shown, global_shortcuts_shown, environment_shown)
+    }
+
+    /// One setting with its editor. `titled` tells whether a list of entries says what it is.
+    fn setting(&mut self, ui: &mut egui::Ui, opt: &Opt, known: &Known, titled: bool) {
+        match opt.path.as_str() {
+            "output" => self.arrange(ui, known),
+            "keybinds" => self.keybinds(ui, opt, known),
+            "global_shortcuts" => self.global_shortcuts(ui, opt, known),
+            "environment" => self.environment(ui),
+            "effects.preset" => self.effects_presets(ui, opt, known),
+            "effects.pool" => self.effects_pools(ui, opt, known),
+            "animation.beziers" => self.custom_beziers(ui, opt, known),
+            "animation.springs" => self.custom_springs(ui, opt, known),
+            _ if opt.kind == "array_of_tables" => self.list_editor(ui, opt, known, titled),
+            _ => self.row(ui, opt, &opt.segments(), known, None),
+        }
     }
 
     /// Which versions of Umbriel this app was tested with, and whether the installed one is another.
@@ -1398,16 +1399,7 @@ impl App {
         ui.horizontal(|ui| {
             let (name, description) = self.text.setting(&opt.path);
             let label = caption(ui, &self.text, name, description, Some(&key));
-            let field = Field {
-                opt,
-                key: &key,
-                label,
-                text: &self.text,
-                known,
-                monitor,
-                finish: self.finish,
-                unfinished: &self.unfinished,
-            };
+            let field = self.field(opt, &key, label, known, monitor);
             change = self.value(ui, &field, path);
         });
         ui.separator();
@@ -1417,6 +1409,26 @@ impl App {
             } else {
                 self.apply(ui.ctx(), opt, path, new);
             }
+        }
+    }
+
+    fn field<'a>(
+        &'a self,
+        opt: &'a Opt,
+        key: &'a str,
+        label: egui::Id,
+        known: &'a Known,
+        monitor: Option<&'a Monitor>,
+    ) -> Field<'a> {
+        Field {
+            opt,
+            key,
+            label,
+            text: &self.text,
+            known,
+            monitor,
+            finish: self.finish,
+            unfinished: &self.unfinished,
         }
     }
 
@@ -1797,6 +1809,8 @@ mod acceleration_tests;
 #[cfg(test)]
 mod actions;
 #[cfg(test)]
+mod animation_tests;
+#[cfg(test)]
 mod app_settings_tests;
 #[cfg(test)]
 mod color_picker;
@@ -1992,7 +2006,7 @@ mod tests {
         ui.get_by_label(&format!("{MARK}Back up and continue"))
             .click();
         settle(&mut ui);
-        ui.state_mut().input_groups.set_open(Group::Devices, true);
+        ui.state_mut().groups.open_all();
         for section in ui.state().sections.clone() {
             ui.state_mut().section = section;
             ui.run();

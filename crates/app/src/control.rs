@@ -25,7 +25,7 @@ mod curve;
 mod graphics;
 mod installed;
 
-pub use curve::NewCurve;
+pub use curve::{NewCurve, curve_name};
 pub use graphics::Cards;
 pub use installed::Keyboard;
 
