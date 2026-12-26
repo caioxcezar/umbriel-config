@@ -17,7 +17,8 @@ use umbriel_config_core::{Table, Value, value};
 use crate::control::{self, Field, Kind, Known};
 use crate::text::Text;
 
-use super::{App, config_path};
+use super::row::{self, Row};
+use super::{App, config_path, leave_field};
 
 /// Maximum number of configured settings shown in an entry's one-line summary.
 const MAX_SUMMARY_DETAILS: usize = 3;
@@ -89,8 +90,11 @@ impl State {
 
     fn on_copy(&mut self, collection: &str, copied_index: usize) {
         let set = self.expanded.entry(collection.to_owned()).or_default();
+        // Only the copy stays open, or else two editors with the same settings follow each other.
+        let original = copied_index.checked_sub(1);
         let mut shifted: BTreeSet<usize> = set
             .iter()
+            .filter(|&&i| Some(i) != original)
             .map(|&i| if i >= copied_index { i + 1 } else { i })
             .collect();
         shifted.insert(copied_index);
@@ -422,123 +426,146 @@ impl App {
             let mut sandbox_input_updates: Vec<(usize, String)> = Vec::new();
             let mut sandbox_error_updates: Vec<(usize, Option<AddPermissionError>)> = Vec::new();
             let mut effects_to_include: Vec<String> = Vec::new();
-            for (i, entry) in entries.iter_mut().enumerate() {
+            let rows: Vec<_> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, entry)| {
+                    let (subject, details) = summary_parts(&self.text, entry, &opt.path, &options);
+                    let mut lead = Vec::new();
+                    let mut number = String::new();
+                    if is_ordered_rule {
+                        number = (i + 1).to_string();
+                        number = self.text.with("window-rule-order", &[("number", &number)]);
+                        lead.push(RichText::new(format!("{number}   ")).weak());
+                    }
+                    // Without a subject, the settings are all there is to tell entries apart.
+                    let (subject, details) = match (subject.is_empty(), details.is_empty()) {
+                        (true, true) => (self.text.get("list-entry-empty"), details),
+                        (true, false) => (details, String::new()),
+                        _ => (subject, details),
+                    };
+                    lead.push(RichText::new(subject).strong());
+                    (lead, details, number)
+                })
+                .collect();
+            let lead_width = row::lead_width(ui, rows.iter().map(|(lead, ..)| lead.clone()));
+            for ((i, entry), (lead, details, number)) in entries.iter_mut().enumerate().zip(rows) {
                 let summary = format_summary(&self.text, entry, &opt.path, &options);
                 let expanded = self.lists.is_expanded(&opt.path, i);
                 ui.push_id((&opt.path, i), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let (toggle_text, toggle_name) = if expanded {
-                            (
-                                self.text.get("list-collapse"),
-                                self.text
-                                    .with("list-collapse-name", &[("summary", &summary)]),
-                            )
-                        } else {
-                            (
-                                self.text.get("list-expand"),
-                                self.text.with("list-expand-name", &[("summary", &summary)]),
-                            )
-                        };
-                        let toggle = ui.small_button(toggle_text);
-                        ui.ctx()
-                            .accesskit_node_builder(toggle.id, |node| node.set_label(toggle_name));
-                        if toggle.clicked() {
-                            self.lists.toggle(&opt.path, i);
-                        }
+                    let spoken = if expanded {
+                        "list-collapse-name"
+                    } else {
+                        "list-expand-name"
+                    };
+                    let row = Row {
+                        lead,
+                        text: &details,
+                        details: "",
+                        max_rows: usize::MAX,
+                        below: "",
+                        spoken: &self.text.with(spoken, &[("summary", &summary)]),
+                        description: &number,
+                        open: expanded,
+                    };
+                    let toggle = row.show(ui, lead_width);
+                    if toggle.clicked() {
+                        // The entry is still drawn below, which finishes an edit in it.
+                        leave_field(&toggle);
+                        self.lists.toggle(&opt.path, i);
+                        ui.ctx().request_repaint();
+                    }
 
-                        if is_ordered_rule {
-                            ui.weak(
-                                self.text
-                                    .with("window-rule-order", &[("number", &(i + 1).to_string())]),
-                            );
-                        }
-
-                        ui.label(RichText::new(&summary).strong());
-
-                        if is_workspace
-                            && workspaces::entry_has_duplicate_name(
-                                &entries_snapshot,
-                                &external_workspaces,
-                                i,
-                            )
-                        {
-                            ui.colored_label(
-                                ui.visuals().warn_fg_color,
-                                self.text.get("workspace-duplicate-badge"),
-                            );
-                        }
-                        if is_scratchpad
-                            && scratchpads::entry_has_duplicate_name(
-                                &entries_snapshot,
-                                &external_scratchpads,
-                                i,
-                            )
-                        {
-                            ui.colored_label(
-                                ui.visuals().warn_fg_color,
-                                self.text.get("scratchpad-duplicate-badge"),
-                            );
-                        }
-                        if is_sandbox_rule && !sandbox::has_effective_permissions(entry) {
-                            ui.colored_label(
-                                ui.visuals().warn_fg_color,
-                                self.text.get("sandbox-empty-permissions-badge"),
-                            );
-                        }
-
-                        let up = ui.add_enabled(
-                            editable && i > 0,
-                            egui::Button::new(self.text.get("move-earlier")).small(),
+                    if is_workspace
+                        && workspaces::entry_has_duplicate_name(
+                            &entries_snapshot,
+                            &external_workspaces,
+                            i,
+                        )
+                    {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            self.text.get("workspace-duplicate-badge"),
                         );
-                        let up_name = self
-                            .text
-                            .with("list-move-up-name", &[("summary", &summary)]);
-                        ui.ctx()
-                            .accesskit_node_builder(up.id, |node| node.set_label(up_name));
-                        if up.clicked() {
-                            action = Some(ListAction::MoveUp(i));
-                        }
-
-                        let down = ui.add_enabled(
-                            editable && i + 1 < total,
-                            egui::Button::new(self.text.get("list-move-down")).small(),
+                    }
+                    if is_scratchpad
+                        && scratchpads::entry_has_duplicate_name(
+                            &entries_snapshot,
+                            &external_scratchpads,
+                            i,
+                        )
+                    {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            self.text.get("scratchpad-duplicate-badge"),
                         );
-                        let down_name = self
-                            .text
-                            .with("list-move-down-name", &[("summary", &summary)]);
-                        ui.ctx()
-                            .accesskit_node_builder(down.id, |node| node.set_label(down_name));
-                        if down.clicked() {
-                            action = Some(ListAction::MoveDown(i));
-                        }
-
-                        let copy = ui.add_enabled(
-                            editable,
-                            egui::Button::new(self.text.get("list-copy")).small(),
+                    }
+                    if is_sandbox_rule && !sandbox::has_effective_permissions(entry) {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            self.text.get("sandbox-empty-permissions-badge"),
                         );
-                        let copy_name = self.text.with("list-copy-name", &[("summary", &summary)]);
-                        ui.ctx()
-                            .accesskit_node_builder(copy.id, |node| node.set_label(copy_name));
-                        if copy.clicked() {
-                            action = Some(ListAction::Copy(i));
-                        }
-
-                        let remove = ui.add_enabled(
-                            editable,
-                            egui::Button::new(self.text.get("remove")).small(),
-                        );
-                        let remove_name =
-                            self.text.with("list-remove-name", &[("summary", &summary)]);
-                        ui.ctx()
-                            .accesskit_node_builder(remove.id, |node| node.set_label(remove_name));
-                        if remove.clicked() {
-                            action = Some(ListAction::Remove(i));
-                        }
-                    });
+                    }
 
                     if expanded {
                         ui.add_space(4.0);
                         ui.indent((&opt.path, "entry", i), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let up = ui.add_enabled(
+                                    editable && i > 0,
+                                    egui::Button::new(self.text.get("move-earlier")).small(),
+                                );
+                                let up_name = self
+                                    .text
+                                    .with("list-move-up-name", &[("summary", &summary)]);
+                                ui.ctx()
+                                    .accesskit_node_builder(up.id, |node| node.set_label(up_name));
+                                if up.clicked() {
+                                    action = Some(ListAction::MoveUp(i));
+                                }
+
+                                let down = ui.add_enabled(
+                                    editable && i + 1 < total,
+                                    egui::Button::new(self.text.get("list-move-down")).small(),
+                                );
+                                let down_name = self
+                                    .text
+                                    .with("list-move-down-name", &[("summary", &summary)]);
+                                ui.ctx().accesskit_node_builder(down.id, |node| {
+                                    node.set_label(down_name)
+                                });
+                                if down.clicked() {
+                                    action = Some(ListAction::MoveDown(i));
+                                }
+
+                                let copy = ui.add_enabled(
+                                    editable,
+                                    egui::Button::new(self.text.get("list-copy")).small(),
+                                );
+                                let copy_name =
+                                    self.text.with("list-copy-name", &[("summary", &summary)]);
+                                ui.ctx().accesskit_node_builder(copy.id, |node| {
+                                    node.set_label(copy_name)
+                                });
+                                if copy.clicked() {
+                                    leave_field(&copy);
+                                    action = Some(ListAction::Copy(i));
+                                }
+
+                                let remove = ui.add_enabled(
+                                    editable,
+                                    egui::Button::new(self.text.get("remove")).small(),
+                                );
+                                let remove_name =
+                                    self.text.with("list-remove-name", &[("summary", &summary)]);
+                                ui.ctx().accesskit_node_builder(remove.id, |node| {
+                                    node.set_label(remove_name)
+                                });
+                                if remove.clicked() {
+                                    action = Some(ListAction::Remove(i));
+                                }
+                            });
+                            ui.add_space(4.0);
                             if self.entry_body(
                                 ui,
                                 &opt.path,
@@ -564,10 +591,11 @@ impl App {
                                 changed = true;
                             }
                         });
+                        ui.add_space(8.0);
                     }
                 });
-                ui.separator();
             }
+            ui.separator();
 
             for effect_name in effects_to_include {
                 umbriel_config_core::effects::ensure_bundled_included(
@@ -1617,6 +1645,25 @@ pub(crate) fn format_summary(
     collection: &str,
     options: &[Opt],
 ) -> String {
+    let (subject, details) = summary_parts(text, entry, collection, options);
+    match (subject.is_empty(), details.is_empty()) {
+        (false, false) => text.with(
+            "list-summary",
+            &[("subject", &subject), ("details", &details)],
+        ),
+        (false, true) => text.with("list-summary-only", &[("text", &subject)]),
+        (true, false) => text.with("list-summary-only", &[("text", &details)]),
+        (true, true) => text.get("list-entry-empty"),
+    }
+}
+
+/// What an entry is about, and its settings. Each may be empty.
+fn summary_parts(
+    text: &Text,
+    entry: &Table,
+    collection: &str,
+    options: &[Opt],
+) -> (String, String) {
     let summary = list::summarize(entry, collection, options);
     let subject_parts: Vec<String> = summary
         .subjects
@@ -1647,15 +1694,7 @@ pub(crate) fn format_summary(
         );
     }
 
-    match (subject.is_empty(), details.is_empty()) {
-        (false, false) => text.with(
-            "list-summary",
-            &[("subject", &subject), ("details", &details)],
-        ),
-        (false, true) => text.with("list-summary-only", &[("text", &subject)]),
-        (true, false) => text.with("list-summary-only", &[("text", &details)]),
-        (true, true) => text.get("list-entry-empty"),
-    }
+    (subject, details)
 }
 
 pub(super) fn format_setting_value(
@@ -1738,6 +1777,23 @@ mod tests {
         ui.state_mut().section = section.into();
         ui.run();
         (temp, store, ui)
+    }
+
+    fn open_entry(ui: &mut Window, summary: &str) {
+        ui.get_by_label(&format!("Edit {summary}")).click();
+        ui.run();
+    }
+
+    /// The names of all entries for screen readers, from top to bottom.
+    fn rows(ui: &Window) -> Vec<String> {
+        let mut rows: Vec<_> = ui
+            .query_all_by_role(Role::Button)
+            .filter(|node| node.accesskit_node().data().is_expanded().is_some())
+            .map(|node| (node.rect().top(), node.accesskit_node().label().unwrap()))
+            .filter(|(_, name)| name.starts_with("Edit ") || name.starts_with("Hide "))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, name)| name).collect()
     }
 
     #[test]
@@ -1853,10 +1909,11 @@ blur = true
         let (_temp, store, mut ui) = open_section("window_rule", config);
 
         // Both summaries are shown.
-        ui.get_by_label("Firefox: Open floating");
-        ui.get_by_label("Foot: Blur");
+        let both = ["Edit Firefox: Open floating", "Edit Foot: Blur"];
+        assert_eq!(rows(&ui), both);
 
         // Reorder: move Firefox down, then back up.
+        open_entry(&mut ui, "Firefox: Open floating");
         ui.get_by_label("Move Firefox: Open floating down").click();
         ui.run();
         let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
@@ -1894,8 +1951,6 @@ blur = true
         ui.run();
         let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
         assert_eq!(rules.len(), 4);
-        ui.get_by_label("Empty entry");
-
         ui.get_by_label("Remove Empty entry").click();
         ui.run();
         let rules = list::entries(&ui.state().loaded.owned, &["window_rule".into()]);
@@ -1971,16 +2026,16 @@ layout.mode = "scrolling"
         ui.get_by_role_and_label(Role::Button, "Settings per device")
             .click_accesskit();
         ui.run();
-        ui.get_by_label("Trackpad: Reverse scrolling");
+        ui.get_by_label("Edit Trackpad: Reverse scrolling");
 
         ui.state_mut().section = "workspaces".into();
         ui.run();
-        ui.get_by_label("Web: Window arrangement: Scrolling");
+        ui.get_by_label("Edit Web: Window arrangement: Scrolling");
 
         // Also works when opened from top-bar search.
         ui.state_mut().search = "Named workspaces".into();
         ui.run();
-        ui.get_by_label("Web: Window arrangement: Scrolling");
+        ui.get_by_label("Edit Web: Window arrangement: Scrolling");
     }
 
     #[test]
@@ -2031,7 +2086,7 @@ default_floating = true
         ui.get_by_role_and_label(Role::CheckBox, "Open floating")
             .click();
         ui.run();
-        ui.get_by_label("Firefox: Open floating: off");
+        ui.get_by_label("Hide Firefox: Open floating: off");
 
         // Add default_workspace (int_or_string) -> defaults to 1, can be saved and validated.
         ui.get_by_label("Add setting…").click();
@@ -2066,6 +2121,7 @@ match.namespace = "^waybar$"
 blur = true
 "#;
         let (_temp, _store, mut ui) = open_section("layer_rule", config);
+        open_entry(&mut ui, "waybar: Blur");
         ui.get_by_label("Remove waybar: Blur").click();
         ui.run();
         assert!(ui.state().loaded.owned.get("layer_rule").is_none());
@@ -2073,7 +2129,7 @@ blur = true
 
         ui.get_by_label("Discard").click();
         ui.run();
-        ui.get_by_label("waybar: Blur");
+        ui.get_by_label("Edit waybar: Blur");
     }
 
     #[test]
@@ -2122,7 +2178,7 @@ blur = true
             Some(r"^app\.zen_browser\.zen$")
         );
         // Summary unescapes the exact pattern for readability.
-        ui.get_by_label("app.zen_browser.zen");
+        ui.get_by_label("Hide app.zen_browser.zen");
 
         // Switch the same rule's app using the per-rule "Choose from open windows…" picker.
         ui.get_by_label("Choose an open window for app.zen_browser.zen")
@@ -2242,10 +2298,15 @@ blur = true
         ui.get_by_label(
             "Rules are checked from top to bottom, so later rules win. Changes apply when you save.",
         );
-        ui.get_by_label("#1");
-        ui.get_by_label("#2");
+        let number = |label: &str| {
+            let row = ui.get_by_label(label).accesskit_node();
+            row.description().unwrap()
+        };
+        assert_eq!(number("Edit Firefox: Open floating"), "#1");
+        assert_eq!(number("Edit Foot: Blur"), "#2");
 
         // Move rule #1 down so it becomes #2 (later rule wins).
+        open_entry(&mut ui, "Firefox: Open floating");
         ui.get_by_label("Move Firefox: Open floating down").click();
         ui.run();
 
@@ -2429,8 +2490,8 @@ title_bar_button_size = -1
             Some(r"^noctalia\.bar\+1$")
         );
         // Rule order number and unescaped summary are visible.
-        ui.get_by_label("#1");
-        ui.get_by_label("noctalia.bar+1");
+        let row = ui.get_by_label("Hide noctalia.bar+1");
+        assert_eq!(row.accesskit_node().description().as_deref(), Some("#1"));
 
         // Switch the same rule's panel using the per-rule "Choose from open panels…" picker.
         ui.get_by_label("Choose an open panel for noctalia.bar+1")
@@ -2748,8 +2809,6 @@ dim_behind = 0.25
         ui.run();
 
         // Copying My Keyboard clears its `name` so it never creates a duplicate.
-        ui.get_by_label("Hide My Keyboard").click();
-        ui.run();
         ui.get_by_label("Copy My Keyboard").click();
         ui.run();
         let devices = list::entries(&ui.state().loaded.owned, &["input".into(), "device".into()]);
@@ -2935,6 +2994,7 @@ dim_behind = 0.25
         let (_temp, store, mut ui) = open_workspaces(&config);
 
         // Copying a named workspace preserves settings and clears `name` to avoid instant duplicates.
+        open_entry(&mut ui, "web: Home monitor: DP-1");
         ui.get_by_label("Copy web: Home monitor: DP-1").click();
         ui.run();
         let entries = list::entries(&ui.state().loaded.owned, &["workspace".into()]);
@@ -3203,6 +3263,7 @@ dim_behind = 0.25
 
         // Copying a scratchpad preserves `spawn_when_empty` and clears `name` to avoid instant
         // duplicates.
+        open_entry(&mut ui, "term: App to start when empty: foot");
         ui.get_by_label("Copy term: App to start when empty: foot")
             .click();
         ui.run();
@@ -3423,6 +3484,10 @@ dim_behind = 0.25
         assert!(saved_toml2.contains("ext_data_control_manager_v1"));
 
         // Remove the rule and save -> rule is gone from the section file.
+        open_entry(
+            &mut ui,
+            "menu.kando.Kando, org.flatpak: Allowed permissions: Background clipboard",
+        );
         ui.get_by_label(
             "Remove menu.kando.Kando, org.flatpak: Allowed permissions: Background clipboard",
         )
@@ -3563,5 +3628,98 @@ allow_globals = ["ext_future_protocol_v1"]
                 .unwrap();
         assert!(saved_toml.contains("xdg_toplevel_icon_manager_v1"));
         assert!(saved_toml.contains("zxdg_importer_v2"));
+    }
+
+    const RULES: &str = "[[window_rule]]\n\
+        match.app_id = \"^Firefox$\"\ndefault_floating = true\n\
+        [[window_rule]]\nmatch.app_id = \"^Foot$\"\nopacity = 0.5\n";
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look17_closed_entries_are_one_line_without_buttons() {
+        let workspaces = "[[workspace]]\nname = \"web\"\nhome_output = \"DP-1\"\n\
+            [[workspace]]\nname = \"chat\"\n";
+        for (section, config, first, second) in [
+            (
+                "window_rule",
+                RULES,
+                "Firefox: Open floating",
+                "Foot: Opacity: 0.5",
+            ),
+            ("workspaces", workspaces, "web: Home monitor: DP-1", "chat"),
+        ] {
+            let (_temp, _store, mut ui) = open_section(section, config);
+            let closed = [format!("Edit {first}"), format!("Edit {second}")];
+            assert_eq!(rows(&ui), closed);
+            for button in ["Move ", "Copy ", "Remove "] {
+                let count = ui.query_all_by_label_contains(button).count();
+                assert_eq!(count, 0, "{section}: {button}");
+            }
+            let row = |ui: &Window, label: &str| ui.get_by_label(label).rect();
+            assert!(row(&ui, &closed[0]).height() < 40.0);
+
+            // A click anywhere on the line opens it, and another one closes it.
+            open_entry(&mut ui, first);
+            let buttons = [
+                format!("Move {first} up"),
+                format!("Move {first} down"),
+                format!("Copy {first}"),
+                format!("Remove {first}"),
+            ];
+            for button in &buttons {
+                assert!(row(&ui, button).top() > row(&ui, &format!("Hide {first}")).top());
+                assert!(row(&ui, button).bottom() < row(&ui, &closed[1]).top());
+            }
+            ui.get_by_label(&format!("Hide {first}")).click();
+            ui.run();
+            assert_eq!(rows(&ui), closed);
+            assert!(!ui.state().dirty());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look17_moved_entry_stays_open_and_a_copy_replaces_its_original() {
+        let (_temp, _store, mut ui) = open_section("window_rule", RULES);
+        open_entry(&mut ui, "Firefox: Open floating");
+        ui.get_by_label("Move Firefox: Open floating down").click();
+        ui.run();
+        let (edit, hide) = ("Edit Firefox: Open floating", "Hide Firefox: Open floating");
+        assert_eq!(rows(&ui), ["Edit Foot: Opacity: 0.5", hide]);
+
+        ui.get_by_label("Copy Firefox: Open floating").click();
+        ui.run();
+        assert_eq!(rows(&ui), ["Edit Foot: Opacity: 0.5", edit, hide]);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look17_closing_an_entry_keeps_an_unfinished_edit() {
+        let config = "[[workspace]]\nname = \"web\"\n";
+        let (_temp, _store, mut ui) = open_section("workspaces", config);
+        open_entry(&mut ui, "web");
+        ui.get_by_role_and_label(Role::TextInput, "Workspace name")
+            .click();
+        ui.run();
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        ui.event(egui::Event::Text("mail".into()));
+        ui.run();
+        // Screen readers can press the line without taking the focus from the field.
+        ui.get_by_label("Hide web").click_accesskit();
+        ui.run();
+        assert_eq!(rows(&ui), ["Edit mail"]);
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look17_duplicate_names_are_pointed_out_on_closed_entries() {
+        let config = "[[workspace]]\nname = \"web\"\n[[workspace]]\nname = \"chat\"\n";
+        let (_temp, _store, mut ui) = open_section("workspaces", config);
+        let owned = &mut ui.state_mut().loaded.owned;
+        let web = Table::from_iter([("name".to_owned(), Value::from("web"))]);
+        list::set_entries(owned, &["workspace".into()], vec![web.clone(), web]);
+        ui.run();
+        assert_eq!(rows(&ui), ["Edit web", "Edit web"]);
+        assert_eq!(ui.query_all_by_label("Duplicate name").count(), 2);
     }
 }
