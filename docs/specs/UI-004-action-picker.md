@@ -9,7 +9,9 @@ must, milestone M1.
 
 ## 3. Layout and controls
 - The picker is the control for every setting whose schema format is `action` (UI-001). Today these are
-  the four screen corners. The shortcuts editor (UI-003) uses it too.
+  the four screen corners, each in the row of its corner (UI-001). The shortcuts editor (UI-003) uses
+  it too.
+- The picker gets narrower where there is less room.
 - A menu shows the name of the current action. It opens a list with "Search actions" on top, which has
   the focus, and "Write it as text…" below.
 - The list is grouped and ordered like Umbriel's own help. Each entry has a name and a short description.

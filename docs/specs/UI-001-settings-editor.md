@@ -30,6 +30,7 @@ must, first milestone.
 - "Windows" (`appearance`), "Colors" (`colors`) and "Arrangement" (`layout`) show the settings directly in
   their section at the top, and below them one group per table. See "Groups by table" below.
 - "Monitors" (`output`) has groups for the settings of the chosen monitor (UI-002).
+- "Screen corners" (`hot_corners`) has one row per corner. See "Screen corners" below.
 - Other sections have no groups.
 - Menu choices are shown as words: `on_overflow` is "On overflow".
 - Search matches names, descriptions and paths.
@@ -109,6 +110,17 @@ the last one. Speeds are in units of the device per millisecond, without correct
   neither, and shows its first two numbers.
 - A setting of a newer Umbriel is shown with its animation. If the app does not know the animation, the
   setting is shown above the groups. An on/off setting of an unknown type is shown with the others.
+
+### Screen corners
+- Each of the four corners has one row: its name and description, which are those of `enabled`, the
+  checkbox, and the action and the delay with short names. Each of the three has its own "Reset" or
+  "Set by another file".
+- The action and the delay are side by side where there is room, and otherwise below each other. In a
+  narrow window they are all below the name of the corner.
+- Screen readers get the full names, such as "Top left corner delay". Every other button and field of
+  these settings says the setting too, as in "Top left corner action: Reset", also in a search.
+- A setting of a newer Umbriel is shown below the row of its corner. One of no known corner comes last.
+- A search shows what it finds as plain settings.
 
 ### Shared editor for lists of entries
 Window rules, panel rules, input devices, named workspaces, scratchpads and sandboxed app rules
@@ -257,6 +269,8 @@ quotes from the documentation of 1.1.0, in `crates/core/tests/data/umbriel-1.1.0
 - [ ] "Windows", "Colors" and "Arrangement" show their general settings and groups, and no setting is lost.
 - [ ] The groups of these three pages open and close with pointer and keyboard, and lose no edit.
 - [ ] "Arrangement" opens the group of the chosen mode at first, and hides none.
+- [ ] "Screen corners" has one row per corner, whose three settings are reset and marked on their own.
+- [ ] The rows of the corners wrap in a narrow window, and every control in them names its corner.
 - [ ] Each list entry shows a readable summary of its subject and configured settings.
 
 ## 7. Dependencies
