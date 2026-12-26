@@ -45,13 +45,13 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             sidebar::install_icons(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(
-                Umbriel::default(),
-                store,
-                settings,
-                preview,
-                text,
-            )?))
+            let app = app::App::new(Umbriel::default(), store, settings, preview, text)?;
+            // Trials on a copy, which the checks of this repository make too, stay offline.
+            Ok(Box::new(if preview {
+                app.with_update_checks()
+            } else {
+                app
+            }))
         }),
     );
     match result {

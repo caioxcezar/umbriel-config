@@ -10,12 +10,18 @@ const FEW_BACKUPS: u32 = 10;
 const LANGUAGE: &str = "app-settings.language";
 const LIVE_PREVIEW: &str = "app-settings.live_preview";
 const BACKUPS: &str = "app-settings.backups_to_keep";
+const UPDATES: &str = "app-settings.check_for_updates";
 
 impl App {
     /// Shows the options that match all of these words. Returns whether there are any.
     pub(super) fn app_settings(&mut self, ui: &mut egui::Ui, words: &[&str]) -> bool {
         let mut found = false;
-        for (path, kind) in [(LANGUAGE, "enum"), (LIVE_PREVIEW, "bool"), (BACKUPS, "int")] {
+        for (path, kind) in [
+            (LANGUAGE, "enum"),
+            (LIVE_PREVIEW, "bool"),
+            (BACKUPS, "int"),
+            (UPDATES, "bool"),
+        ] {
             let (name, description) = self.text.setting(path);
             let text = format!("{name} {description}").to_lowercase();
             if !words.iter().all(|word| text.contains(word)) {
@@ -53,6 +59,13 @@ impl App {
                             settings.live_preview = on;
                         }
                     }
+                    UPDATES => {
+                        if let Some(Value::Boolean(on)) =
+                            field.show(ui, &settings.check_for_updates.into())
+                        {
+                            settings.check_for_updates = on;
+                        }
+                    }
                     _ => backups_to_keep(ui, &field, &mut settings),
                 }
             });
@@ -77,6 +90,11 @@ impl App {
         }
         if old.live_preview && !self.settings.live_preview {
             self.end_previews(Some(ctx));
+        }
+        if old.check_for_updates != self.settings.check_for_updates {
+            self.updates.stop();
+            // The notice may already be drawn, and a check may be due.
+            ctx.request_repaint();
         }
         if let Err(error) = self.settings.save() {
             self.message = self.text.with(

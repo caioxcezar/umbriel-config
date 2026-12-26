@@ -1358,7 +1358,7 @@ sandbox-permission-ext_idle_notifier_v1 = Detectar inatividade
 section-app-backups = Backups
     .description = Voltar a arquivos anteriores
 section-app-settings = Configurações do app
-    .description = Idioma, prévia e backups
+    .description = Idioma, prévia, backups e atualizações
 section-app-about = Sobre
     .description = Versão, desenvolvedor e licença
 
@@ -1369,3 +1369,5 @@ setting-app-settings-live_preview = Prévia ao vivo
     .description = Mostrar as alterações na hora, antes de salvar. Alterações nos monitores sempre esperam por Salvar.
 setting-app-settings-backups_to_keep = Backups a manter
     .description = Os mais antigos são excluídos depois que um novo backup é feito. O primeiro, com seus arquivos originais, sempre fica.
+setting-app-settings-check_for_updates = Verificar atualizações
+    .description = Avisar quando houver uma versão mais nova. Para isso, o app se conecta ao GitHub no máximo uma vez por dia. Ele não instala nada sozinho.

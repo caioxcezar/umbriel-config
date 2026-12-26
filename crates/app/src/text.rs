@@ -660,6 +660,7 @@ pub mod tests {
             include_str!("app/keybinds.rs"),
             include_str!("app/list.rs"),
             include_str!("app/recorder.rs"),
+            include_str!("app/updates.rs"),
             include_str!("arrange.rs"),
             include_str!("control.rs"),
             include_str!("control/acceleration.rs"),
