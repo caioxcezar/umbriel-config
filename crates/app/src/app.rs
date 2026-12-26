@@ -426,7 +426,13 @@ impl App {
         let previous_saved = std::mem::take(&mut self.saved);
         let previous_effective = std::mem::take(&mut self.loaded.effective);
         match self.store.load() {
-            Ok(loaded) => self.loaded = loaded,
+            Ok(loaded) => {
+                // After a save they are the same, and the open editor stays.
+                if loaded.owned.get("keybinds") != self.loaded.owned.get("keybinds") {
+                    self.keybinds.discard();
+                }
+                self.loaded = loaded;
+            }
             Err(error) => {
                 self.saved = previous_saved;
                 self.loaded.effective = previous_effective;

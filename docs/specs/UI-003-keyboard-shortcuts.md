@@ -18,8 +18,8 @@ must, milestone M1.
 - Clicking the line opens the editor of that shortcut below it, and clicking it again closes it. No
   editor is open at first, and at most one is open at a time. An unfinished edit is used first. An
   open shortcut stays in its group until it is closed, even when its action changes. "Remove" and
-  "Discard" close the editor. A shortcut added later with the same keys starts closed, in the group of
-  its own action.
+  "Discard" close the editor, and so does loading other shortcuts, such as from a backup. A shortcut
+  that gets the same keys afterwards starts closed, in the group of its own action.
 - The filter finds keys, the visible names of actions, arguments and groups, the summary of
   non-default options, and the text in the configuration.
 - The editor has:

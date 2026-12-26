@@ -994,6 +994,8 @@ impl App {
             for key in [&action_key, &release_key] {
                 forget_pending_of(ui.ctx(), key);
             }
+            // Now, because another shortcut that waits for these keys gets them in this frame.
+            self.keybinds.open = None;
             self.keybinds.expanded.remove(chord);
             self.keybinds.pending_chords.remove(chord);
             if self
@@ -2002,12 +2004,8 @@ mod tests {
         ui.get_by_label("Remove Mod+Q").click();
         ui.run();
         assert!(ui.query_by_label("Already used by Mod+Q.").is_none());
-        let displayed: Vec<_> = ui
-            .get_all_by_role(Role::TextInput)
-            .filter(|n| n.accesskit_node().label().as_deref() == Some("Shortcut"))
-            .filter_map(|n| n.value())
-            .collect();
-        assert_eq!(displayed, vec!["Mod+Q"]);
+        // "Remove" closed the editor. It does not go on with the shortcut that got the keys.
+        assert!(ui.query_by_label("Remove Mod+Q").is_none());
         assert!(binds(&ui).get("Mod+F").is_none());
         assert_eq!(
             binds(&ui).get("Mod+Q"),
@@ -2563,6 +2561,61 @@ mod tests {
         assert_eq!(binds(&ui).len(), 2);
         assert!(ui.query_by_label("Remove Mod+F").is_none());
         assert!(ui.query_by_label("Remove Mod+Q").is_none());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look16_remove_closes_the_editor_when_another_shortcut_waits_for_the_keys() {
+        let (_temp, _store, mut ui) = open_keybinds(
+            "[keybinds]\n\
+             \"Mod+F\" = \"overview-open\"\n\
+             \"Mod+Q\" = \"window-close\"\n\
+             \"Mod+W\" = \"window-toggle-fullscreen\"\n",
+        );
+        open_row(&mut ui, "Mod+Q");
+        retype(&mut ui, "Mod+F");
+        ui.get_by_label("Already used by Mod+F.");
+        open_row(&mut ui, "Mod+F");
+        ui.get_by_label("More options").click();
+        ui.run();
+        ui.get_by_label("Remove Mod+F").click();
+        ui.run();
+
+        // The waiting shortcut has the keys now, but its line was not clicked.
+        assert_eq!(binds(&ui).len(), 2);
+        assert_eq!(binds(&ui).get("Mod+F"), Some(&Value::from("window-close")));
+        assert!(ui.query_by_label("Remove Mod+F").is_none());
+        // It stands in its own group. Nothing is left in the one of the removed shortcut.
+        ui.get_by_label("Mod+F: Close a window");
+        let heading = ui.query_by_role_and_label(Role::Label, "Overview");
+        assert!(heading.is_none());
+
+        open_row(&mut ui, "Mod+F");
+        assert!(ui.query_by_label("Hide options").is_none());
+    }
+
+    #[test]
+    #[ignore = "needs the umbriel binary"]
+    fn look16_editor_stays_open_after_saving_but_not_when_other_shortcuts_are_loaded() {
+        let (_temp, store, mut ui) = open_keybinds(TWO);
+        let file = store.config_dir.join("sections/keybinds.toml");
+        let before = fs::read_to_string(&file).unwrap();
+        open_row(&mut ui, "Mod+F");
+        ui.get_by_label("Remove Mod+F").click();
+        ui.run();
+        open_row(&mut ui, "Mod+Q");
+        retype(&mut ui, "Mod+F");
+        ui.get_by_label("Save").click();
+        settle(&mut ui);
+        ui.get_by_label("Saved.");
+        ui.get_by_label("Remove Mod+F");
+
+        // As after undoing the save or restoring a backup: these keys are another shortcut's.
+        fs::write(&file, before).unwrap();
+        ui.state_mut().reload().unwrap();
+        ui.run();
+        assert_eq!(binds(&ui).len(), 2);
+        assert!(ui.query_by_label("Remove Mod+F").is_none());
     }
 
     #[test]
