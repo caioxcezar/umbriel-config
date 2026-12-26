@@ -403,6 +403,15 @@ curves-remove-warning-confirm = Remove anyway
 monitors-help = Drag the monitors to match how they stand on your desk. Changes to monitors apply when you save.
 monitor-off = { $monitor }, off
 monitor-absent = { $monitor }, not connected
+# The groups of the page "Monitors".
+output-group-color = Color and HDR
+output-group-color-help = Brightness, contrast and richness of colors.
+output-group-performance = Performance
+output-group-performance-help = Smoother games, videos and fullscreen windows.
+output-group-workspaces = Workspaces and layout
+output-group-workspaces-help = How workspaces and windows are arranged here.
+output-group-effects = Effects
+output-group-effects-help = For the picture and for screen sharing.
 # A resolution, with and without a refresh rate.
 mode-size = { $width } × { $height }
 mode-rate = { $width } × { $height }, { $rate } Hz

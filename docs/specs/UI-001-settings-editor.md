@@ -29,6 +29,7 @@ must, first milestone.
   groups with headings: "Windows", "Desktop" and "Curves and springs" (UI-014). See "Animations" below.
 - "Windows" (`appearance`), "Colors" (`colors`) and "Arrangement" (`layout`) show the settings directly in
   their section at the top, and below them one group per table. See "Groups by table" below.
+- "Monitors" (`output`) has groups for the settings of the chosen monitor (UI-002).
 - Other sections have no groups.
 - Menu choices are shown as words: `on_overflow` is "On overflow".
 - Search matches names, descriptions and paths.
@@ -162,6 +163,7 @@ once the whole merge gate passed with it installed.
   - "Animations": at first "Windows" is open, the other groups and every animation are closed
     `UNSPECIFIED (OQ-012)`.
   - "Windows" and "Colors": at first all groups are closed `UNSPECIFIED (OQ-013)`.
+  - "Monitors": at first all groups are closed (UI-002).
   - "Arrangement": the first time the page is shown, the group of the `layout.mode` in use is open and the
     others are closed. Choosing another mode later opens and closes nothing.
 - A dragged or typed value is saved with at most three decimals.
