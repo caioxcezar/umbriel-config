@@ -8,7 +8,8 @@ and window arrangement overrides, while pointing out duplicate workspace names b
 should, milestone M2.
 
 ## 3. Layout and controls
-- Shown in the "Named workspaces" (`workspace`) section, built on the shared list editor (UI-001).
+- Shown on the "Workspaces" page, below the settings of `workspaces` and the heading "Named workspaces"
+  (UI-001, "Joined sections"). Built on the shared list editor (UI-001).
 - Top of the editor:
   - "Add entry" button to add a new named workspace entry (with `name` ready to edit) and expand it.
 - Each workspace row shows:
