@@ -22,7 +22,9 @@ should, third milestone.
     entries is not shown. A name that a custom curve took is only listed there.
   - A value from the configuration that is in no group, such as another built-in name,
     `x1,y1,x2,y2` or `spring:damping,stiffness`, comes first in the menu, as the current choice. Such
-    values cannot be typed. A name in another spelling shows the entry it means, and is kept.
+    values cannot be typed. A name in another spelling shows the entry it means, and is kept. If it
+    means a built-in curve whose name a custom one took (`ease-out` beside a custom `easeout`), it
+    is in no group.
   - "Create curve…" and "Create spring…" end the menu. They open a dialog with a name field, "Add" and
     "Cancel".
 

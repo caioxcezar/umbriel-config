@@ -1,15 +1,16 @@
 //! Choosing and creating curves from the menu of a setting (LOOK-09, UI-014).
 
+use std::time::Duration;
+
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Key};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use umbriel_config_core::store::Store;
-use umbriel_config_core::umbriel::Umbriel;
 use umbriel_config_core::{curves, value};
 
 use super::App;
-use super::tests::{managed_with, owned, settle};
+use super::tests::{managed_with, owned, settle, wrapped_umbriel};
 
 type Window = Harness<'static, App>;
 
@@ -17,8 +18,16 @@ const HEADINGS: [&str; 3] = ["Built-in curves", "Custom curves", "Custom springs
 
 fn open(config: &str, search: &str) -> (tempfile::TempDir, Store, Window) {
     let temp = tempfile::tempdir().unwrap();
-    // With live preview, which must not refuse a curve that is not saved yet.
-    let (store, mut ui) = managed_with(&temp, config, Umbriel::default(), true);
+    // With live preview, which must not refuse a curve that is not saved yet. The script keeps
+    // previews away from the running compositor, and refuses what is not in the saved file.
+    let body = "if [ \"$1\" = config ]; then\n\
+                  case \"$2\" in\n\
+                    set) case \"$4\" in *silk*|*jump*) exit 1;; esac; exit 0;;\n\
+                    unset) exit 0;;\n\
+                  esac\n\
+                fi";
+    let umbriel = wrapped_umbriel(&temp, body, Duration::from_secs(10));
+    let (store, mut ui) = managed_with(&temp, config, umbriel, true);
     ui.state_mut().section = "animation".into();
     ui.state_mut().search = search.into();
     ui.run();
@@ -283,6 +292,35 @@ fn look09_another_spelling_shows_the_curve_it_means_and_is_kept() {
         choose(&mut ui, name);
         assert_eq!(chosen(&ui).as_deref(), Some(written));
         assert!(!ui.state().dirty());
+    }
+}
+
+#[test]
+#[ignore = "needs the umbriel binary"]
+fn look09_a_built_in_curve_is_not_mistaken_for_a_custom_one_with_its_name() {
+    // `ease-out` means the built-in curve: custom names ignore only the case of letters.
+    let written = "ease-out";
+    for (table, name, shape) in [
+        ("beziers", "easeout", "[0.9, 0.0, 1.0, 0.1]"),
+        ("beziers", "EaseOut", "[0.9, 0.0, 1.0, 0.1]"),
+        ("springs", "easeout", "{ stiffness = 300.0, damping = 0.8 }"),
+    ] {
+        let config =
+            format!("[animation]\ncurve = \"{written}\"\n[animation.{table}]\n{name} = {shape}\n");
+        let (_temp, _store, mut ui) = open(&config, "animation.curve");
+        assert_eq!(shown(&ui, "Default curve"), written, "{table} {name}");
+        open_menu(&mut ui, "Default curve");
+        let entry = ui.get_by_role_and_label(Role::Button, written).rect();
+        let heading = ui.get_by_role_and_label(Role::Heading, HEADINGS[0]).rect();
+        assert!(entry.bottom() <= heading.top(), "{written} comes first");
+        choose(&mut ui, written);
+        assert!(!ui.state().dirty());
+
+        open_menu(&mut ui, "Default curve");
+        choose(&mut ui, name);
+        assert_eq!(chosen(&ui).as_deref(), Some(name));
+        assert_eq!(shown(&ui, "Default curve"), name);
+        assert!(ui.state().dirty());
     }
 }
 

@@ -88,8 +88,9 @@ impl Field<'_> {
         // The entry that `current` means, which may be spelled in another way.
         let meant = match self.known.curves.find(current) {
             Some((name, _)) => Some(name),
+            // Only among those offered: a custom curve may have taken the name of the one meant.
             None => {
-                let mut offered = BUILTIN.iter().copied();
+                let mut offered = groups[0].entries.iter().map(|(value, _)| value.as_str());
                 offered.find(|name| curves::same_builtin(name, current))
             }
         };
