@@ -10,7 +10,17 @@ must, milestone M1.
 - Shown in the "Keyboard shortcuts" (`keybinds`) section (UI-001).
 - Top of the section: a note that shortcut changes apply when saved, an "Add shortcut" button, and a
   "Filter shortcuts" search field.
-- Each shortcut is one row with:
+- Shortcuts stand under the names of the action picker's groups (UI-004), in its order. Those whose
+  action the app cannot read come last, under "Other".
+- Each shortcut is one line with its keys, the name of its action with the arguments, and a compact
+  summary of non-default options. A shortcut without an action on press shows the one on release. A
+  conflict warning stands below the line.
+- Clicking the line opens the editor of that shortcut below it, and clicking it again closes it. No
+  editor is open at first, and at most one is open at a time. An unfinished edit is used first. An
+  open shortcut stays in its group until it is closed, even when its action changes.
+- The filter finds keys, the visible names of actions, arguments and groups, and the text in the
+  configuration.
+- The editor has:
   - Its chord in a text field, so it can always be typed directly.
   - A "Record" button that captures keys, mouse buttons (`MouseLeft`, `MouseRight`, `MouseMiddle`,
     `MouseBack`, `MouseForward`) and scroll wheel directions (`WheelUp`, `WheelDown`, `WheelLeft`,
@@ -19,7 +29,7 @@ must, milestone M1.
     live key, button and wheel capture, plus "Cancel".
   - A conflict warning whenever the chord matches another shortcut.
   - The action picker (UI-004) for what happens on press.
-  - A "More options" toggle (showing a compact summary of non-default options when closed) with:
+  - A "More options" toggle with:
     - "In set" (submap prefix `submap[<name>],` on the chord): menu of known submaps, "None", and
       "Custom…".
     - "On release" (`release`): optional action picker (UI-004), with "Set" and "Reset".
@@ -73,6 +83,8 @@ Validated on save through `umbriel config validate` (CFG-001).
 - [ ] Repeat, use while locked, cooldown, on release and submaps can be set.
 - [ ] Mouse buttons and the wheel can be used.
 - [ ] Removing the last shortcut does not bring Umbriel's built-in ones back.
+- [ ] The list shows one line per shortcut, in groups, and at most one editor.
+- [ ] The filter finds the words on screen.
 
 ## 7. Dependencies
 CFG-001, I18N-001, UI-001, UI-004.
