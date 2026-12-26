@@ -49,6 +49,7 @@ mod groups;
 mod keybinds;
 mod list;
 mod recorder;
+mod row;
 mod updates;
 
 /// How long saved monitor changes wait to be kept.
